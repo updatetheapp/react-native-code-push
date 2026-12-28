@@ -18,6 +18,7 @@ Visual Studio App Center was retired on March 31, 2025, except for its Analytics
 > * An app with scenes (`UIApplicationSceneManifest`) that is started in the background, for example by a silent push, starts the update again. After more than three such starts in a row the next one uses the single retry, then the update is rolled back. An update that crashes before iOS reports the app on the screen therefore starts up to five times.
 > * If the app is killed while it is on the screen, a good update is rolled back, as in 9.0.1. iOS does not tell this from a crash.
 > * Without a bridge, an update that throws while its bundle loads leaves an empty screen, because React Native does not end the app. If the user leaves the app and closes it, the update starts a second time before it is rolled back.
+> * A SwiftUI app (`App` with `UIApplicationDelegateAdaptor`) needs `UIApplicationSceneManifest` in its `Info.plist`. Without it, an update that fails on its first line is not rolled back and leaves an empty screen at each start.
 
 *Note: This README is only relevant to the latest version of our plugin. If you are using an older version, please switch to the relevant tag on [our GitHub repo](https://github.com/microsoft/react-native-code-push) to view the docs for that particular version.*
 
