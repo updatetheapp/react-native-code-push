@@ -3,12 +3,12 @@ package com.microsoft.codepush.react;
 import android.content.SharedPreferences;
 
 import java.lang.reflect.Proxy;
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 // SharedPreferences in memory, with the string methods that SettingsManager uses.
 class FakePreferences {
-    final Map<String, String> stored = new HashMap<>();
+    final Map<String, String> stored = new ConcurrentHashMap<>();
 
     SharedPreferences create() {
         SharedPreferences.Editor editor = editor();

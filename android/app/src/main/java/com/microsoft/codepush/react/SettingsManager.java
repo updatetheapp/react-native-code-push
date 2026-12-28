@@ -10,6 +10,10 @@ import org.json.JSONObject;
 
 public class SettingsManager {
 
+    // For the pending update: the activity events and the JavaScript change it on different threads, and an
+    // app can have more than one instance of this class.
+    private static final Object sPendingUpdateLock = new Object();
+
     private SharedPreferences mSettings;
 
     public SettingsManager(Context applicationContext) {
@@ -85,7 +89,9 @@ public class SettingsManager {
     }
 
     public void removePendingUpdate() {
-        mSettings.edit().remove(CodePushConstants.PENDING_UPDATE_KEY).commit();
+        synchronized (sPendingUpdateLock) {
+            mSettings.edit().remove(CodePushConstants.PENDING_UPDATE_KEY).commit();
+        }
     }
 
     public void saveFailedUpdate(JSONObject failedPackage) {
@@ -160,17 +166,19 @@ public class SettingsManager {
     }
 
     public void savePendingUpdate(String packageHash, boolean isLoading) {
-        JSONObject pendingUpdate = new JSONObject();
-        try {
-            pendingUpdate.put(CodePushConstants.PENDING_UPDATE_HASH_KEY, packageHash);
-            pendingUpdate.put(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY, isLoading);
-            if (isLoading) {
-                pendingUpdate.put(CodePushConstants.PENDING_UPDATE_PROCESS_ID_KEY, Process.myPid());
+        synchronized (sPendingUpdateLock) {
+            JSONObject pendingUpdate = new JSONObject();
+            try {
+                pendingUpdate.put(CodePushConstants.PENDING_UPDATE_HASH_KEY, packageHash);
+                pendingUpdate.put(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY, isLoading);
+                if (isLoading) {
+                    pendingUpdate.put(CodePushConstants.PENDING_UPDATE_PROCESS_ID_KEY, Process.myPid());
+                }
+                mSettings.edit().putString(CodePushConstants.PENDING_UPDATE_KEY, pendingUpdate.toString()).commit();
+            } catch (JSONException e) {
+                // Should not happen.
+                throw new CodePushUnknownException("Unable to save pending update.", e);
             }
-            mSettings.edit().putString(CodePushConstants.PENDING_UPDATE_KEY, pendingUpdate.toString()).commit();
-        } catch (JSONException e) {
-            // Should not happen.
-            throw new CodePushUnknownException("Unable to save pending update.", e);
         }
     }
 
@@ -185,19 +193,21 @@ public class SettingsManager {
     }
 
     private void setLoadingUpdateFlag(String key, boolean value) {
-        JSONObject pendingUpdate = getPendingUpdate();
-        if (pendingUpdate == null
-                || !pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY)
-                || pendingUpdate.optBoolean(key) == value) {
-            return;
-        }
+        synchronized (sPendingUpdateLock) {
+            JSONObject pendingUpdate = getPendingUpdate();
+            if (pendingUpdate == null
+                    || !pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY)
+                    || pendingUpdate.optBoolean(key) == value) {
+                return;
+            }
 
-        try {
-            pendingUpdate.put(key, value);
-            mSettings.edit().putString(CodePushConstants.PENDING_UPDATE_KEY, pendingUpdate.toString()).commit();
-        } catch (JSONException e) {
-            // Should not happen.
-            throw new CodePushUnknownException("Unable to save pending update.", e);
+            try {
+                pendingUpdate.put(key, value);
+                mSettings.edit().putString(CodePushConstants.PENDING_UPDATE_KEY, pendingUpdate.toString()).commit();
+            } catch (JSONException e) {
+                // Should not happen.
+                throw new CodePushUnknownException("Unable to save pending update.", e);
+            }
         }
     }
 
@@ -205,31 +215,33 @@ public class SettingsManager {
     // with a screen, always after a start without one, for example by a push message.
     // hasCrashed is null when Android does not know how the process ended.
     public boolean retryInterruptedUpdate(Boolean hasCrashed) {
-        JSONObject pendingUpdate = getPendingUpdate();
-        if (pendingUpdate == null) {
-            return false;
-        }
+        synchronized (sPendingUpdateLock) {
+            JSONObject pendingUpdate = getPendingUpdate();
+            if (pendingUpdate == null) {
+                return false;
+            }
 
-        boolean isInterrupted = hasCrashed == null
-                ? pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_INTERRUPTED_KEY)
-                : !hasCrashed;
-        boolean hadScreen = hasCrashed == null
-                || pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_HAD_SCREEN_KEY);
-        boolean isRetried = pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_RETRIED_KEY);
-        if (!isInterrupted || (hadScreen && isRetried)) {
-            return false;
-        }
+            boolean isInterrupted = hasCrashed == null
+                    ? pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_INTERRUPTED_KEY)
+                    : !hasCrashed;
+            boolean hadScreen = hasCrashed == null
+                    || pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_HAD_SCREEN_KEY);
+            boolean isRetried = pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_RETRIED_KEY);
+            if (!isInterrupted || (hadScreen && isRetried)) {
+                return false;
+            }
 
-        try {
-            pendingUpdate.put(CodePushConstants.PENDING_UPDATE_IS_INTERRUPTED_KEY, false);
-            pendingUpdate.put(CodePushConstants.PENDING_UPDATE_HAD_SCREEN_KEY, false);
-            pendingUpdate.put(CodePushConstants.PENDING_UPDATE_IS_RETRIED_KEY, isRetried || hadScreen);
-            pendingUpdate.put(CodePushConstants.PENDING_UPDATE_PROCESS_ID_KEY, Process.myPid());
-            mSettings.edit().putString(CodePushConstants.PENDING_UPDATE_KEY, pendingUpdate.toString()).commit();
-            return true;
-        } catch (JSONException e) {
-            // Should not happen.
-            throw new CodePushUnknownException("Unable to save pending update.", e);
+            try {
+                pendingUpdate.put(CodePushConstants.PENDING_UPDATE_IS_INTERRUPTED_KEY, false);
+                pendingUpdate.put(CodePushConstants.PENDING_UPDATE_HAD_SCREEN_KEY, false);
+                pendingUpdate.put(CodePushConstants.PENDING_UPDATE_IS_RETRIED_KEY, isRetried || hadScreen);
+                pendingUpdate.put(CodePushConstants.PENDING_UPDATE_PROCESS_ID_KEY, Process.myPid());
+                mSettings.edit().putString(CodePushConstants.PENDING_UPDATE_KEY, pendingUpdate.toString()).commit();
+                return true;
+            } catch (JSONException e) {
+                // Should not happen.
+                throw new CodePushUnknownException("Unable to save pending update.", e);
+            }
         }
     }
 

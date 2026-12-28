@@ -2,6 +2,7 @@ package com.microsoft.codepush.react;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
@@ -187,6 +188,20 @@ public class PendingUpdateTest {
         new InterruptedStartObserver(settings).onActivityPaused(activity(/* isFinishing */ true));
 
         assertFalse(settings.retryInterruptedUpdate(null));
+    }
+
+    // The pause of the activity must not write back an update that JavaScript has just reported as ready.
+    @Test
+    public void aPauseDoesNotBringBackAnUpdateThatIsReady() throws InterruptedException {
+        for (int i = 0; i < 2000; i++) {
+            settings.savePendingUpdate("hash", true);
+            Thread ready = new Thread(() -> new SettingsManager(contextWithPreferences()).removePendingUpdate());
+            ready.start();
+            settings.setLoadingUpdateInterrupted(true);
+            ready.join();
+
+            assertNull(settings.getPendingUpdate());
+        }
     }
 
     private Activity activity(boolean isFinishing) {
