@@ -312,7 +312,10 @@ public class CodePush implements ReactPackage {
 
             try {
                 boolean updateIsLoading = pendingUpdate.getBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY);
-                if (updateIsLoading) {
+                if (updateIsLoading && mSettingsManager.retryInterruptedUpdate()) {
+                    CodePushUtils.log("The app was closed while the update was loading, trying the update once more.");
+                    mDidUpdate = true;
+                } else if (updateIsLoading) {
                     // Pending update was initialized, but notifyApplicationReady was not called.
                     // Therefore, deduce that it is a broken update and rollback.
                     CodePushUtils.log("Update did not finish loading the last time, rolling back to a previous version.");

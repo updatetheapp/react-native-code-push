@@ -21,5 +21,14 @@
     private final ** mBundleLoader;
 }
 
+# The same for the New Architecture without a bridge.
+-keepclassmembers class com.facebook.react.runtime.ReactHostImpl {
+    ** reactHostDelegate;
+    ** mReactHostDelegate;
+}
+-keepclassmembers class com.facebook.react.defaults.DefaultReactHostDelegate {
+    ** jsBundleLoader;
+}
+
 # Can't find referenced class org.bouncycastle.**
 -dontwarn com.nimbusds.jose.**

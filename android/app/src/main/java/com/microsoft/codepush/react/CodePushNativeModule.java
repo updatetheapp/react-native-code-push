@@ -6,9 +6,11 @@ import android.os.AsyncTask;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.view.Choreographer;
 import android.view.View;
 
 import com.facebook.react.ReactApplication;
+import com.facebook.react.ReactHost;
 import com.facebook.react.ReactInstanceManager;
 import com.facebook.react.ReactRootView;
 import com.facebook.react.bridge.Arguments;
@@ -20,7 +22,6 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule;
 import com.facebook.react.bridge.ReactMethod;
 import com.facebook.react.bridge.ReadableMap;
 import com.facebook.react.bridge.WritableMap;
-import com.facebook.react.modules.core.ChoreographerCompat;
 import com.facebook.react.modules.core.DeviceEventManagerModule;
 import com.facebook.react.modules.core.ReactChoreographer;
 
@@ -42,6 +43,23 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
     private String mClientUniqueId = null;
     private LifecycleEventListener mLifecycleEventListener = null;
     private int mMinimumBackgroundDuration = 0;
+
+    // Tells a start that the user interrupted from a crash of the update.
+    private final LifecycleEventListener mInterruptionListener = new LifecycleEventListener() {
+        @Override
+        public void onHostResume() {
+            mSettingsManager.setLoadingUpdateInterrupted(false);
+        }
+
+        @Override
+        public void onHostPause() {
+            mSettingsManager.setLoadingUpdateInterrupted(true);
+        }
+
+        @Override
+        public void onHostDestroy() {
+        }
+    };
 
     private CodePush mCodePush;
     private SettingsManager mSettingsManager;
@@ -69,6 +87,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
             mClientUniqueId = UUID.randomUUID().toString();
             preferences.edit().putString(CodePushConstants.CLIENT_UNIQUE_ID_KEY, mClientUniqueId).apply();
         }
+
+        reactContext.addLifecycleEventListener(mInterruptionListener);
     }
 
     @Override
@@ -109,16 +129,18 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         });
     }
 
+    private JSBundleLoader createJSBundleLoader(String jsBundleFile) {
+        if (jsBundleFile.toLowerCase().startsWith("assets://")) {
+            return JSBundleLoader.createAssetLoader(mCodePush.getContext(), jsBundleFile, false);
+        }
+        return JSBundleLoader.createFileLoader(jsBundleFile);
+    }
+
     // Use reflection to find and set the appropriate fields on ReactInstanceManager. See #556 for a proposal for a less brittle way
     // to approach this.
     private void setJSBundle(ReactInstanceManager instanceManager, String latestJSBundleFile) throws IllegalAccessException {
         try {
-            JSBundleLoader latestJSBundleLoader;
-            if (latestJSBundleFile.toLowerCase().startsWith("assets://")) {
-                latestJSBundleLoader = JSBundleLoader.createAssetLoader(getReactApplicationContext(), latestJSBundleFile, false);
-            } else {
-                latestJSBundleLoader = JSBundleLoader.createFileLoader(latestJSBundleFile);
-            }
+            JSBundleLoader latestJSBundleLoader = createJSBundleLoader(latestJSBundleFile);
 
             Field bundleLoaderField = instanceManager.getClass().getDeclaredField("mBundleLoader");
             bundleLoaderField.setAccessible(true);
@@ -129,8 +151,60 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         }
     }
 
+    // The New Architecture without a bridge has no ReactInstanceManager. The ReactHost asks its
+    // delegate for the bundle loader on each reload. No public API replaces that loader in a release
+    // build: ReactHost.setBundleSource (React Native 0.83 and up) only has an effect with the
+    // developer support of a debug build. So the field of the default delegate is set by reflection.
+    private void setJSBundle(ReactHost reactHost, String latestJSBundleFile) throws NoSuchFieldException, IllegalAccessException {
+        Field delegateField;
+        try {
+            delegateField = reactHost.getClass().getDeclaredField("reactHostDelegate");
+        } catch (NoSuchFieldException e) {
+            // The name up to React Native 0.80
+            delegateField = reactHost.getClass().getDeclaredField("mReactHostDelegate");
+        }
+        delegateField.setAccessible(true);
+        Object delegate = delegateField.get(reactHost);
+
+        Field bundleLoaderField = delegate.getClass().getDeclaredField("jsBundleLoader");
+        bundleLoaderField.setAccessible(true);
+        bundleLoaderField.set(delegate, createJSBundleLoader(latestJSBundleFile));
+    }
+
+    private void loadBundleBridgeless() {
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    ReactApplication reactApplication = (ReactApplication) mCodePush.getContext();
+                    ReactHost reactHost = reactApplication.getReactHost();
+                    setJSBundle(reactHost, mCodePush.getJSBundleFileInternal(mCodePush.getAssetsBundleFileName()));
+
+                    // Only now is it sure that the reload starts the update. This comes before the
+                    // reload, because the new JavaScript can call notifyApplicationReady at once.
+                    mCodePush.initializeUpdateAfterRestart();
+                    reactHost.reload("react-native-code-push: Restart");
+                } catch (Exception e) {
+                    // The update stays pending and loads when the app process starts the next time.
+                    CodePushUtils.log("Failed to load the bundle, it loads at the next start of the app. " + e);
+                    _restartInProgress = false;
+                }
+            }
+        });
+    }
+
     private void loadBundle() {
         clearLifecycleEventListener();
+        // React Native also reports a pause to the old context during the reload.
+        getReactApplicationContext().removeLifecycleEventListener(mInterruptionListener);
+
+        // Known only at runtime: the same build of this library runs with both architectures.
+        if (getReactApplicationContext().isBridgeless()) {
+            mCodePush.clearDebugCacheIfNeeded(null);
+            loadBundleBridgeless();
+            return;
+        }
+
         try {
             mCodePush.clearDebugCacheIfNeeded(resolveInstanceManager());
         } catch(Exception e) {
@@ -320,7 +394,7 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                             getReactApplicationContext().runOnUiQueueThread(new Runnable() {
                                 @Override
                                 public void run() {
-                                    ReactChoreographer.getInstance().postFrameCallback(ReactChoreographer.CallbackType.TIMERS_EVENTS, new ChoreographerCompat.FrameCallback() {
+                                    ReactChoreographer.getInstance().postFrameCallback(ReactChoreographer.CallbackType.TIMERS_EVENTS, new Choreographer.FrameCallback() {
                                         @Override
                                         public void doFrame(long frameTimeNanos) {
                                             if (!latestDownloadProgress.isCompleted()) {

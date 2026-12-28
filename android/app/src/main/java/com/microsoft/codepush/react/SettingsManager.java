@@ -170,4 +170,42 @@ public class SettingsManager {
         }
     }
 
+    // Remembers if the user left the app while a new update was loading. No-op when none is loading.
+    public void setLoadingUpdateInterrupted(boolean isInterrupted) {
+        JSONObject pendingUpdate = getPendingUpdate();
+        if (pendingUpdate == null
+                || !pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY)
+                || pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_INTERRUPTED_KEY) == isInterrupted) {
+            return;
+        }
+
+        try {
+            pendingUpdate.put(CodePushConstants.PENDING_UPDATE_IS_INTERRUPTED_KEY, isInterrupted);
+            mSettings.edit().putString(CodePushConstants.PENDING_UPDATE_KEY, pendingUpdate.toString()).commit();
+        } catch (JSONException e) {
+            // Should not happen.
+            throw new CodePushUnknownException("Unable to save pending update.", e);
+        }
+    }
+
+    // Returns true, once per update, if the last start of the update was only interrupted.
+    public boolean retryInterruptedUpdate() {
+        JSONObject pendingUpdate = getPendingUpdate();
+        if (pendingUpdate == null
+                || !pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_INTERRUPTED_KEY)
+                || pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_RETRIED_KEY)) {
+            return false;
+        }
+
+        try {
+            pendingUpdate.put(CodePushConstants.PENDING_UPDATE_IS_INTERRUPTED_KEY, false);
+            pendingUpdate.put(CodePushConstants.PENDING_UPDATE_IS_RETRIED_KEY, true);
+            mSettings.edit().putString(CodePushConstants.PENDING_UPDATE_KEY, pendingUpdate.toString()).commit();
+            return true;
+        } catch (JSONException e) {
+            // Should not happen.
+            throw new CodePushUnknownException("Unable to save pending update.", e);
+        }
+    }
+
 }
