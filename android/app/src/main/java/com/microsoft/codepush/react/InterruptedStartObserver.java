@@ -27,6 +27,7 @@ class InterruptedStartObserver implements Application.ActivityLifecycleCallbacks
 
     @Override
     public void onActivityCreated(Activity activity, Bundle savedInstanceState) {
+        mSettingsManager.setLoadingUpdateHadScreen();
     }
 
     @Override

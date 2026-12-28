@@ -326,7 +326,8 @@ public class CodePush implements ReactPackage {
 
             try {
                 boolean updateIsLoading = pendingUpdate.getBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY);
-                if (updateIsLoading && mSettingsManager.retryInterruptedUpdate()) {
+                if (updateIsLoading && mSettingsManager.retryInterruptedUpdate(ProcessExit.hasCrashed(mContext,
+                        pendingUpdate.optInt(CodePushConstants.PENDING_UPDATE_PROCESS_ID_KEY)))) {
                     CodePushUtils.log("The app was closed while the update was loading, trying the update once more.");
                     mDidUpdate = true;
                 } else if (updateIsLoading) {

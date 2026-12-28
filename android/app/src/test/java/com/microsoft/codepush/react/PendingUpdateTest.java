@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
+import android.app.ApplicationExitInfo;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.SharedPreferences;
@@ -29,26 +30,26 @@ public class PendingUpdateTest {
         settings.savePendingUpdate("hash", true);
 
         settings.setLoadingUpdateInterrupted(true);
-        assertTrue(settings.retryInterruptedUpdate());
+        assertTrue(settings.retryInterruptedUpdate(null));
 
         settings.setLoadingUpdateInterrupted(true);
-        assertFalse(settings.retryInterruptedUpdate());
+        assertFalse(settings.retryInterruptedUpdate(null));
     }
 
     @Test
     public void doesNotRetryAfterACrash() {
         settings.savePendingUpdate("hash", true);
 
-        assertFalse(settings.retryInterruptedUpdate());
+        assertFalse(settings.retryInterruptedUpdate(null));
     }
 
     @Test
     public void doesNotRetryAfterACrashDuringTheRetry() {
         settings.savePendingUpdate("hash", true);
         settings.setLoadingUpdateInterrupted(true);
-        settings.retryInterruptedUpdate();
+        settings.retryInterruptedUpdate(null);
 
-        assertFalse(settings.retryInterruptedUpdate());
+        assertFalse(settings.retryInterruptedUpdate(null));
     }
 
     @Test
@@ -57,7 +58,7 @@ public class PendingUpdateTest {
         settings.setLoadingUpdateInterrupted(true);
         settings.setLoadingUpdateInterrupted(false);
 
-        assertFalse(settings.retryInterruptedUpdate());
+        assertFalse(settings.retryInterruptedUpdate(null));
     }
 
     @Test
@@ -75,12 +76,12 @@ public class PendingUpdateTest {
     public void givesTheNextUpdateItsOwnRetry() {
         settings.savePendingUpdate("first", true);
         settings.setLoadingUpdateInterrupted(true);
-        settings.retryInterruptedUpdate();
+        settings.retryInterruptedUpdate(null);
 
         settings.savePendingUpdate("second", true);
         settings.setLoadingUpdateInterrupted(true);
 
-        assertTrue(settings.retryInterruptedUpdate());
+        assertTrue(settings.retryInterruptedUpdate(null));
     }
 
     @Test
@@ -90,7 +91,47 @@ public class PendingUpdateTest {
 
         assertTrue(settings.isPendingUpdate("new"));
         assertTrue(settings.isFailedHash("broken"));
-        assertFalse(settings.retryInterruptedUpdate());
+        assertFalse(settings.retryInterruptedUpdate(null));
+    }
+
+    @Test
+    public void retriesOnceWhenTheAppWasKilledWithoutACrash() {
+        settings.savePendingUpdate("hash", true);
+        settings.setLoadingUpdateHadScreen();
+        assertTrue(settings.retryInterruptedUpdate(false));
+
+        settings.setLoadingUpdateHadScreen();
+        assertFalse(settings.retryInterruptedUpdate(false));
+    }
+
+    @Test
+    public void doesNotCountStartsWithoutAScreen() {
+        settings.savePendingUpdate("hash", true);
+        assertTrue(settings.retryInterruptedUpdate(false));
+        assertTrue(settings.retryInterruptedUpdate(false));
+
+        settings.setLoadingUpdateHadScreen();
+        assertTrue(settings.retryInterruptedUpdate(false));
+    }
+
+    @Test
+    public void neverRetriesAfterACrash() {
+        settings.savePendingUpdate("hash", true);
+        settings.setLoadingUpdateInterrupted(true);
+
+        assertFalse(settings.retryInterruptedUpdate(true));
+    }
+
+    @Test
+    public void tellsACrashFromOtherEndsOfTheProcess() {
+        assertTrue(ProcessExit.isCrash(ApplicationExitInfo.REASON_CRASH, 0));
+        assertTrue(ProcessExit.isCrash(ApplicationExitInfo.REASON_CRASH_NATIVE, 0));
+        assertTrue(ProcessExit.isCrash(ApplicationExitInfo.REASON_ANR, 0));
+        assertTrue(ProcessExit.isCrash(ApplicationExitInfo.REASON_EXIT_SELF, 0));
+        assertFalse(ProcessExit.isCrash(ApplicationExitInfo.REASON_LOW_MEMORY, 0));
+        assertFalse(ProcessExit.isCrash(ApplicationExitInfo.REASON_USER_REQUESTED, 0));
+        assertFalse(ProcessExit.isCrash(ApplicationExitInfo.REASON_SIGNALED, 9));
+        assertTrue(ProcessExit.isCrash(ApplicationExitInfo.REASON_SIGNALED, 11));
     }
 
     @Test
@@ -99,7 +140,7 @@ public class PendingUpdateTest {
 
         new InterruptedStartObserver(settings).onActivityPaused(activity(/* isFinishing */ false));
 
-        assertTrue(settings.retryInterruptedUpdate());
+        assertTrue(settings.retryInterruptedUpdate(null));
     }
 
     @Test
@@ -108,7 +149,7 @@ public class PendingUpdateTest {
 
         new InterruptedStartObserver(settings).onActivityPaused(activity(/* isFinishing */ true));
 
-        assertFalse(settings.retryInterruptedUpdate());
+        assertFalse(settings.retryInterruptedUpdate(null));
     }
 
     private Activity activity(boolean isFinishing) {

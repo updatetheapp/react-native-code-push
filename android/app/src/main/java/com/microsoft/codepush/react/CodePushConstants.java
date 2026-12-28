@@ -21,6 +21,8 @@ public class CodePushConstants {
     public static final String PENDING_UPDATE_IS_LOADING_KEY = "isLoading";
     public static final String PENDING_UPDATE_IS_INTERRUPTED_KEY = "isInterrupted";
     public static final String PENDING_UPDATE_IS_RETRIED_KEY = "isRetried";
+    public static final String PENDING_UPDATE_HAD_SCREEN_KEY = "hadScreen";
+    public static final String PENDING_UPDATE_PROCESS_ID_KEY = "processId";
     public static final String PENDING_UPDATE_KEY = "CODE_PUSH_PENDING_UPDATE";
     public static final String PREVIOUS_PACKAGE_KEY = "previousPackage";
     public static final String REACT_NATIVE_LOG_TAG = "ReactNative";

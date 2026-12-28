@@ -79,6 +79,11 @@ static BOOL testConfigurationFlag = NO;
 static BOOL isAppLaunch = YES;
 static BOOL pendingUpdateStartIsRegistered = NO;
 
+// The app was started in the background without a screen, for example by a push message. iOS often ends
+// such a start and does not tell this from a crash. So the previous version runs, and the pending
+// update starts when the user opens the app.
+static BOOL pendingUpdateWaitsForScreen = NO;
+
 // These values are used to save the NS bundle, name, extension and subdirectory
 // for the JS bundle in the binary.
 static NSBundle *bundleResourceBundle = nil;
@@ -173,7 +178,12 @@ static NSString *const LatestRollbackCountKey = @"count";
     NSString *logMessageFormat = @"Loading JS bundle from %@";
 
     NSError *error;
-    NSString *packageFile = [CodePushPackage getCurrentPackageBundlePath:&error];
+    if (isFirstBundleOfLaunch) {
+        pendingUpdateWaitsForScreen = [self isStartedWithoutScreen] && [self postponePendingUpdate];
+    }
+    BOOL usePreviousPackage = pendingUpdateWaitsForScreen;
+    NSString *packageFile = usePreviousPackage ? [CodePushPackage getPreviousPackageBundlePath:&error]
+                                               : [CodePushPackage getCurrentPackageBundlePath:&error];
     NSURL *binaryBundleURL = [self binaryBundleURL];
 
     if (error || !packageFile) {
@@ -183,7 +193,8 @@ static NSString *const LatestRollbackCountKey = @"count";
     }
 
     NSString *binaryAppVersion = [[CodePushConfig current] appVersion];
-    NSDictionary *currentPackageMetadata = [CodePushPackage getCurrentPackage:&error];
+    NSDictionary *currentPackageMetadata = usePreviousPackage ? [CodePushPackage getPreviousPackage:&error]
+                                                              : [CodePushPackage getCurrentPackage:&error];
     if (error || !currentPackageMetadata) {
         CPLog(logMessageFormat, binaryBundleURL);
         isRunningBinaryVersion = YES;
@@ -194,7 +205,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     NSString *packageAppVersion = [currentPackageMetadata objectForKey:AppVersionKey];
 
     if ([[CodePushUpdateUtils modifiedDateStringOfFileAtURL:binaryBundleURL] isEqualToString:packageDate] && ([CodePush isUsingTestConfiguration] ||[binaryAppVersion isEqualToString:packageAppVersion])) {
-        if (isFirstBundleOfLaunch && ![self registerStartOfPendingUpdate]) {
+        if (isFirstBundleOfLaunch && !usePreviousPackage && ![self registerStartOfPendingUpdate]) {
             // The update was rolled back, so choose again.
             return [self bundleURLForResource:resourceName
                                 withExtension:resourceExtension
@@ -429,13 +440,55 @@ static NSString *const LatestRollbackCountKey = @"count";
     self.paused = YES;
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
     NSDictionary *pendingUpdate = [preferences objectForKey:PendingUpdateKey];
-    if (pendingUpdate) {
+    if (pendingUpdate && !pendingUpdateWaitsForScreen) {
         _isFirstRunAfterUpdate = YES;
         if (!pendingUpdateStartIsRegistered && ![CodePush registerStartOfPendingUpdate]) {
             [self loadBundle];
         }
         pendingUpdateStartIsRegistered = NO;
     }
+}
+
+/*
+ * An app with scenes creates React Native when a scene connects, so it does not run in a start
+ * without a screen. Its application state also is not reliable that early.
+ */
++ (BOOL)isStartedWithoutScreen
+{
+    return RCTSharedApplication().applicationState == UIApplicationStateBackground &&
+        ![[NSBundle mainBundle] objectForInfoDictionaryKey:@"UIApplicationSceneManifest"];
+}
+
+/*
+ * This method returns NO if there is no pending update, or if it must be rolled back.
+ */
++ (BOOL)canStartPendingUpdate
+{
+    NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+    return pendingUpdate &&
+        (![pendingUpdate[PendingUpdateIsLoadingKey] boolValue] ||
+         ([pendingUpdate[PendingUpdateIsInterruptedKey] boolValue] && ![pendingUpdate[PendingUpdateIsRetriedKey] boolValue]));
+}
+
+/*
+ * This method keeps the pending update for a later start. It returns NO if there is nothing to keep.
+ */
++ (BOOL)postponePendingUpdate
+{
+    if (![self canStartPendingUpdate]) {
+        return NO;
+    }
+
+    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+    NSMutableDictionary *pendingUpdate = [[preferences objectForKey:PendingUpdateKey] mutableCopy];
+    if ([pendingUpdate[PendingUpdateIsLoadingKey] boolValue]) {
+        pendingUpdate[PendingUpdateIsLoadingKey] = @NO;
+        pendingUpdate[PendingUpdateIsInterruptedKey] = @NO;
+        pendingUpdate[PendingUpdateIsRetriedKey] = @YES;
+        [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
+        [preferences synchronize];
+    }
+    return YES;
 }
 
 /*
@@ -451,7 +504,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     }
 
     if ([pendingUpdate[PendingUpdateIsLoadingKey] boolValue]) {
-        if (![pendingUpdate[PendingUpdateIsInterruptedKey] boolValue] || [pendingUpdate[PendingUpdateIsRetriedKey] boolValue]) {
+        if (![self canStartPendingUpdate]) {
             // Pending update was initialized, but notifyApplicationReady was not called.
             // Therefore, deduce that it is a broken update and rollback.
             CPLog(@"Update did not finish loading the last time, rolling back to a previous version.");
@@ -484,6 +537,10 @@ static NSString *const LatestRollbackCountKey = @"count";
 
 - (void)loadingUpdateWasResumed
 {
+    if (pendingUpdateWaitsForScreen) {
+        [self restartAppInternal:NO];
+        return;
+    }
     [CodePush setLoadingUpdateInterrupted:NO];
 }
 
@@ -623,6 +680,7 @@ static NSString *const LatestRollbackCountKey = @"count";
         // the current bundle URL to point at the latest update
         if ([CodePush isUsingTestConfiguration] || ![super.bridge.bundleURL.scheme hasPrefix:@"http"]) {
             isAppLaunch = NO;
+            pendingUpdateWaitsForScreen = NO;
             [CodePush registerStartOfPendingUpdate];
 
             // The bundle manager passes the URL to the bridge or, without a bridge, to the React host.
@@ -1072,7 +1130,10 @@ RCT_EXPORT_METHOD(isFirstRun:(NSString *)packageHash
 RCT_EXPORT_METHOD(notifyApplicationReady:(RCTPromiseResolveBlock)resolve
                                 rejecter:(RCTPromiseRejectBlock)reject)
 {
-    [CodePush removePendingUpdate];
+    // The previous version is ready, not the update that waits.
+    if (!pendingUpdateWaitsForScreen) {
+        [CodePush removePendingUpdate];
+    }
     resolve(nil);
 }
 
