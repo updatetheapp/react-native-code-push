@@ -11,6 +11,8 @@ Visual Studio App Center was retired on March 31, 2025, except for its Analytics
 ## React Native Module for CodePush
 > [!NOTE]
 > This fork continues from version 9.0.1. It works with the New Architecture without a bridge and with the old architecture; the plugin finds out at runtime which one the app uses. The JavaScript API, the native setup and the settings are the same as in 9.0.1.
+>
+> It needs React Native 0.74 or newer. After an upgrade through the app stores, the app first runs the version of the new store build. The updates that were installed before are removed, and the app downloads the current one again. Version 9.0.1 does the same with each new store build.
 
 *Note: This README is only relevant to the latest version of our plugin. If you are using an older version, please switch to the relevant tag on [our GitHub repo](https://github.com/microsoft/react-native-code-push) to view the docs for that particular version.*
 
