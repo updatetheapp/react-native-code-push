@@ -14,6 +14,8 @@ class InterruptedStartObserver implements Application.ActivityLifecycleCallbacks
 
     @Override
     public void onActivityPaused(Activity activity) {
+        // For an update that was installed while the activity was already on the screen.
+        mSettingsManager.setLoadingUpdateHadScreen();
         // After a crash Android also pauses the activity, but finishes it, while the process still ends.
         if (!activity.isFinishing()) {
             mSettingsManager.setLoadingUpdateInterrupted(true);
@@ -22,12 +24,13 @@ class InterruptedStartObserver implements Application.ActivityLifecycleCallbacks
 
     @Override
     public void onActivityResumed(Activity activity) {
+        // Not in onActivityCreated: the template creates this observer after that event.
+        mSettingsManager.setLoadingUpdateHadScreen();
         mSettingsManager.setLoadingUpdateInterrupted(false);
     }
 
     @Override
     public void onActivityCreated(Activity activity, Bundle savedInstanceState) {
-        mSettingsManager.setLoadingUpdateHadScreen();
     }
 
     @Override

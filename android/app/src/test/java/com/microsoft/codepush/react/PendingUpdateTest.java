@@ -114,6 +114,43 @@ public class PendingUpdateTest {
         assertTrue(settings.retryInterruptedUpdate(false));
     }
 
+    // The template creates the plugin inside Activity.onCreate, after Android has sent onActivityCreated.
+    // So the observer gets no onActivityCreated for the first activity.
+    @Test
+    public void rollsBackAHangingUpdateWithoutTheEventOfTheCreatedActivity() {
+        settings.savePendingUpdate("hash", true);
+        int starts = 1;
+        while (starts < 50) {
+            InterruptedStartObserver observer = new InterruptedStartObserver(settings);
+            observer.onActivityStarted(activity(false));
+            observer.onActivityResumed(activity(false));
+            observer.onActivityPaused(activity(false));
+            if (!settings.retryInterruptedUpdate(false)) {
+                break;
+            }
+            starts++;
+        }
+
+        assertEquals(2, starts);
+    }
+
+    // The activity is already on the screen when the update starts.
+    @Test
+    public void rollsBackAHangingUpdateAfterAnImmediateInstall() {
+        settings.savePendingUpdate("hash", true);
+        InterruptedStartObserver observer = new InterruptedStartObserver(settings);
+        observer.onActivityPaused(activity(false));
+        int starts = 1;
+        while (starts < 50 && settings.retryInterruptedUpdate(false)) {
+            starts++;
+            observer.onActivityCreated(activity(false), null);
+            observer.onActivityResumed(activity(false));
+            observer.onActivityPaused(activity(false));
+        }
+
+        assertEquals(2, starts);
+    }
+
     @Test
     public void neverRetriesAfterACrash() {
         settings.savePendingUpdate("hash", true);
