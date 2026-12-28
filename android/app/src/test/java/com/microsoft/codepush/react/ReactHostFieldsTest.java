@@ -26,4 +26,15 @@ public class ReactHostFieldsTest {
     public void defaultDelegateHasTheBundleLoaderField() throws NoSuchFieldException {
         assertEquals(JSBundleLoader.class, DefaultReactHostDelegate.class.getDeclaredField("jsBundleLoader").getType());
     }
+
+    @Test
+    public void findsTheBundleLoaderFieldOfTheExpoDelegate() throws NoSuchFieldException {
+        assertEquals("_jsBundleLoader",
+                CodePushNativeModule.findField(ExpoDelegate.class, "jsBundleLoader", "_jsBundleLoader").getName());
+    }
+
+    // The same field as expo.modules.ExpoReactHostFactory.ExpoReactHostDelegate, where jsBundleLoader is only a getter.
+    private static class ExpoDelegate {
+        private JSBundleLoader _jsBundleLoader;
+    }
 }

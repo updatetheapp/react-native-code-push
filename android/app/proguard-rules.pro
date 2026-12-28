@@ -29,6 +29,9 @@
 -keepclassmembers class com.facebook.react.defaults.DefaultReactHostDelegate {
     ** jsBundleLoader;
 }
+-keepclassmembers class expo.modules.ExpoReactHostFactory$ExpoReactHostDelegate {
+    ** _jsBundleLoader;
+}
 
 # Can't find referenced class org.bouncycastle.**
 -dontwarn com.nimbusds.jose.**

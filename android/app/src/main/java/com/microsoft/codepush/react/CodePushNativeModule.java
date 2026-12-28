@@ -137,19 +137,21 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
     // build: ReactHost.setBundleSource (React Native 0.83 and up) only has an effect with the
     // developer support of a debug build. So the field of the default delegate is set by reflection.
     private void setJSBundle(ReactHost reactHost, String latestJSBundleFile) throws NoSuchFieldException, IllegalAccessException {
-        Field delegateField;
-        try {
-            delegateField = reactHost.getClass().getDeclaredField("reactHostDelegate");
-        } catch (NoSuchFieldException e) {
-            // The name up to React Native 0.80
-            delegateField = reactHost.getClass().getDeclaredField("mReactHostDelegate");
-        }
-        delegateField.setAccessible(true);
-        Object delegate = delegateField.get(reactHost);
+        // The second name is the one up to React Native 0.80.
+        Object delegate = findField(reactHost.getClass(), "reactHostDelegate", "mReactHostDelegate").get(reactHost);
+        // The second name is the one of the Expo delegate.
+        findField(delegate.getClass(), "jsBundleLoader", "_jsBundleLoader").set(delegate, createJSBundleLoader(latestJSBundleFile));
+    }
 
-        Field bundleLoaderField = delegate.getClass().getDeclaredField("jsBundleLoader");
-        bundleLoaderField.setAccessible(true);
-        bundleLoaderField.set(delegate, createJSBundleLoader(latestJSBundleFile));
+    static Field findField(Class<?> owner, String name, String otherName) throws NoSuchFieldException {
+        Field field;
+        try {
+            field = owner.getDeclaredField(name);
+        } catch (NoSuchFieldException e) {
+            field = owner.getDeclaredField(otherName);
+        }
+        field.setAccessible(true);
+        return field;
     }
 
     private void loadBundleBridgeless() {
