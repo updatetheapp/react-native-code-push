@@ -273,6 +273,7 @@ static NSString *const LatestRollbackCountKey = @"count";
 
 #pragma mark - Private API methods
 
+@synthesize bundleManager = _bundleManager;
 @synthesize methodQueue = _methodQueue;
 @synthesize pauseCallback = _pauseCallback;
 @synthesize paused = _paused;
@@ -624,8 +625,8 @@ static NSString *const LatestRollbackCountKey = @"count";
             isAppLaunch = NO;
             [CodePush registerStartOfPendingUpdate];
 
-            // Without a bridge, super.bridge is a proxy that passes the URL to the React host.
-            super.bridge.bundleURL = [CodePush bundleURL];
+            // The bundle manager passes the URL to the bridge or, without a bridge, to the React host.
+            self.bundleManager.bundleURL = [CodePush bundleURL];
         }
 
         RCTTriggerReloadCommandListeners(@"react-native-code-push: Restart");
