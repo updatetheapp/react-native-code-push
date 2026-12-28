@@ -639,7 +639,9 @@ static NSString *const LatestRollbackCountKey = @"count";
 
     // If there is a pending update whose "state" isn't loading, then we consider it "pending".
     // Additionally, if a specific hash was provided, we ensure it matches that of the pending update.
-    BOOL updateIsPending = pendingUpdate &&
+    // An update that runs in a background start is not pending, its start is only not registered yet.
+    BOOL updateIsPending = !pendingUpdateWaitsForScreen &&
+                           pendingUpdate &&
                            [pendingUpdate[PendingUpdateIsLoadingKey] boolValue] == NO &&
                            (!packageHash || [pendingUpdate[PendingUpdateHashKey] isEqualToString:packageHash]);
 
