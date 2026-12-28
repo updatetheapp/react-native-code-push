@@ -317,22 +317,19 @@ public class CodePushUpdateManager {
             return;
         }
 
-        if (removePendingUpdate) {
-            String currentPackageFolderPath = getCurrentPackageFolderPath();
-            if (currentPackageFolderPath != null) {
-                FileUtils.deleteDirectoryAtPath(currentPackageFolderPath);
-            }
-        } else {
-            String previousPackageHash = getPreviousPackageHash();
-            if (previousPackageHash != null && !previousPackageHash.equals(packageHash)) {
-                FileUtils.deleteDirectoryAtPath(getPackageFolderPath(previousPackageHash));
-            }
-
+        String unusedPackageHash = currentPackageHash;
+        if (!removePendingUpdate) {
+            unusedPackageHash = getPreviousPackageHash();
             CodePushUtils.setJSONValueForKey(info, CodePushConstants.PREVIOUS_PACKAGE_KEY, info.optString(CodePushConstants.CURRENT_PACKAGE_KEY, null));
         }
 
         CodePushUtils.setJSONValueForKey(info, CodePushConstants.CURRENT_PACKAGE_KEY, packageHash);
         updateCurrentPackageInfo(info);
+
+        // Only now, because the line above fails without free space, and then the old state stays valid.
+        if (unusedPackageHash != null && !unusedPackageHash.equals(packageHash)) {
+            FileUtils.deleteDirectoryAtPath(getPackageFolderPath(unusedPackageHash));
+        }
     }
 
     public void rollbackPackage() {

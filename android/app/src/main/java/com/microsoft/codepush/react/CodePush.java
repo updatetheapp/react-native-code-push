@@ -398,7 +398,12 @@ public class CodePush implements ReactPackage {
     private void rollbackPackage() {
         JSONObject failedPackage = mUpdateManager.getCurrentPackage();
         mSettingsManager.saveFailedUpdate(failedPackage);
-        mUpdateManager.rollbackPackage();
+        try {
+            mUpdateManager.rollbackPackage();
+        } catch (CodePushUnknownException e) {
+            // No free space. The broken update is deleted, so the version in the app runs.
+            CodePushUtils.log(e);
+        }
         mSettingsManager.removePendingUpdate();
     }
 

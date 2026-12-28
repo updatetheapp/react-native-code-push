@@ -101,13 +101,20 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                         }
                                                         
                                                         NSError *nonFailingError = nil;
-                                                        [SSZipArchive unzipFileAtPath:downloadFilePath
-                                                                        toDestination:unzippedFolderPath];
+                                                        BOOL isUnzipped = [SSZipArchive unzipFileAtPath:downloadFilePath
+                                                                                          toDestination:unzippedFolderPath];
                                                         [[NSFileManager defaultManager] removeItemAtPath:downloadFilePath
                                                                                                    error:&nonFailingError];
                                                         if (nonFailingError) {
                                                             CPLog(@"Error deleting downloaded file: %@", nonFailingError);
                                                             nonFailingError = nil;
+                                                        }
+                                                        if (!isUnzipped) {
+                                                            // Mostly no free space. Not a CodePush error, because the update can install later.
+                                                            failCallback([NSError errorWithDomain:NSCocoaErrorDomain
+                                                                                             code:NSFileWriteUnknownError
+                                                                                         userInfo:@{ NSLocalizedDescriptionKey: @"Unable to unzip the update." }]);
+                                                            return;
                                                         }
                                                         
                                                         NSString *diffManifestFilePath = [unzippedFolderPath stringByAppendingPathComponent:DiffManifestFileName];
@@ -538,35 +545,28 @@ static NSString *const UnzippedFolderName = @"unzipped";
         return YES;
     }
 
-    if (removePendingUpdate) {
-        NSString *currentPackageFolderPath = [self getCurrentPackageFolderPath:error];
-        if (currentPackageFolderPath) {
-            // Error in deleting pending package will not cause the entire operation to fail.
-            NSError *deleteError;
-            [[NSFileManager defaultManager] removeItemAtPath:currentPackageFolderPath
-                                                       error:&deleteError];
-            if (deleteError) {
-                CPLog(@"Error deleting pending package: %@", deleteError);
-            }
-        }
-    } else {
-        NSString *previousPackageHash = [self getPreviousPackageHash:error];
-        if (previousPackageHash && ![previousPackageHash isEqualToString:packageHash]) {
-            NSString *previousPackageFolderPath = [self getPackageFolderPath:previousPackageHash];
-            // Error in deleting old package will not cause the entire operation to fail.
-            NSError *deleteError;
-            [[NSFileManager defaultManager] removeItemAtPath:previousPackageFolderPath
-                                                       error:&deleteError];
-            if (deleteError) {
-                CPLog(@"Error deleting old package: %@", deleteError);
-            }
-        }
+    NSString *unusedPackageHash = info[@"currentPackage"];
+    if (!removePendingUpdate) {
+        unusedPackageHash = info[@"previousPackage"];
         [info setValue:info[@"currentPackage"] forKey:@"previousPackage"];
     }
     
     [info setValue:packageHash forKey:@"currentPackage"];
-    return [self updateCurrentPackageInfo:info
-                                    error:error];
+    if (![self updateCurrentPackageInfo:info error:error]) {
+        return NO;
+    }
+
+    // Only now, because the update above fails without free space, and then the old state stays valid.
+    if (unusedPackageHash && ![unusedPackageHash isEqualToString:packageHash]) {
+        // Error in deleting old package will not cause the entire operation to fail.
+        NSError *deleteError;
+        [[NSFileManager defaultManager] removeItemAtPath:[self getPackageFolderPath:unusedPackageHash]
+                                                   error:&deleteError];
+        if (deleteError) {
+            CPLog(@"Error deleting old package: %@", deleteError);
+        }
+    }
+    return YES;
 }
 
 + (void)rollbackPackage
