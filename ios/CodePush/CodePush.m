@@ -59,6 +59,10 @@ static NSString *const PendingUpdateHashKey = @"hash";
 static NSString *const PendingUpdateIsLoadingKey = @"isLoading";
 static NSString *const PendingUpdateIsInterruptedKey = @"isInterrupted";
 static NSString *const PendingUpdateIsRetriedKey = @"isRetried";
+static NSString *const PendingUpdateStartsWithoutScreenKey = @"startsWithoutScreen";
+
+// So many starts of an update may end without a screen before they count like a start with one.
+static const NSInteger MaxStartsWithoutScreen = 3;
 
 // These keys are used to inspect/augment the metadata
 // that is associated with an update's package.
@@ -83,6 +87,10 @@ static BOOL pendingUpdateStartIsRegistered = NO;
 // such a start and does not tell this from a crash. So the start of the pending update is registered
 // only when the user opens the app.
 static BOOL pendingUpdateWaitsForScreen = NO;
+
+// Whether an app with scenes was on the screen since it was launched. When the bundle is chosen, a launch
+// by a push message looks the same as a launch by the user, only the notifications after it are different.
+static BOOL sceneWasOnScreen = NO;
 
 // These values are used to save the NS bundle, name, extension and subdirectory
 // for the JS bundle in the binary.
@@ -174,6 +182,9 @@ static NSString *const LatestRollbackCountKey = @"count";
 
     BOOL isFirstBundleOfLaunch = isAppLaunch;
     isAppLaunch = NO;
+    if (isFirstBundleOfLaunch && [self hasScenes]) {
+        [self observeScreen];
+    }
 
     NSString *logMessageFormat = @"Loading JS bundle from %@";
 
@@ -450,14 +461,55 @@ static NSString *const LatestRollbackCountKey = @"count";
     }
 }
 
++ (BOOL)hasScenes
+{
+    return [[NSBundle mainBundle] objectForInfoDictionaryKey:@"UIApplicationSceneManifest"] != nil;
+}
+
 /*
- * An app with scenes creates React Native when a scene connects, so it does not run in a start
- * without a screen. Its application state also is not reliable that early.
+ * In an app with scenes the application state is always "background" when the bundle is chosen,
+ * so this method is only for apps without scenes. See observeScreen for the others.
  */
 + (BOOL)isStartedWithoutScreen
 {
-    return RCTSharedApplication().applicationState == UIApplicationStateBackground &&
-        ![[NSBundle mainBundle] objectForInfoDictionaryKey:@"UIApplicationSceneManifest"];
+    return RCTSharedApplication().applicationState == UIApplicationStateBackground && ![self hasScenes];
+}
+
+/*
+ * iOS connects a scene also in a start without a screen. If the user opens the app, the scene enters the
+ * foreground right after it connects, before the JavaScript of an update runs. "Did become active" comes
+ * more than 100 ms later, an update can crash before it. It is observed only as a second source.
+ */
++ (void)observeScreen
+{
+    if (RCTSharedApplication().applicationState != UIApplicationStateBackground) {
+        sceneWasOnScreen = YES;
+        return;
+    }
+
+    NSNotificationCenter *notificationCenter = [NSNotificationCenter defaultCenter];
+    for (NSString *name in @[UISceneWillEnterForegroundNotification, UIApplicationDidBecomeActiveNotification]) {
+        [notificationCenter addObserver:self selector:@selector(sceneIsOnScreen) name:name object:nil];
+    }
+}
+
++ (void)sceneIsOnScreen
+{
+    if (!sceneWasOnScreen) {
+        sceneWasOnScreen = YES;
+        [self setLoadingUpdateInterrupted:NO];
+    }
+}
+
+/*
+ * This method returns YES if the last start of the update ended without a screen. That says nothing about
+ * the update, so it does not use up the retry. The limit is for an update that ends the app before
+ * iOS tells that it is on the screen. Without it, such an update would crash at every start.
+ */
++ (BOOL)didLastStartEndWithoutScreen:(NSDictionary *)pendingUpdate
+{
+    NSInteger starts = [pendingUpdate[PendingUpdateStartsWithoutScreenKey] integerValue];
+    return starts > 0 && starts <= MaxStartsWithoutScreen;
 }
 
 /*
@@ -468,6 +520,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
     return pendingUpdate &&
         (![pendingUpdate[PendingUpdateIsLoadingKey] boolValue] ||
+         [self didLastStartEndWithoutScreen:pendingUpdate] ||
          ([pendingUpdate[PendingUpdateIsInterruptedKey] boolValue] && ![pendingUpdate[PendingUpdateIsRetriedKey] boolValue]));
 }
 
@@ -494,7 +547,18 @@ static NSString *const LatestRollbackCountKey = @"count";
         }
         CPLog(@"The app was closed while the update was loading, trying the update once more.");
         pendingUpdate[PendingUpdateIsInterruptedKey] = @NO;
-        pendingUpdate[PendingUpdateIsRetriedKey] = @YES;
+        if (![self didLastStartEndWithoutScreen:pendingUpdate]) {
+            pendingUpdate[PendingUpdateIsRetriedKey] = @YES;
+        }
+    }
+
+    // This start counts as interrupted until the app is on the screen.
+    if ([self hasScenes] && !sceneWasOnScreen) {
+        NSInteger starts = [pendingUpdate[PendingUpdateStartsWithoutScreenKey] integerValue];
+        pendingUpdate[PendingUpdateIsInterruptedKey] = @YES;
+        pendingUpdate[PendingUpdateStartsWithoutScreenKey] = @(starts + 1);
+    } else {
+        [pendingUpdate removeObjectForKey:PendingUpdateStartsWithoutScreenKey];
     }
 
     // Mark that we tried to initialize the new update, so that if it crashes,
@@ -536,6 +600,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     }
 
     pendingUpdate[PendingUpdateIsInterruptedKey] = @(isInterrupted);
+    [pendingUpdate removeObjectForKey:PendingUpdateStartsWithoutScreenKey];
     [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
     [preferences synchronize];
 }
