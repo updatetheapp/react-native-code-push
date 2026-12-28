@@ -1,5 +1,6 @@
 package com.microsoft.codepush.react;
 
+import android.app.Application;
 import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -93,6 +94,9 @@ public class CodePush implements ReactPackage {
         // start of a pending update, because the update would then look broken and be rolled back.
         if (isFirstInstance) {
             initializeUpdateAfterRestart();
+            if (mContext instanceof Application) {
+                ((Application) mContext).registerActivityLifecycleCallbacks(new InterruptedStartObserver(mSettingsManager));
+            }
         }
     }
 

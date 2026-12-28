@@ -44,23 +44,6 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
     private LifecycleEventListener mLifecycleEventListener = null;
     private int mMinimumBackgroundDuration = 0;
 
-    // Tells a start that the user interrupted from a crash of the update.
-    private final LifecycleEventListener mInterruptionListener = new LifecycleEventListener() {
-        @Override
-        public void onHostResume() {
-            mSettingsManager.setLoadingUpdateInterrupted(false);
-        }
-
-        @Override
-        public void onHostPause() {
-            mSettingsManager.setLoadingUpdateInterrupted(true);
-        }
-
-        @Override
-        public void onHostDestroy() {
-        }
-    };
-
     private CodePush mCodePush;
     private SettingsManager mSettingsManager;
     private CodePushTelemetryManager mTelemetryManager;
@@ -87,8 +70,6 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
             mClientUniqueId = UUID.randomUUID().toString();
             preferences.edit().putString(CodePushConstants.CLIENT_UNIQUE_ID_KEY, mClientUniqueId).apply();
         }
-
-        reactContext.addLifecycleEventListener(mInterruptionListener);
     }
 
     @Override
@@ -195,8 +176,6 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
 
     private void loadBundle() {
         clearLifecycleEventListener();
-        // React Native also reports a pause to the old context during the reload.
-        getReactApplicationContext().removeLifecycleEventListener(mInterruptionListener);
 
         // Known only at runtime: the same build of this library runs with both architectures.
         if (getReactApplicationContext().isBridgeless()) {

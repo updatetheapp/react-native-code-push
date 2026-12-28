@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.SharedPreferences;
@@ -90,6 +91,33 @@ public class PendingUpdateTest {
         assertTrue(settings.isPendingUpdate("new"));
         assertTrue(settings.isFailedHash("broken"));
         assertFalse(settings.retryInterruptedUpdate());
+    }
+
+    @Test
+    public void takesAPauseOfTheScreenForAnInterruption() {
+        settings.savePendingUpdate("hash", true);
+
+        new InterruptedStartObserver(settings).onActivityPaused(activity(/* isFinishing */ false));
+
+        assertTrue(settings.retryInterruptedUpdate());
+    }
+
+    @Test
+    public void doesNotTakeThePauseAfterACrashForAnInterruption() {
+        settings.savePendingUpdate("hash", true);
+
+        new InterruptedStartObserver(settings).onActivityPaused(activity(/* isFinishing */ true));
+
+        assertFalse(settings.retryInterruptedUpdate());
+    }
+
+    private Activity activity(boolean isFinishing) {
+        return new Activity() {
+            @Override
+            public boolean isFinishing() {
+                return isFinishing;
+            }
+        };
     }
 
     private Context contextWithPreferences() {
