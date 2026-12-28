@@ -57,6 +57,8 @@ static NSString *const PendingUpdateKey = @"CODE_PUSH_PENDING_UPDATE";
 // their values don't need to be obfuscated to prevent collision with app data
 static NSString *const PendingUpdateHashKey = @"hash";
 static NSString *const PendingUpdateIsLoadingKey = @"isLoading";
+static NSString *const PendingUpdateIsInterruptedKey = @"isInterrupted";
+static NSString *const PendingUpdateIsRetriedKey = @"isRetried";
 
 // These keys are used to inspect/augment the metadata
 // that is associated with an update's package.
@@ -70,6 +72,12 @@ static NSString *const PackageIsPendingKey = @"isPending";
 static BOOL isRunningBinaryVersion = NO;
 static BOOL needToReportRollback = NO;
 static BOOL testConfigurationFlag = NO;
+
+// The New Architecture creates this module only when the JavaScript asks for it. An update that
+// crashes earlier would never be rolled back, so the start of a pending update is registered when
+// its bundle is chosen. The module then only has to know that this is already done.
+static BOOL isAppLaunch = YES;
+static BOOL pendingUpdateStartIsRegistered = NO;
 
 // These values are used to save the NS bundle, name, extension and subdirectory
 // for the JS bundle in the binary.
@@ -159,6 +167,9 @@ static NSString *const LatestRollbackCountKey = @"count";
 
     [self ensureBinaryBundleExists];
 
+    BOOL isFirstBundleOfLaunch = isAppLaunch;
+    isAppLaunch = NO;
+
     NSString *logMessageFormat = @"Loading JS bundle from %@";
 
     NSError *error;
@@ -183,6 +194,14 @@ static NSString *const LatestRollbackCountKey = @"count";
     NSString *packageAppVersion = [currentPackageMetadata objectForKey:AppVersionKey];
 
     if ([[CodePushUpdateUtils modifiedDateStringOfFileAtURL:binaryBundleURL] isEqualToString:packageDate] && ([CodePush isUsingTestConfiguration] ||[binaryAppVersion isEqualToString:packageAppVersion])) {
+        if (isFirstBundleOfLaunch && ![self registerStartOfPendingUpdate]) {
+            // The update was rolled back, so choose again.
+            return [self bundleURLForResource:resourceName
+                                withExtension:resourceExtension
+                                 subdirectory:resourceSubdirectory
+                                       bundle:resourceBundle];
+        }
+
         // Return package file because it is newer than the app store binary's JS bundle
         NSURL *packageUrl = [[NSURL alloc] initFileURLWithPath:packageFile];
         CPLog(logMessageFormat, packageUrl);
@@ -381,6 +400,16 @@ static NSString *const LatestRollbackCountKey = @"count";
     self = [super init];
     if (self) {
         [self initializeUpdateAfterRestart];
+
+        NSNotificationCenter *notificationCenter = [NSNotificationCenter defaultCenter];
+        [notificationCenter addObserver:self
+                               selector:@selector(loadingUpdateWasInterrupted)
+                                   name:UIApplicationWillResignActiveNotification
+                                 object:nil];
+        [notificationCenter addObserver:self
+                               selector:@selector(loadingUpdateWasResumed)
+                                   name:UIApplicationDidBecomeActiveNotification
+                                 object:nil];
     }
 
     return self;
@@ -401,20 +430,74 @@ static NSString *const LatestRollbackCountKey = @"count";
     NSDictionary *pendingUpdate = [preferences objectForKey:PendingUpdateKey];
     if (pendingUpdate) {
         _isFirstRunAfterUpdate = YES;
-        BOOL updateIsLoading = [pendingUpdate[PendingUpdateIsLoadingKey] boolValue];
-        if (updateIsLoading) {
+        if (!pendingUpdateStartIsRegistered && ![CodePush registerStartOfPendingUpdate]) {
+            [self loadBundle];
+        }
+        pendingUpdateStartIsRegistered = NO;
+    }
+}
+
+/*
+ * This method registers that the pending update, if there is one, starts now.
+ * It returns NO if the update was broken at its last start and is rolled back.
+ */
++ (BOOL)registerStartOfPendingUpdate
+{
+    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+    NSMutableDictionary *pendingUpdate = [[preferences objectForKey:PendingUpdateKey] mutableCopy];
+    if (!pendingUpdate) {
+        return YES;
+    }
+
+    if ([pendingUpdate[PendingUpdateIsLoadingKey] boolValue]) {
+        if (![pendingUpdate[PendingUpdateIsInterruptedKey] boolValue] || [pendingUpdate[PendingUpdateIsRetriedKey] boolValue]) {
             // Pending update was initialized, but notifyApplicationReady was not called.
             // Therefore, deduce that it is a broken update and rollback.
             CPLog(@"Update did not finish loading the last time, rolling back to a previous version.");
             needToReportRollback = YES;
             [self rollbackPackage];
-        } else {
-            // Mark that we tried to initialize the new update, so that if it crashes,
-            // we will know that we need to rollback when the app next starts.
-            [self savePendingUpdate:pendingUpdate[PendingUpdateHashKey]
-                          isLoading:YES];
+            return NO;
         }
+        CPLog(@"The app was closed while the update was loading, trying the update once more.");
+        pendingUpdate[PendingUpdateIsInterruptedKey] = @NO;
+        pendingUpdate[PendingUpdateIsRetriedKey] = @YES;
     }
+
+    // Mark that we tried to initialize the new update, so that if it crashes,
+    // we will know that we need to rollback when the app next starts.
+    pendingUpdate[PendingUpdateIsLoadingKey] = @YES;
+    [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
+    [preferences synchronize];
+    pendingUpdateStartIsRegistered = YES;
+    return YES;
+}
+
+/*
+ * These methods remember if the user left the app while a new update
+ * was loading, to tell an interrupted start from a crash of the update.
+ */
+- (void)loadingUpdateWasInterrupted
+{
+    [CodePush setLoadingUpdateInterrupted:YES];
+}
+
+- (void)loadingUpdateWasResumed
+{
+    [CodePush setLoadingUpdateInterrupted:NO];
+}
+
++ (void)setLoadingUpdateInterrupted:(BOOL)isInterrupted
+{
+    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+    NSMutableDictionary *pendingUpdate = [[preferences objectForKey:PendingUpdateKey] mutableCopy];
+    if (![pendingUpdate[PendingUpdateIsLoadingKey] boolValue] ||
+        [pendingUpdate[PendingUpdateIsInterruptedKey] boolValue] == isInterrupted) {
+        return;
+    }
+
+    pendingUpdate[PendingUpdateIsInterruptedKey] = @(isInterrupted);
+    [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
+    [preferences synchronize];
 }
 
 /*
@@ -538,7 +621,11 @@ static NSString *const LatestRollbackCountKey = @"count";
         // file (since Chrome wouldn't support it). Otherwise, update
         // the current bundle URL to point at the latest update
         if ([CodePush isUsingTestConfiguration] || ![super.bridge.bundleURL.scheme hasPrefix:@"http"]) {
-            [super.bridge setValue:[CodePush bundleURL] forKey:@"bundleURL"];
+            isAppLaunch = NO;
+            [CodePush registerStartOfPendingUpdate];
+
+            // Without a bridge, super.bridge is a proxy that passes the URL to the React host.
+            super.bridge.bundleURL = [CodePush bundleURL];
         }
 
         RCTTriggerReloadCommandListeners(@"react-native-code-push: Restart");
@@ -552,7 +639,7 @@ static NSString *const LatestRollbackCountKey = @"count";
  * expires without the app indicating whether the update succeeded,
  * and therefore, it shouldn't be called directly.
  */
-- (void)rollbackPackage
++ (void)rollbackPackage
 {
     NSError *error;
     NSDictionary *failedPackage = [CodePushPackage getCurrentPackage:&error];
@@ -570,7 +657,6 @@ static NSString *const LatestRollbackCountKey = @"count";
     // Rollback to the previous version and de-register the new update
     [CodePushPackage rollbackPackage];
     [CodePush removePendingUpdate];
-    [self loadBundle];
 }
 
 /*
@@ -578,7 +664,7 @@ static NSString *const LatestRollbackCountKey = @"count";
  * to store its hash so that it can be ignored on future
  * attempts to check the server for an update.
  */
-- (void)saveFailedUpdate:(NSDictionary *)failedPackage
++ (void)saveFailedUpdate:(NSDictionary *)failedPackage
 {
     if ([[self class] isFailedHash:[failedPackage objectForKey:PackageHashKey]]) {
         return;
@@ -760,7 +846,7 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
         // The download failed
         failCallback:^(NSError *err) {
             if ([CodePushErrorUtils isCodePushError:err]) {
-                [self saveFailedUpdate:mutableUpdatePackage];
+                [CodePush saveFailedUpdate:mutableUpdatePackage];
             }
 
             // Stop observing frame updates if the download fails.
