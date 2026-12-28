@@ -80,8 +80,8 @@ static BOOL isAppLaunch = YES;
 static BOOL pendingUpdateStartIsRegistered = NO;
 
 // The app was started in the background without a screen, for example by a push message. iOS often ends
-// such a start and does not tell this from a crash. So the previous version runs, and the pending
-// update starts when the user opens the app.
+// such a start and does not tell this from a crash. So the start of the pending update is registered
+// only when the user opens the app.
 static BOOL pendingUpdateWaitsForScreen = NO;
 
 // These values are used to save the NS bundle, name, extension and subdirectory
@@ -178,12 +178,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     NSString *logMessageFormat = @"Loading JS bundle from %@";
 
     NSError *error;
-    if (isFirstBundleOfLaunch) {
-        pendingUpdateWaitsForScreen = [self isStartedWithoutScreen] && [self postponePendingUpdate];
-    }
-    BOOL usePreviousPackage = pendingUpdateWaitsForScreen;
-    NSString *packageFile = usePreviousPackage ? [CodePushPackage getPreviousPackageBundlePath:&error]
-                                               : [CodePushPackage getCurrentPackageBundlePath:&error];
+    NSString *packageFile = [CodePushPackage getCurrentPackageBundlePath:&error];
     NSURL *binaryBundleURL = [self binaryBundleURL];
 
     if (error || !packageFile) {
@@ -193,8 +188,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     }
 
     NSString *binaryAppVersion = [[CodePushConfig current] appVersion];
-    NSDictionary *currentPackageMetadata = usePreviousPackage ? [CodePushPackage getPreviousPackage:&error]
-                                                              : [CodePushPackage getCurrentPackage:&error];
+    NSDictionary *currentPackageMetadata = [CodePushPackage getCurrentPackage:&error];
     if (error || !currentPackageMetadata) {
         CPLog(logMessageFormat, binaryBundleURL);
         isRunningBinaryVersion = YES;
@@ -205,7 +199,10 @@ static NSString *const LatestRollbackCountKey = @"count";
     NSString *packageAppVersion = [currentPackageMetadata objectForKey:AppVersionKey];
 
     if ([[CodePushUpdateUtils modifiedDateStringOfFileAtURL:binaryBundleURL] isEqualToString:packageDate] && ([CodePush isUsingTestConfiguration] ||[binaryAppVersion isEqualToString:packageAppVersion])) {
-        if (isFirstBundleOfLaunch && !usePreviousPackage && ![self registerStartOfPendingUpdate]) {
+        if (isFirstBundleOfLaunch) {
+            pendingUpdateWaitsForScreen = [self isStartedWithoutScreen] && [self canStartPendingUpdate];
+        }
+        if (isFirstBundleOfLaunch && !pendingUpdateWaitsForScreen && ![self registerStartOfPendingUpdate]) {
             // The update was rolled back, so choose again.
             return [self bundleURLForResource:resourceName
                                 withExtension:resourceExtension
@@ -440,8 +437,12 @@ static NSString *const LatestRollbackCountKey = @"count";
     self.paused = YES;
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
     NSDictionary *pendingUpdate = [preferences objectForKey:PendingUpdateKey];
-    if (pendingUpdate && !pendingUpdateWaitsForScreen) {
+    if (pendingUpdate) {
         _isFirstRunAfterUpdate = YES;
+        if (pendingUpdateWaitsForScreen && [CodePush isStartedWithoutScreen]) {
+            return;
+        }
+        pendingUpdateWaitsForScreen = NO;
         if (!pendingUpdateStartIsRegistered && ![CodePush registerStartOfPendingUpdate]) {
             [self loadBundle];
         }
@@ -468,27 +469,6 @@ static NSString *const LatestRollbackCountKey = @"count";
     return pendingUpdate &&
         (![pendingUpdate[PendingUpdateIsLoadingKey] boolValue] ||
          ([pendingUpdate[PendingUpdateIsInterruptedKey] boolValue] && ![pendingUpdate[PendingUpdateIsRetriedKey] boolValue]));
-}
-
-/*
- * This method keeps the pending update for a later start. It returns NO if there is nothing to keep.
- */
-+ (BOOL)postponePendingUpdate
-{
-    if (![self canStartPendingUpdate]) {
-        return NO;
-    }
-
-    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-    NSMutableDictionary *pendingUpdate = [[preferences objectForKey:PendingUpdateKey] mutableCopy];
-    if ([pendingUpdate[PendingUpdateIsLoadingKey] boolValue]) {
-        pendingUpdate[PendingUpdateIsLoadingKey] = @NO;
-        pendingUpdate[PendingUpdateIsInterruptedKey] = @NO;
-        pendingUpdate[PendingUpdateIsRetriedKey] = @YES;
-        [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
-        [preferences synchronize];
-    }
-    return YES;
 }
 
 /*
@@ -538,7 +518,9 @@ static NSString *const LatestRollbackCountKey = @"count";
 - (void)loadingUpdateWasResumed
 {
     if (pendingUpdateWaitsForScreen) {
-        [self restartAppInternal:NO];
+        pendingUpdateWaitsForScreen = NO;
+        [CodePush registerStartOfPendingUpdate];
+        pendingUpdateStartIsRegistered = NO;
         return;
     }
     [CodePush setLoadingUpdateInterrupted:NO];
@@ -774,6 +756,9 @@ static NSString *const LatestRollbackCountKey = @"count";
 - (void)savePendingUpdate:(NSString *)packageHash
                 isLoading:(BOOL)isLoading
 {
+    // This update does not run yet, so its start must not be registered when the app becomes active.
+    pendingUpdateWaitsForScreen = NO;
+
     // Since we're not restarting, we need to store the fact that the update
     // was installed, but hasn't yet become "active".
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
@@ -1130,10 +1115,7 @@ RCT_EXPORT_METHOD(isFirstRun:(NSString *)packageHash
 RCT_EXPORT_METHOD(notifyApplicationReady:(RCTPromiseResolveBlock)resolve
                                 rejecter:(RCTPromiseRejectBlock)reject)
 {
-    // The previous version is ready, not the update that waits.
-    if (!pendingUpdateWaitsForScreen) {
-        [CodePush removePendingUpdate];
-    }
+    [CodePush removePendingUpdate];
     resolve(nil);
 }
 

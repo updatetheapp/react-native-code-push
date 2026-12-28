@@ -373,28 +373,19 @@ static NSString *const UnzippedFolderName = @"unzipped";
 
 + (NSString *)getCurrentPackageBundlePath:(NSError **)error
 {
-    return [self getBundlePathOfPackage:[self getCurrentPackageHash:error] error:error];
-}
-
-+ (NSString *)getPreviousPackageBundlePath:(NSError **)error
-{
-    return [self getBundlePathOfPackage:[self getPreviousPackageHash:error] error:error];
-}
-
-+ (NSString *)getBundlePathOfPackage:(NSString *)packageHash
-                               error:(NSError **)error
-{
-    if (!packageHash) {
+    NSString *packageFolder = [self getCurrentPackageFolderPath:error];
+    
+    if (!packageFolder) {
         return nil;
     }
-
-    NSDictionary *package = [self getPackage:packageHash error:error];
-    if (!package) {
+    
+    NSDictionary *currentPackage = [self getCurrentPackage:error];
+    
+    if (!currentPackage) {
         return nil;
     }
-
-    NSString *packageFolder = [self getPackageFolderPath:packageHash];
-    NSString *relativeBundlePath = [package objectForKey:RelativeBundlePathKey];
+    
+    NSString *relativeBundlePath = [currentPackage objectForKey:RelativeBundlePathKey];
     if (relativeBundlePath) {
         return [packageFolder stringByAppendingPathComponent:relativeBundlePath];
     } else {
