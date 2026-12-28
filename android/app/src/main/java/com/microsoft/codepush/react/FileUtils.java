@@ -7,7 +7,6 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.io.PrintWriter;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -191,13 +190,25 @@ public class FileUtils {
         }
     }
 
+    // Replaces the file only when the new content is completely on the disk. Without free space the old
+    // file stays and the caller gets the exception.
     public static void writeStringToFile(String content, String filePath) throws IOException {
-        PrintWriter out = null;
+        File newFile = new File(filePath + ".new");
         try {
-            out = new PrintWriter(filePath);
-            out.print(content);
-        } finally {
-            if (out != null) out.close();
+            FileOutputStream out = new FileOutputStream(newFile);
+            try {
+                out.write(content.getBytes());
+                out.getFD().sync();
+            } finally {
+                out.close();
+            }
+
+            if (!newFile.renameTo(new File(filePath))) {
+                throw new IOException("Unable to replace " + filePath);
+            }
+        } catch (IOException e) {
+            newFile.delete();
+            throw e;
         }
     }
 }

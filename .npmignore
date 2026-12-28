@@ -33,6 +33,7 @@ Recipes/
 # Don't publish testing code
 bin/
 test/
+android/app/src/test/
 
 # Remove after this framework is published on NPM
 code-push-plugin-testing-framework/

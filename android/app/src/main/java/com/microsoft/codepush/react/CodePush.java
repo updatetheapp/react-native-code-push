@@ -1,5 +1,6 @@
 package com.microsoft.codepush.react;
 
+import android.app.Application;
 import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -30,6 +31,7 @@ public class CodePush implements ReactPackage {
     private static String sAppVersion = null;
 
     private boolean mDidUpdate = false;
+    private boolean mIsStartRegistered = false;
 
     private String mAssetsBundleFileName;
 
@@ -76,6 +78,7 @@ public class CodePush implements ReactPackage {
             }
         }
 
+        boolean isFirstInstance = mCurrentInstance == null;
         mCurrentInstance = this;
 
         String publicKeyFromStrings = getCustomPropertyFromStringsIfExist("PublicKey");
@@ -85,7 +88,16 @@ public class CodePush implements ReactPackage {
         if (serverUrlFromStrings != null) mServerUrl = serverUrlFromStrings;
 
         clearDebugCacheIfNeeded(null);
-        initializeUpdateAfterRestart();
+
+        // The app templates of React Native 0.76 to 0.82 build a new package list, and so a new instance,
+        // on each call of getReactHost(). Only the first list is used. The others must not register another
+        // start of a pending update, because the update would then look broken and be rolled back.
+        if (isFirstInstance) {
+            initializeUpdateAfterRestart();
+            if (mContext instanceof Application) {
+                ((Application) mContext).registerActivityLifecycleCallbacks(new InterruptedStartObserver(mSettingsManager));
+            }
+        }
     }
 
     public CodePush(String deploymentKey, Context context, boolean isDebugMode, String serverUrl) {
@@ -289,6 +301,8 @@ public class CodePush implements ReactPackage {
     }
 
     void initializeUpdateAfterRestart() {
+        mIsStartRegistered = true;
+
         // Reset the state which indicates that
         // the app was just freshly updated.
         mDidUpdate = false;
@@ -312,7 +326,11 @@ public class CodePush implements ReactPackage {
 
             try {
                 boolean updateIsLoading = pendingUpdate.getBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY);
-                if (updateIsLoading) {
+                if (updateIsLoading && mSettingsManager.retryInterruptedUpdate(ProcessExit.hasCrashed(mContext,
+                        pendingUpdate.optInt(CodePushConstants.PENDING_UPDATE_PROCESS_ID_KEY)))) {
+                    CodePushUtils.log("The app was closed while the update was loading, trying the update once more.");
+                    mDidUpdate = true;
+                } else if (updateIsLoading) {
                     // Pending update was initialized, but notifyApplicationReady was not called.
                     // Therefore, deduce that it is a broken update and rollback.
                     CodePushUtils.log("Update did not finish loading the last time, rolling back to a previous version.");
@@ -380,7 +398,12 @@ public class CodePush implements ReactPackage {
     private void rollbackPackage() {
         JSONObject failedPackage = mUpdateManager.getCurrentPackage();
         mSettingsManager.saveFailedUpdate(failedPackage);
-        mUpdateManager.rollbackPackage();
+        try {
+            mUpdateManager.rollbackPackage();
+        } catch (CodePushUnknownException e) {
+            // No free space. The broken update is deleted, so the version in the app runs.
+            CodePushUtils.log(e);
+        }
         mSettingsManager.removePendingUpdate();
     }
 
@@ -420,6 +443,11 @@ public class CodePush implements ReactPackage {
 
     @Override
     public List<NativeModule> createNativeModules(ReactApplicationContext reactApplicationContext) {
+        // A later instance that React Native does use, for example after ReactNativeHost.clear().
+        if (!mIsStartRegistered) {
+            initializeUpdateAfterRestart();
+        }
+
         CodePushNativeModule codePushModule = new CodePushNativeModule(reactApplicationContext, this, mUpdateManager, mTelemetryManager, mSettingsManager);
         CodePushDialog dialogModule = new CodePushDialog(reactApplicationContext);
 

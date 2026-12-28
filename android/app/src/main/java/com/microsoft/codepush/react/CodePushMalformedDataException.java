@@ -2,7 +2,7 @@ package com.microsoft.codepush.react;
 
 import java.net.MalformedURLException;
 
-public class CodePushMalformedDataException extends RuntimeException {
+public class CodePushMalformedDataException extends CodePushUnknownException {
     public CodePushMalformedDataException(String path, Throwable cause) {
         super("Unable to parse contents of " + path + ", the file may be corrupted.", cause);
     }
