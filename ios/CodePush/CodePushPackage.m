@@ -470,9 +470,21 @@ static NSString *const UnzippedFolderName = @"unzipped";
     }
     
     NSData *updateMetadata = [updateMetadataString dataUsingEncoding:NSUTF8StringEncoding];
-    return [NSJSONSerialization JSONObjectWithData:updateMetadata
-                                           options:kNilOptions
-                                             error:error];
+    NSDictionary *package = [NSJSONSerialization JSONObjectWithData:updateMetadata
+                                                            options:kNilOptions
+                                                              error:error];
+    return [self removeNullFields:package];
+}
+
+/*
+ * The server can send null for a field, for example the description. NSUserDefaults
+ * throws an exception for it, and the other code expects a string or nothing.
+ */
++ (NSDictionary *)removeNullFields:(NSDictionary *)package
+{
+    NSMutableDictionary *result = [package mutableCopy];
+    [result removeObjectsForKeys:[package allKeysForObject:[NSNull null]]];
+    return result;
 }
 
 + (NSString *)getPackageFolderPath:(NSString *)packageHash

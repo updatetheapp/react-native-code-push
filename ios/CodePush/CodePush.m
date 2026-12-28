@@ -739,7 +739,7 @@ static NSString *const LatestRollbackCountKey = @"count";
         failedUpdates = [failedUpdates mutableCopy];
     }
 
-    [failedUpdates addObject:failedPackage];
+    [failedUpdates addObject:[CodePushPackage removeNullFields:failedPackage]];
     [preferences setObject:failedUpdates forKey:FailedUpdatesKey];
     [preferences synchronize];
 }
