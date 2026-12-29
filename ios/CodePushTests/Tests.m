@@ -318,12 +318,26 @@ static NSString *logOf(dispatch_block_t block)
 
 static NSString *const hashWarning = @"does not match its content";
 
+static NSUInteger numberOfLinesWithHashes(NSString *log)
+{
+    NSPredicate *isAboutHash = [NSPredicate predicateWithFormat:@"SELF CONTAINS 'hash' OR SELF CONTAINS 'main.jsbundle:'"];
+    return [[log componentsSeparatedByString:@"\n"] filteredArrayUsingPredicate:isAboutHash].count;
+}
+
 TEST(otherHashIsOnlyLoggedByDefault)
 {
     serveZip();
     NSString *log = logOf(^{ CHECK(!download(@"other", NO), @"The update was refused"); });
     CHECK([log containsString:hashWarning], @"Nothing in the log: %@", log);
+    CHECK(numberOfLinesWithHashes(log) == 1, @"More than one line: %@", log);
     CHECK(![CodePush isFailedHash:@"other"], @"The update is on the failed list");
+}
+
+TEST(rightHashIsNotInTheLogByDefault)
+{
+    NSString *hash = serveZip();
+    NSString *log = logOf(^{ NSError *error = download(hash, NO); CHECK(!error, @"%@", error); });
+    CHECK(numberOfLinesWithHashes(log) == 0, @"The log has %@", log);
 }
 
 TEST(otherHashIsRefusedWithTheOption)

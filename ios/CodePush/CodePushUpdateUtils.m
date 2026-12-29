@@ -57,9 +57,12 @@ NSString * const IgnoreCodePushMetadata = @".codepushrelease";
                 return NO;
             }
         } else {
-            NSData *fileContents = [NSData dataWithContentsOfFile:fullFilePath];
-            NSString *fileContentsHash = [self computeHashForData:fileContents];
-            [manifest addObject:[[relativePath stringByAppendingString:@":"] stringByAppendingString:fileContentsHash]];
+            // Otherwise all files stay in memory until the end.
+            @autoreleasepool {
+                NSData *fileContents = [NSData dataWithContentsOfFile:fullFilePath];
+                NSString *fileContentsHash = [self computeHashForData:fileContents];
+                [manifest addObject:[[relativePath stringByAppendingString:@":"] stringByAppendingString:fileContentsHash]];
+            }
         }
     }
  
@@ -265,27 +268,24 @@ NSString * const IgnoreCodePushMetadata = @".codepushrelease";
 {
     CPLog(@"Verifying hash for folder path: %@", finalUpdateFolder);
     
-    NSMutableArray *updateContentsManifest = [NSMutableArray array];
-    BOOL result = [self addContentsOfFolderToManifest:finalUpdateFolder
-                                           pathPrefix:@""
-                                             manifest:updateContentsManifest
-                                                error:error];
-    
-    CPLog(@"Manifest string: %@", updateContentsManifest);
-    
-    if (!result) {
+    NSString *actualHash = [self computeHashForFolder:finalUpdateFolder error:error];
+    if (!actualHash) {
         return NO;
     }
+    
+    CPLog(@"Expected hash: %@, actual hash: %@", expectedHash, actualHash);
+    
+    return [actualHash isEqualToString:expectedHash];
+}
 
-    NSString *updateContentsManifestHash = [self computeFinalHashFromManifest:updateContentsManifest
-                                                                        error:error];
-    if (!updateContentsManifestHash) {
-        return NO;
++ (NSString *)computeHashForFolder:(NSString *)folderPath
+                             error:(NSError **)error
+{
+    NSMutableArray *manifest = [NSMutableArray array];
+    if (![self addContentsOfFolderToManifest:folderPath pathPrefix:@"" manifest:manifest error:error]) {
+        return nil;
     }
-    
-    CPLog(@"Expected hash: %@, actual hash: %@", expectedHash, updateContentsManifestHash);
-    
-    return [updateContentsManifestHash isEqualToString:expectedHash];
+    return [self computeFinalHashFromManifest:manifest error:error];
 }
 
 // remove BEGIN / END tags and line breaks from public key string
