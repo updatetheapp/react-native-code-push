@@ -7,6 +7,7 @@
 #define CHECK(condition, ...) do { if (!(condition)) { printf("%s:%d: %s\n", __FILE_NAME__, __LINE__, [NSString stringWithFormat:__VA_ARGS__].UTF8String); failures++; } } while (0)
 
 @interface CodePush (Tests) <RCTBridgeModule>
++ (BOOL)hasScenes;
 - (void)getNewStatusReport:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)recordStatusReported:(NSDictionary *)statusReport;
 - (void)saveStatusReportForRetry:(NSDictionary *)statusReport;
@@ -196,6 +197,12 @@ static NSData *bytes(NSUInteger length)
 static NSString *supportDirectory(id self, SEL command)
 {
     return NSProcessInfo.processInfo.environment[@"CODEPUSH_TEST_DIR"];
+}
+
+// The Info.plist of the tests has no scenes. A test switches them on for its next launches.
+static BOOL hasScenes(id self, SEL command)
+{
+    return NSProcessInfo.processInfo.environment[@"CODEPUSH_TEST_SCENES"] != nil;
 }
 
 static NSMutableDictionary<NSString *, dispatch_block_t> *tests;
@@ -595,6 +602,87 @@ TEST(updateThatCrashesWhenTheUserOpensTheAppIsRolledBack)
         installAfter(@"broken", CodePushInstallModeOnNextSuspend, 0);
         pass(0.2);
         openApp();
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
+}
+
+// Without the user, for example when push messages start the app.
+static void crashAtEveryStartInTheBackground(void)
+{
+    if (launchNumber() == 1) {
+        leaveApp();
+        installAfter(@"broken", CodePushInstallModeOnNextSuspend, 0);
+        pass(0.2);
+        CHECK(reloads == 1, @"%d restarts", reloads);
+        launchAgain(UIApplicationStateBackground);
+    }
+    if (launchNumber() < 8 && [runningBundle() isEqualToString:@"broken"]) {
+        launchAgain(UIApplicationStateBackground);
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Launch %d still runs %@", launchNumber(), runningBundle());
+    CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
+}
+
+TEST(updateThatCrashesOnlyInTheBackgroundIsRolledBack)
+{
+    if (launchNumber() == 0) {
+        launchAgain(UIApplicationStateActive);
+    }
+    crashAtEveryStartInTheBackground();
+}
+
+TEST(updateThatCrashesOnlyInTheBackgroundIsRolledBackWithScenes)
+{
+    if (launchNumber() == 0) {
+        setenv("CODEPUSH_TEST_SCENES", "1", 1);
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([CodePush hasScenes], @"The app has no scenes");
+    crashAtEveryStartInTheBackground();
+}
+
+static void endThreeTimesInTheBackground(void)
+{
+    if (launchNumber() == 1) {
+        leaveApp();
+        installAfter(@"good", CodePushInstallModeOnNextSuspend, 0);
+        pass(0.2);
+        CHECK(reloads == 1, @"%d restarts", reloads);
+    }
+    if (launchNumber() < 4) {
+        launchAgain(launchNumber() == 3 ? UIApplicationStateActive : UIApplicationStateBackground);
+    }
+    CHECK([runningBundle() isEqualToString:@"good"], @"Runs %@", runningBundle());
+    CHECK(![CodePush isFailedHash:@"good"], @"The good update is on the failed list");
+}
+
+TEST(updateStaysWhenTheAppEndsThreeTimesInTheBackground)
+{
+    if (launchNumber() == 0) {
+        launchAgain(UIApplicationStateActive);
+    }
+    endThreeTimesInTheBackground();
+}
+
+TEST(updateStaysWhenTheAppEndsThreeTimesInTheBackgroundWithScenes)
+{
+    if (launchNumber() == 0) {
+        setenv("CODEPUSH_TEST_SCENES", "1", 1);
+        launchAgain(UIApplicationStateActive);
+    }
+    endThreeTimesInTheBackground();
+}
+
+// Only a restart in the background counts as interrupted.
+TEST(updateThatCrashesAfterARestartOnTheScreenIsRolledBackAtOnce)
+{
+    if (launchNumber() == 0) {
+        install(@"broken", CodePushInstallModeOnNextRestart);
+        call(^{ [module restartApp:NO resolve:ignoreResult rejecter:ignoreError]; });
+        settle();
+        CHECK(reloads == 1, @"%d restarts", reloads);
         launchAgain(UIApplicationStateActive);
     }
     CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
@@ -1102,6 +1190,7 @@ int main(int argc, char **argv)
         }
 
         method_setImplementation(class_getClassMethod(CodePush.class, @selector(getApplicationSupportDirectory)), (IMP)supportDirectory);
+        method_setImplementation(class_getClassMethod(CodePush.class, @selector(hasScenes)), (IMP)hasScenes);
         [NSURLProtocol registerClass:FakeServer.class];
         methodQueue = dispatch_queue_create("CodePush", DISPATCH_QUEUE_SERIAL);
         progressEvents = [NSMutableArray new];

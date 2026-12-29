@@ -219,7 +219,9 @@ static NSString *const LatestRollbackCountKey = @"count";
 
     if ([[CodePushUpdateUtils modifiedDateStringOfFileAtURL:binaryBundleURL] isEqualToString:packageDate] && ([CodePush isUsingTestConfiguration] ||[binaryAppVersion isEqualToString:packageAppVersion])) {
         if (isFirstBundleOfLaunch) {
-            pendingUpdateWaitsForScreen = [self isStartedWithoutScreen] && [self canStartPendingUpdate];
+            // Only an update that never ran. The starts of the others are counted, because the update can also crash
+            // in the background.
+            pendingUpdateWaitsForScreen = [self isStartedWithoutScreen] && [self isPendingUpdate:nil];
         }
         if (isFirstBundleOfLaunch && !pendingUpdateWaitsForScreen && ![self registerStartOfPendingUpdate]) {
             // The update was rolled back, so choose again.
@@ -593,7 +595,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     }
 
     // This start counts as interrupted until the app is on the screen.
-    if ([self hasScenes] && !sceneWasOnScreen) {
+    if ([self isStartedWithoutScreen] || ([self hasScenes] && !sceneWasOnScreen)) {
         NSInteger starts = [pendingUpdate[PendingUpdateStartsWithoutScreenKey] integerValue];
         pendingUpdate[PendingUpdateIsInterruptedKey] = @YES;
         pendingUpdate[PendingUpdateStartsWithoutScreenKey] = @(starts + 1);
