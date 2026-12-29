@@ -33,8 +33,9 @@
     BOOL _restartInProgress;
     NSMutableArray *_restartQueue;
 
-    // Enough time has passed since the start, see isFirstScreenStarting.
+    // The first content is there, or a restart has waited long enough for it, see isFirstScreenStarting.
     BOOL _isStartOver;
+    BOOL _isWaitLimited;
 }
 
 RCT_EXPORT_MODULE()
@@ -97,8 +98,8 @@ static BOOL sceneWasOnScreen = NO;
 // Whether React Native has shown content since the bundle was chosen the last time.
 static BOOL contentDidAppear = NO;
 
-// So long after the start of the JS, a restart does not wait for the first content any more.
-static const NSTimeInterval MaxWaitForFirstScreen = 2;
+// So long a restart waits for the first content.
+static const NSTimeInterval MaxWaitForFirstScreen = 5;
 
 // These values are used to save the NS bundle, name, extension and subdirectory
 // for the JS bundle in the binary.
@@ -455,11 +456,6 @@ static NSString *const LatestRollbackCountKey = @"count";
                                selector:@selector(firstScreenDidStart)
                                    name:RCTContentDidAppearNotification
                                  object:nil];
-
-        __weak CodePush *weakSelf = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MaxWaitForFirstScreen * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [weakSelf firstScreenDidStart];
-        });
     }
 
     return self;
@@ -493,6 +489,20 @@ static NSString *const LatestRollbackCountKey = @"count";
     // that takes its place in the New Architecture is of another class.
     Class bridgeClass = NSClassFromString(@"RCTBridge");
     return !bridgeClass || ![object_getClass(super.bridge) isSubclassOfClass:bridgeClass];
+}
+
+// Counts from the restart, because the bundle can still run for a long time after it made this module.
+- (void)limitWaitForFirstScreen
+{
+    if (_isWaitLimited) {
+        return;
+    }
+    _isWaitLimited = YES;
+
+    __weak CodePush *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MaxWaitForFirstScreen * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf firstScreenDidStart];
+    });
 }
 
 - (void)firstScreenDidStart
@@ -1050,6 +1060,7 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
     } else if ([self isFirstScreenStarting]) {
         CPLog(@"Restart request queued until the first screen has started.");
         [_restartQueue addObject:@(onlyIfUpdateIsPending)];
+        [self limitWaitForFirstScreen];
         return;
     }
 

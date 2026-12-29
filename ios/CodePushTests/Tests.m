@@ -366,6 +366,8 @@ TEST(secondQueuedRestartIsDoneWhenTheFirstHasNothingToDo)
 
 #pragma mark - Restart during the start
 
+static const NSTimeInterval MoreThanTheLongestWait = 5.3;
+
 // The next launch, up to the moment when the JavaScript runs but the first screen is not there.
 static void startWithoutContent(RCTBridge *bridge)
 {
@@ -393,21 +395,27 @@ TEST(restartWaitsForTheFirstScreen)
     CHECK([pendingUpdate()[@"isLoading"] boolValue], @"The start of the update is not registered");
 }
 
-TEST(restartWithoutAScreenComesAfterTwoSeconds)
+// The bundle can run for a long time after it made the module, and the first screen starts only after it.
+TEST(restartWithoutAScreenComesFiveSecondsAfterItsRequest)
 {
     startWithoutContent(nil);
+    waitUntil(^{ return NO; }, 1);
     NSDate *start = [NSDate date];
     restart(NO);
-    waitUntil(^{ return (BOOL)(reloads > 0); }, 5);
+    waitUntil(^{ return (BOOL)(reloads > 0); }, 8);
+    NSTimeInterval time = -start.timeIntervalSinceNow;
     CHECK(reloads == 1, @"%d restarts", reloads);
-    CHECK(-start.timeIntervalSinceNow < 2.5, @"Waited %f seconds", -start.timeIntervalSinceNow);
+    CHECK(time > 4.8 && time < 5.8, @"Waited %f seconds", time);
 }
 
-TEST(laterRestartWithoutAScreenDoesNotWait)
+TEST(laterRestartWithoutAScreenWaitsToo)
 {
     startWithoutContent(nil);
-    waitUntil(^{ return NO; }, 2.2);
+    waitUntil(^{ return NO; }, MoreThanTheLongestWait);
     restart(NO);
+    CHECK(reloads == 0, @"Restarted while the first screen was starting");
+    showContent();
+    settle();
     CHECK(reloads == 1, @"%d restarts", reloads);
 }
 
@@ -430,7 +438,7 @@ TEST(waitingRestartCanBeCleared)
     restart(NO);
     call(^{ [module clearPendingRestart:ignoreResult rejecter:ignoreError]; });
     showContent();
-    waitUntil(^{ return NO; }, 2.2);
+    waitUntil(^{ return NO; }, MoreThanTheLongestWait);
     CHECK(reloads == 0, @"%d restarts", reloads);
     restart(NO);
     CHECK(reloads == 1, @"A later restart is lost");
@@ -471,7 +479,7 @@ TEST(manyWaitingRestartsMakeOne)
     showContent();
     settle();
     showContent();
-    waitUntil(^{ return NO; }, 2.2);
+    waitUntil(^{ return NO; }, MoreThanTheLongestWait);
     CHECK(reloads == 1, @"%d restarts", reloads);
 }
 
@@ -484,7 +492,7 @@ TEST(reloadBySomeoneElseEndsTheWait)
     [CodePush bundleURL];
     RCTTriggerReloadCommandListeners(@"not by CodePush");
     showContent();
-    waitUntil(^{ return NO; }, 2.2);
+    waitUntil(^{ return NO; }, MoreThanTheLongestWait);
     CHECK(reloads == 1, @"%d restarts", reloads);
     CHECK(![CodePush isFailedHash:@"new"], @"The update was rolled back");
 }
