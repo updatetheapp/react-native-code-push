@@ -1212,11 +1212,14 @@ RCT_EXPORT_METHOD(installUpdate:(NSDictionary*)updatePackage
 
                 _hasResumeListener = YES;
             }
-
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self startSuspendTimerInBackground];
-            });
         }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            // A timer of an earlier install must not restart the app, only the mode of the last install counts.
+            [self->_appSuspendTimer invalidate];
+            self->_appSuspendTimer = nil;
+            [self startSuspendTimerInBackground];
+        });
 
         // Signal to JS that the update has been applied.
         resolve(nil);

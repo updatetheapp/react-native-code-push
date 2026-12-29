@@ -502,6 +502,33 @@ TEST(startInTheBackgroundCountsAsTimeInTheBackground)
     CHECK(reloads == 1, @"%d restarts", reloads);
 }
 
+TEST(nextRestartAfterNextResumeDoesNotRestartOnResume)
+{
+    installAfter(@"first", CodePushInstallModeOnNextResume, 0);
+    installAfter(@"second", CodePushInstallModeOnNextRestart, 0);
+    leaveApp();
+    openApp();
+    CHECK(reloads == 0, @"%d restarts", reloads);
+}
+
+TEST(durationOfTheLastInstallCounts)
+{
+    installAfter(@"first", CodePushInstallModeOnNextResume, 0);
+    installAfter(@"second", CodePushInstallModeOnNextResume, 5);
+    leaveApp();
+    openApp();
+    CHECK(reloads == 0, @"%d restarts", reloads);
+}
+
+TEST(nextRestartAfterNextSuspendStopsTheRestartInTheBackground)
+{
+    installAfter(@"first", CodePushInstallModeOnNextSuspend, 1);
+    leaveApp();
+    installAfter(@"second", CodePushInstallModeOnNextRestart, 0);
+    pass(1.2);
+    CHECK(reloads == 0, @"%d restarts", reloads);
+}
+
 #pragma mark - Restart
 
 TEST(queuedRestartWithoutAnUpdateIsDone)
