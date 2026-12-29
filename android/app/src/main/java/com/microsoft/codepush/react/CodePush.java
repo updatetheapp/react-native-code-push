@@ -436,6 +436,9 @@ public class CodePush implements ReactPackage {
     private void rollbackPackage() {
         JSONObject failedPackage = mUpdateManager.getCurrentPackage();
         mSettingsManager.saveFailedUpdate(failedPackage);
+        mTelemetryManager.saveUnreportedRollback(failedPackage);
+        // Here and not with the report, which can come late, more than once or never.
+        mSettingsManager.setLatestRollbackInfo(failedPackage.optString(CodePushConstants.PACKAGE_HASH_KEY));
         try {
             mUpdateManager.rollbackPackage();
         } catch (CodePushUnknownException e) {

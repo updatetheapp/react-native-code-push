@@ -25,8 +25,6 @@ import com.facebook.react.bridge.WritableMap;
 import com.facebook.react.modules.core.DeviceEventManagerModule;
 import com.facebook.react.modules.core.ReactChoreographer;
 
-import org.json.JSONArray;
-import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.IOException;
@@ -518,19 +516,10 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                 try {
                     if (mCodePush.needToReportRollback()) {
                         mCodePush.setNeedToReportRollback(false);
-                        JSONArray failedUpdates = mSettingsManager.getFailedUpdates();
-                        if (failedUpdates != null && failedUpdates.length() > 0) {
-                            try {
-                                JSONObject lastFailedPackageJSON = failedUpdates.getJSONObject(failedUpdates.length() - 1);
-                                WritableMap lastFailedPackage = CodePushUtils.convertJsonObjectToWritable(lastFailedPackageJSON);
-                                WritableMap failedStatusReport = mTelemetryManager.getRollbackReport(lastFailedPackage);
-                                if (failedStatusReport != null) {
-                                    promise.resolve(failedStatusReport);
-                                    return null;
-                                }
-                            } catch (JSONException e) {
-                                throw new CodePushUnknownException("Unable to read failed updates information stored in SharedPreferences.", e);
-                            }
+                        WritableMap failedStatusReport = mTelemetryManager.getNewestRollbackReport();
+                        if (failedStatusReport != null) {
+                            promise.resolve(failedStatusReport);
+                            return null;
                         }
                     } else if (mCodePush.didUpdate()) {
                         JSONObject currentPackage = mUpdateManager.getCurrentPackage();
@@ -541,6 +530,17 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                                 return null;
                             }
                         }
+                    }
+
+                    // After the report of a first run, which exists only in this process.
+                    WritableMap olderRollbackReport = mTelemetryManager.getNextRollbackReport();
+                    if (olderRollbackReport != null) {
+                        promise.resolve(olderRollbackReport);
+                        return null;
+                    }
+
+                    if (mCodePush.didUpdate()) {
+                        // Reported already.
                     } else if (mCodePush.isRunningBinaryVersion()) {
                         WritableMap newAppVersionStatusReport = mTelemetryManager.getBinaryUpdateReport(mCodePush.getAppVersion());
                         if (newAppVersionStatusReport != null) {
@@ -694,7 +694,10 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
     @ReactMethod
     public void setLatestRollbackInfo(String packageHash, Promise promise) {
         try {
-            mSettingsManager.setLatestRollbackInfo(packageHash);
+            // JavaScript calls this for each attempt to report a rollback. A saved one is counted already.
+            if (!mTelemetryManager.isUnreportedRollback(packageHash)) {
+                mSettingsManager.setLatestRollbackInfo(packageHash);
+            }
             promise.resolve(null);
         } catch (CodePushUnknownException e) {
             CodePushUtils.log(e);
