@@ -2,6 +2,7 @@ package com.microsoft.codepush.react;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 import org.json.JSONObject;
 import org.junit.After;
@@ -76,6 +77,15 @@ public class UpdateHashTest {
 
         update = "bundle".getBytes();
         download(sha256(update));
+    }
+
+    // The test classes of Android give no string back, so this only shows that the library looks for the setting.
+    @Test
+    public void theSettingIsAStringOfTheApp() {
+        RunningApp app = new RunningApp(files.getRoot());
+        app.stop();
+
+        assertTrue(app.context.askedStrings.contains("CodePushVerifyUpdateHash"));
     }
 
     private void download(String hash) throws Exception {

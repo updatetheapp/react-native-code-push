@@ -2,6 +2,7 @@ package com.microsoft.codepush.react;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
@@ -215,6 +216,13 @@ public class InstallModeTest {
         }
 
         assertEquals(0, app.restarts);
+    }
+
+    @Test
+    public void aModuleThatIsGoneGetsNoEvents() {
+        app.module.invalidate();
+
+        assertNull(app.reactContext.listener);
     }
 
     @Test
