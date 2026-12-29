@@ -203,8 +203,8 @@ async function tryReportStatus(statusReport, retryOnAppResume) {
         await NativeCodePush.setLatestRollbackInfo(statusReport.package.packageHash);
       }
 
-      config.deploymentKey = statusReport.package.deploymentKey;
-      const sdk = getPromisifiedSdk(requestFetchAdapter, config);
+      // A copy, because the later calls of the session use the same config object.
+      const sdk = getPromisifiedSdk(requestFetchAdapter, { ...config, deploymentKey: statusReport.package.deploymentKey });
       await sdk.reportStatusDeploy(statusReport.package, statusReport.status, previousLabelOrAppVersion, previousDeploymentKey);
     }
 
