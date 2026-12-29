@@ -404,6 +404,114 @@ TEST(updateThatRunsWithoutAScreenIsConfirmed)
     CHECK([runningBundle() isEqualToString:@"good"], @"Runs %@", runningBundle());
 }
 
+#pragma mark - Death during the install
+
+typedef BOOL (^InstallPackage)(BOOL (^original)(void), NSError **error);
+
+// Runs the block in place of the step that makes the new package the current one.
+static void replaceInstallPackage(InstallPackage block)
+{
+    Method method = class_getClassMethod(CodePushPackage.class, @selector(installPackage:removePendingUpdate:error:));
+    BOOL (*original)(id, SEL, NSDictionary *, BOOL, NSError **) = (void *)method_getImplementation(method);
+    method_setImplementation(method, imp_implementationWithBlock(^BOOL(id self, NSDictionary *package, BOOL removePendingUpdate, NSError **error) {
+        return block(^{ return original(self, @selector(installPackage:removePendingUpdate:error:), package, removePendingUpdate, error); }, error);
+    }));
+}
+
+static void failInstallPackage(void)
+{
+    replaceInstallPackage(^BOOL(BOOL (^original)(void), NSError **error) {
+        *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteOutOfSpaceError userInfo:nil];
+        return NO;
+    });
+}
+
+TEST(updateIsProtectedWhenTheAppDiesRightAfterTheSwitch)
+{
+    if (launchNumber() == 0) {
+        replaceInstallPackage(^BOOL(BOOL (^original)(void), NSError **error) {
+            original();
+            launchAgain(UIApplicationStateActive);
+            return YES;
+        });
+        install(@"broken", CodePushInstallModeOnNextRestart);
+    }
+    if (launchNumber() == 1) {
+        CHECK([runningBundle() isEqualToString:@"broken"], @"Runs %@", runningBundle());
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"The broken update was not rolled back");
+}
+
+// The first update still waits. It must not lose its protection to the second one, which never became the current one.
+TEST(waitingUpdateIsProtectedWhenTheAppDiesRightBeforeTheSwitch)
+{
+    if (launchNumber() == 0) {
+        install(@"broken", CodePushInstallModeOnNextRestart);
+        replaceInstallPackage(^BOOL(BOOL (^original)(void), NSError **error) {
+            launchAgain(UIApplicationStateActive);
+            return YES;
+        });
+        install(@"next", CodePushInstallModeOnNextRestart);
+    }
+    if (launchNumber() == 1) {
+        CHECK([runningBundle() isEqualToString:@"broken"], @"Runs %@", runningBundle());
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"The broken update was not rolled back");
+}
+
+TEST(nothingIsPendingWhenTheAppDiesBeforeTheFirstSwitch)
+{
+    if (launchNumber() == 0) {
+        replaceInstallPackage(^BOOL(BOOL (^original)(void), NSError **error) {
+            launchAgain(UIApplicationStateActive);
+            return YES;
+        });
+        install(@"next", CodePushInstallModeOnNextRestart);
+    }
+    CHECK(!pendingUpdate(), @"Pending: %@", pendingUpdate());
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+}
+
+TEST(failedInstallKeepsTheRecordOfTheOtherUpdate)
+{
+    install(@"old", CodePushInstallModeOnNextRestart);
+    NSDictionary *record = @{ @"hash": @"old", @"isLoading": @YES, @"isInterrupted": @YES, @"isRetried": @YES, @"startsWithoutScreen": @2 };
+    [NSUserDefaults.standardUserDefaults setObject:record forKey:@"CODE_PUSH_PENDING_UPDATE"];
+    failInstallPackage();
+    install(@"new", CodePushInstallModeOnNextRestart);
+    CHECK([pendingUpdate() isEqualToDictionary:record], @"Pending: %@", pendingUpdate());
+}
+
+TEST(failedInstallWithoutAnotherUpdateLeavesNoRecord)
+{
+    failInstallPackage();
+    install(@"new", CodePushInstallModeOnNextRestart);
+    CHECK(!pendingUpdate(), @"Pending: %@", pendingUpdate());
+}
+
+TEST(updateThatRunsWithoutAScreenIsConfirmedAfterAFailedInstall)
+{
+    if (launchNumber() == 0) {
+        install(@"good", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateBackground);
+    }
+    failInstallPackage();
+    install(@"new", CodePushInstallModeOnNextRestart);
+    CHECK(![CodePush isPendingUpdate:nil], @"The update that runs counts as waiting");
+    confirm();
+    CHECK(!pendingUpdate(), @"The update is not confirmed");
+}
+
+TEST(finishedInstallLeavesAPlainRecord)
+{
+    install(@"first", CodePushInstallModeOnNextRestart);
+    install(@"second", CodePushInstallModeOnNextRestart);
+    NSDictionary *record = @{ @"hash": @"second", @"isLoading": @NO };
+    CHECK([pendingUpdate() isEqualToDictionary:record], @"Pending: %@", pendingUpdate());
+}
+
 #pragma mark - Broken files
 
 static void testBrokenFile(NSString *name, NSData *content)
