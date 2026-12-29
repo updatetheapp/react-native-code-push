@@ -36,6 +36,7 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
@@ -335,6 +336,121 @@ public class SignatureCheckTest {
 
         serve("Content-Length: 5\r\n\r\n", "plain".getBytes(), url -> download(module, url, OTHER_HASH));
         assertTrue(settings.isFailedHash(OTHER_HASH));
+    }
+
+    /** CodePushVerifyUpdateHash accepts these updates in an app without a key. It says nothing about who made them. */
+    @Test
+    public void theHashSettingDoesNotReplaceTheSignature() throws Exception {
+        manager.setVerifyUpdateHash(true);
+        Map<String, String> content = update("new");
+        String hash = hashOf(content);
+
+        assertRefused("plain".getBytes(), sha256("plain"));
+        assertRefused(zip(content), hash);
+        assertRefused(zip(sign(content, hash, foreign)), hash);
+
+        download(zip(sign(content, hash, ours)), hash, publicKey());
+        assertEquals("new", read(hash + "/CodePush/" + BUNDLE));
+    }
+
+    /** Without a length only the zip itself shows that its end is missing. */
+    @Test
+    public void aCutDownloadWithoutALengthIsNotARefusalAndLeavesNothing() throws Exception {
+        Map<String, String> content = update("new");
+        String hash = hashOf(content);
+        byte[] whole = zip(sign(content, hash, ours));
+        Map<String, String> before = snapshot();
+
+        for (int length = 0; length < whole.length; length += 7) {
+            byte[] cut = Arrays.copyOf(whole, length);
+            assertThrows("cut after " + length, IOException.class, () -> serve("\r\n", cut, url -> download(url, hash, publicKey())));
+            assertEquals("cut after " + length, before, snapshot());
+        }
+
+        serve("\r\n", whole, url -> download(url, hash, publicKey()));
+        assertEquals("new", read(hash + "/CodePush/" + BUNDLE));
+    }
+
+    /** The refusal is an error for JavaScript. An exception that leaves the task stops the app. */
+    @Test
+    public void anUpdateWithoutAHashIsRejected() throws Exception {
+        RunningApp app = startAppWithKey();
+        FakePromise promise = new FakePromise();
+
+        app.module.downloadUpdate(JavaOnlyMap.of("downloadUrl", "http://localhost/"), false, promise.create());
+
+        assertTrue(promise.error instanceof CodePushInvalidUpdateException);
+        assertEquals("Nothing to remember it by", 0, app.settings.getFailedUpdates().length());
+        app.stop();
+    }
+
+    @Test
+    public void aRefusedUpdateDoesNotChangeTheWaitingUpdate() throws Exception {
+        RunningApp app = startAppWithKey();
+        app.download("waiting");
+        app.install("waiting", CodePushInstallMode.ON_NEXT_RESTART, 0);
+        String record = app.settings.getPendingUpdate().toString();
+        Map<String, String> before = snapshot();
+        Map<String, String> content = update("new");
+        String hash = hashOf(content);
+        byte[] unsigned = zip(content);
+
+        serve("Content-Length: " + unsigned.length + "\r\n\r\n", unsigned, url -> download(app.module, url, hash));
+
+        assertTrue(app.settings.isFailedHash(hash));
+        assertEquals(record, app.settings.getPendingUpdate().toString());
+        assertEquals(before, snapshot());
+
+        app.startAgain();
+        assertTrue("The waiting update starts", app.codePush.didUpdate());
+        app.settings.setLoadingUpdateHadScreen();
+        app.startAgain();
+        assertTrue("It is rolled back when it crashes", app.settings.isFailedHash("waiting"));
+        assertEquals(installed, app.manager.getCurrentPackageHash());
+        assertTrue(app.settings.isFailedHash(hash));
+        app.stop();
+    }
+
+    /** An update with a valid signature that cannot be installed is not a failed update. */
+    @Test
+    public void aSignedUpdateThatCannotBeInstalledBringsTheWaitingUpdateBack() throws Exception {
+        RunningApp app = startAppWithKey();
+        app.download("waiting");
+        app.install("waiting", CodePushInstallMode.ON_NEXT_RESTART, 0);
+        String record = app.settings.getPendingUpdate().toString();
+        Map<String, String> content = update("new");
+        String hash = hashOf(content);
+        download(zip(sign(content, hash, ours)), hash, publicKey());
+        // The new codepush.json is written to this file first.
+        File blocked = new File(files.getRoot(), "CodePush/codepush.json.new");
+        assertTrue(new File(blocked, "folder").mkdirs());
+
+        assertFalse(app.install(hash, CodePushInstallMode.ON_NEXT_RESTART, 0).isResolved);
+
+        assertEquals(record, app.settings.getPendingUpdate().toString());
+        assertEquals("waiting", app.manager.getCurrentPackageHash());
+        assertEquals(installed, app.manager.getPreviousPackageHash());
+        assertFalse(app.settings.isFailedHash(hash));
+        app.stop();
+    }
+
+    /** The update of installAnUpdate() runs. */
+    private RunningApp startAppWithKey() throws Exception {
+        RunningApp app = new RunningApp(files.getRoot());
+        app.download(installed);
+        app.codePush = new CodePush("key", app.context) {
+            @Override
+            public String getPublicKey() {
+                return publicKey();
+            }
+
+            @Override
+            public String getAssetsBundleFileName() {
+                return BUNDLE;
+            }
+        };
+        app.createModule();
+        return app;
     }
 
     private static void download(CodePushNativeModule module, String url, String hash) {

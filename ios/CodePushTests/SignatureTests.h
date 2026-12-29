@@ -373,6 +373,38 @@ TEST(entryOutsideTheFolderDoesNotTouchTheInstalledUpdate)
     checkRefused(@"entry", zip(with(sign(update(@"new"), ourKey()), @{ outside: @"evil" })), hashOf(update(@"new")));
 }
 
+// CodePushVerifyUpdateHash accepts these updates in an app without a key. It says nothing about who made them.
+TEST(hashOptionDoesNotReplaceTheSignature)
+{
+    begin(YES);
+    setOption(@YES);
+    Files *content = update(@"new");
+    checkRefused(@"plain bundle", utf8(@"evil"), hexHash(@"evil"));
+    checkRefused(@"unsigned", zip(content), hashOf(content));
+    checkRefused(@"signed with another key", zip(sign(content, newKey())), hashOf(content));
+    checkAccepted(@"signed", zip(sign(content, ourKey())), hashOf(content));
+}
+
+// The refusal is an error for JavaScript. It must not stop the app, also not at the next try.
+TEST(updateWithoutAHashIsRefused)
+{
+    begin(YES);
+    NSMutableDictionary *withoutHash = [package(OtherHash) mutableCopy];
+    [withoutHash removeObjectForKey:@"packageHash"];
+    NSMutableDictionary *withNull = [package(OtherHash) mutableCopy];
+    withNull[@"packageHash"] = NSNull.null;
+    for (NSDictionary *package in @[withoutHash, withNull, withoutHash, withNull]) {
+        __block NSError *result;
+        call(^{
+            [module downloadUpdate:package notifyProgress:NO resolver:ignoreResult
+                          rejecter:^(NSString *code, NSString *message, NSError *error) { result = error; }];
+        });
+        CHECK([CodePushErrorUtils isCodePushError:result], @"Error: %@", result);
+    }
+    NSArray *failed = [NSUserDefaults.standardUserDefaults arrayForKey:@"CODE_PUSH_FAILED_UPDATES"];
+    CHECK(failed.count == 0, @"There is nothing to remember it by: %@", failed);
+}
+
 #pragma mark - What a refused update leaves
 
 // A folder with app.json counts as an update, for example as the target of a rollback.
@@ -419,6 +451,44 @@ TEST(updateThatCannotBeUnzippedIsNotAFailedUpdate)
     NSRange second = [body rangeOfData:utf8(@"PK\x03\x04") options:0 range:NSMakeRange(4, body.length - 4)];
     [body replaceBytesInRange:second withBytes:"XXXX"];
     checkDamaged(@"damaged zip", body, hashOf(update(@"new")));
+}
+
+TEST(refusedUpdateDoesNotChangeTheWaitingUpdate)
+{
+    if (launchNumber() == 0) {
+        begin(YES);
+        install(@"waiting", CodePushInstallModeOnNextRestart);
+        NSDictionary *record = pendingUpdate(), *before = disk();
+        serverChunks = @[zip(update(@"new"))];
+        CHECK(download(hashOf(update(@"new")), NO), @"The unsigned update was accepted");
+        CHECK([pendingUpdate() isEqual:record], @"Pending: %@", pendingUpdate());
+        CHECK([disk() isEqual:before], @"The disk changed");
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        CHECK([runningBundle() isEqualToString:@"waiting"], @"Runs %@", runningBundle());
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() isEqualToString:@"installed"], @"After the crash runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"waiting"], @"The crash does not count as failed");
+    CHECK([CodePush isFailedHash:hashOf(update(@"new"))], @"The refusal does not count as failed");
+}
+
+// An update with a valid signature that cannot be installed is not a failed update.
+TEST(signedUpdateThatCannotBeInstalledBringsTheWaitingUpdateBack)
+{
+    begin(YES);
+    install(@"waiting", CodePushInstallModeOnNextRestart);
+    NSDictionary *record = pendingUpdate();
+    NSString *hash = hashOf(update(@"new"));
+    serverChunks = @[zip(sign(update(@"new"), ourKey()))];
+    NSError *error = download(hash, NO);
+    CHECK(!error, @"The signed update was refused: %@", error);
+    failInstallPackage();
+    call(^{ [module installUpdate:package(hash) installMode:CodePushInstallModeOnNextRestart minimumBackgroundDuration:0 resolver:ignoreResult rejecter:ignoreError]; });
+    CHECK([pendingUpdate() isEqual:record], @"Pending: %@", pendingUpdate());
+    CHECK([runningBundle() isEqualToString:@"waiting"], @"Runs %@", runningBundle());
+    CHECK(![CodePush isFailedHash:hash], @"The update counts as failed");
 }
 
 #pragma mark - Manifest of a diff update
