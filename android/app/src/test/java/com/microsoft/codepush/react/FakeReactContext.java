@@ -4,18 +4,48 @@ import android.content.Context;
 import android.content.res.AssetManager;
 
 import com.facebook.react.bridge.BridgeReactContext;
+import com.facebook.react.bridge.JavaScriptModule;
 import com.facebook.react.bridge.LifecycleEventListener;
+import com.facebook.react.common.LifecycleState;
+import com.facebook.react.modules.core.DeviceEventManagerModule;
+
+import java.util.ArrayList;
+import java.util.List;
 
 class FakeReactContext extends BridgeReactContext {
     LifecycleEventListener listener = null;
+    boolean isBridgeless = false;
+    private final LifecycleState state;
+    final List<Object> events = new ArrayList<>();
 
     FakeReactContext(Context context) {
+        this(context, LifecycleState.RESUMED);
+    }
+
+    FakeReactContext(Context context, LifecycleState state) {
         super(context);
+        this.state = state;
+    }
+
+    @Override
+    public LifecycleState getLifecycleState() {
+        return state;
+    }
+
+    @Override
+    public boolean isBridgeless() {
+        return isBridgeless;
     }
 
     @Override
     public AssetManager getAssets() {
         return new AssetManager();
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public <T extends JavaScriptModule> T getJSModule(Class<T> type) {
+        return (T) (DeviceEventManagerModule.RCTDeviceEventEmitter) (name, data) -> events.add(data);
     }
 
     @Override

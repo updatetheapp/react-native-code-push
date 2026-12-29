@@ -18,7 +18,11 @@ import javax.net.ssl.HttpsURLConnection;
 
 public class CodePushUpdateManager {
 
+    // Held while the record of the pending update and the current package do not fit together.
+    static final Object sInstallLock = new Object();
+
     private String mDocumentsDirectory;
+    private boolean mVerifyUpdateHash = false;
 
     // Not private, so that a test does not wait a minute.
     int mDownloadTimeoutMillis = CodePushConstants.DOWNLOAD_TIMEOUT_MILLIS;
@@ -143,6 +147,23 @@ public class CodePushUpdateManager {
             return CodePushUtils.getJsonObjectFromFile(packageFilePath);
         } catch (IOException e) {
             return null;
+        }
+    }
+
+    void setVerifyUpdateHash(boolean verifyUpdateHash) {
+        mVerifyUpdateHash = verifyUpdateHash;
+    }
+
+    // Some servers and older versions of the CLI send another hash, so by default the update is only logged.
+    private void checkHashOfFullUpdate(Runnable check) {
+        try {
+            check.run();
+        } catch (RuntimeException e) {
+            if (mVerifyUpdateHash) {
+                throw e;
+            }
+            CodePushUtils.log(e);
+            CodePushUtils.log("The hash of the update does not match its content. The update is installed, because CodePushVerifyUpdateHash is off.");
         }
     }
 
@@ -308,6 +329,8 @@ public class CodePushUpdateManager {
                     } else {
                         if (isDiffUpdate) {
                             CodePushUpdateUtils.verifyFolderHash(newUpdateFolderPath, newUpdateHash);
+                        } else {
+                            checkHashOfFullUpdate(() -> CodePushUpdateUtils.verifyFolderHash(newUpdateFolderPath, newUpdateHash));
                         }
                     }
                 }
@@ -315,6 +338,9 @@ public class CodePushUpdateManager {
                 CodePushUtils.setJSONValueForKey(updatePackage, CodePushConstants.RELATIVE_BUNDLE_PATH_KEY, relativeBundlePath);
             }
         } else {
+            String downloadFilePath = downloadFile.getPath();
+            checkHashOfFullUpdate(() -> CodePushUpdateUtils.verifyFileHash(downloadFilePath, newUpdateHash));
+
             // File is a jsbundle, move it to a folder with the packageHash as its name
             FileUtils.moveFile(downloadFile, newUpdateFolderPath, expectedBundleFileName);
         }

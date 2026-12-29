@@ -43,12 +43,8 @@ public class NotifyReadyTest {
     }
 
     private void createModule() {
-        FakeReactContext reactContext = new FakeReactContext(context) {
-            @Override
-            public boolean isBridgeless() {
-                return isBridgeless;
-            }
-        };
+        FakeReactContext reactContext = new FakeReactContext(context);
+        reactContext.isBridgeless = isBridgeless;
         module = new CodePushNativeModule(reactContext, codePush,
                 new CodePushUpdateManager(files.getRoot().getPath()), new CodePushTelemetryManager(context), settings);
     }
@@ -110,6 +106,7 @@ public class NotifyReadyTest {
     public void aRestartAfterARollbackGetsTheBundleOfTheAppBefore() throws Exception {
         installUpdate();
         codePush.initializeUpdateAfterRestart();
+        context.activityEvents.onActivityCreated(null, null);
         List<String> bundleFiles = new ArrayList<>();
 
         codePush.restartIntoUpdate(bundleFiles::add);
@@ -172,6 +169,7 @@ public class NotifyReadyTest {
     public void aCrashedUpdateIsRolledBackAlsoAfterAStartThatCouldNotReadIt() throws IOException {
         installUpdate();
         codePush.initializeUpdateAfterRestart();
+        context.activityEvents.onActivityCreated(null, null);
         File metadata = new File(files.getRoot(), "CodePush/new/app.json");
         File away = new File(files.getRoot(), "away.json");
         assertTrue(metadata.renameTo(away));
@@ -189,6 +187,7 @@ public class NotifyReadyTest {
         module.notifyApplicationReady(promise.create());
 
         codePush.initializeUpdateAfterRestart();
+        context.activityEvents.onActivityCreated(null, null);
         codePush.initializeUpdateAfterRestart();
 
         assertTrue(settings.isFailedHash("new"));

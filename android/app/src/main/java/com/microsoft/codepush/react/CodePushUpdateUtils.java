@@ -188,6 +188,19 @@ public class CodePushUpdateUtils {
         CodePushUtils.log("The update contents succeeded the data integrity check.");
     }
 
+    // An update that is one file, without a zip, has the hash of that file.
+    static void verifyFileHash(String filePath, String expectedHash) {
+        try {
+            String hash = computeHash(new FileInputStream(filePath));
+            if (!hash.equals(expectedHash)) {
+                throw new CodePushInvalidUpdateException("The update contents failed the data integrity check. Expected hash: "
+                        + expectedHash + ", actual hash: " + hash);
+            }
+        } catch (FileNotFoundException e) {
+            throw new CodePushUnknownException("Unable to compute hash of update contents.", e);
+        }
+    }
+
     public static Map<String, Object> verifyAndDecodeJWT(String jwt, PublicKey publicKey) {
         try {
             SignedJWT signedJWT = SignedJWT.parse(jwt);
