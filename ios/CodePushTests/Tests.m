@@ -530,6 +530,63 @@ TEST(nextRestartAfterNextSuspendStopsTheRestartInTheBackground)
     CHECK(reloads == 0, @"%d restarts", reloads);
 }
 
+// iOS often ends an app in the background soon after its restart. That is not a crash of the update.
+static void restartInTheBackgroundAndEnd(NSString *hash)
+{
+    installAfter(hash, CodePushInstallModeOnNextSuspend, 0);
+    pass(0.2);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    launchAgain(UIApplicationStateActive);
+}
+
+TEST(updateStaysWhenTheAppEndsAfterItsStartAndRestartInTheBackground)
+{
+    if (launchNumber() == 0) {
+        launchAgain(UIApplicationStateBackground);
+    }
+    if (launchNumber() == 1) {
+        restartInTheBackgroundAndEnd(@"good");
+    }
+    CHECK([runningBundle() isEqualToString:@"good"], @"Runs %@", runningBundle());
+    CHECK(![CodePush isFailedHash:@"good"], @"The good update is on the failed list");
+}
+
+TEST(updateStaysWhenTheAppEndsAfterTheUserLeftIt)
+{
+    if (launchNumber() == 0) {
+        leaveApp();
+        restartInTheBackgroundAndEnd(@"good");
+    }
+    CHECK([runningBundle() isEqualToString:@"good"], @"Runs %@", runningBundle());
+    CHECK(![CodePush isFailedHash:@"good"], @"The good update is on the failed list");
+}
+
+TEST(updateThatCrashesAfterARestartInTheBackgroundIsRolledBack)
+{
+    if (launchNumber() == 0) {
+        leaveApp();
+        restartInTheBackgroundAndEnd(@"broken");
+    }
+    if (launchNumber() == 1) {
+        launchAgain(UIApplicationStateActive); // It crashes again, now on the screen.
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
+}
+
+TEST(updateThatCrashesWhenTheUserOpensTheAppIsRolledBack)
+{
+    if (launchNumber() == 0) {
+        leaveApp();
+        installAfter(@"broken", CodePushInstallModeOnNextSuspend, 0);
+        pass(0.2);
+        openApp();
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
+}
+
 #pragma mark - Restart
 
 TEST(queuedRestartWithoutAnUpdateIsDone)

@@ -771,6 +771,10 @@ static NSString *const LatestRollbackCountKey = @"count";
             isAppLaunch = NO;
             pendingUpdateWaitsForScreen = NO;
             [CodePush registerStartOfPendingUpdate];
+            if (RCTSharedApplication().applicationState == UIApplicationStateBackground) {
+                // iOS can end the app at any time now, and no notification comes before it.
+                [CodePush setLoadingUpdateInterrupted:YES];
+            }
 
             // The bundle manager passes the URL to the bridge or, without a bridge, to the React host.
             self.bundleManager.bundleURL = [CodePush bundleURL];
