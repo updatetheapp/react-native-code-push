@@ -26,6 +26,8 @@ public class DownloadTest {
     public final TemporaryFolder files = new TemporaryFolder();
 
     private ServerSocket server;
+    // A field, because the garbage collector closes a socket that nobody uses.
+    private Socket socket;
     private CodePushUpdateManager manager;
 
     @Before
@@ -83,7 +85,7 @@ public class DownloadTest {
     private void answer(String response, boolean close) {
         Thread thread = new Thread(() -> {
             try {
-                Socket socket = server.accept();
+                socket = server.accept();
                 socket.getInputStream().read(new byte[4096]);
                 socket.getOutputStream().write(response.getBytes());
                 socket.getOutputStream().flush();
