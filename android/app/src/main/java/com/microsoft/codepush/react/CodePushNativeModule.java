@@ -301,8 +301,9 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
     }
 
     private void loadBundleOnSuspend() {
-        // The user came back, or a later install has another mode.
-        if (mLastPausedDate == null || mInstallMode != CodePushInstallMode.ON_NEXT_SUSPEND.getValue()) {
+        // The user came back, or a later install has another mode. Or the app reloaded while this module still
+        // installed an update.
+        if (mIsInvalidated || mLastPausedDate == null || mInstallMode != CodePushInstallMode.ON_NEXT_SUSPEND.getValue()) {
             return;
         }
         CodePushUtils.log("Loading bundle on suspend");

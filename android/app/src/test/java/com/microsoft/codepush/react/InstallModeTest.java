@@ -9,6 +9,7 @@ import android.os.Handler;
 
 import com.facebook.react.common.LifecycleState;
 
+import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -29,6 +30,7 @@ public class InstallModeTest {
     @Before
     public void startTheApp() throws IOException {
         Handler.delays.clear();
+        Handler.lastRunnable = null;
         files.newFolder("CodePush");
         app = new RunningApp(files.getRoot());
     }
@@ -192,6 +194,26 @@ public class InstallModeTest {
         app.comeBack();
 
         assertEquals(Collections.emptyList(), Handler.delays);
+        assertEquals(0, app.restarts);
+    }
+
+    // The app reloads in the background while the old module still installs an update.
+    @Test
+    public void aModuleThatIsGoneDoesNotRestartTheApp() {
+        app.manager = new CodePushUpdateManager(files.getRoot().getPath()) {
+            @Override
+            public void installPackage(JSONObject updatePackage, boolean removePendingUpdate) {
+                super.installPackage(updatePackage, removePendingUpdate);
+                app.module.invalidate();
+            }
+        };
+        app.createModule();
+        app.goToTheBackground();
+        install("first", CodePushInstallMode.ON_NEXT_SUSPEND, 0);
+        if (Handler.lastRunnable != null) {
+            Handler.lastRunnable.run();
+        }
+
         assertEquals(0, app.restarts);
     }
 
