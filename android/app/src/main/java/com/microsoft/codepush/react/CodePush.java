@@ -411,6 +411,10 @@ public class CodePush implements ReactPackage {
         }
     }
 
+    static boolean isActivityVisible() {
+        return sStartObserver != null && sStartObserver.isActivityVisible();
+    }
+
     void invalidateCurrentInstance() {
         mCurrentInstance = null;
     }

@@ -8,6 +8,7 @@ import android.os.Bundle;
 class InterruptedStartObserver implements Application.ActivityLifecycleCallbacks {
     private final SettingsManager mSettingsManager;
     private volatile boolean mIsOnScreen = false;
+    private volatile int mVisibleActivities = 0;
 
     InterruptedStartObserver(SettingsManager settingsManager) {
         mSettingsManager = settingsManager;
@@ -17,8 +18,15 @@ class InterruptedStartObserver implements Application.ActivityLifecycleCallbacks
         return mIsOnScreen;
     }
 
+    // Also true behind a permission dialog, which only pauses the activity.
+    boolean isActivityVisible() {
+        return mVisibleActivities > 0;
+    }
+
     @Override
     public void onActivityPaused(Activity activity) {
+        // This observer can be younger than the start of the activity.
+        mVisibleActivities = Math.max(1, mVisibleActivities);
         mIsOnScreen = false;
         // For an update that was installed while the activity was already on the screen.
         mSettingsManager.setLoadingUpdateHadScreen();
@@ -30,6 +38,7 @@ class InterruptedStartObserver implements Application.ActivityLifecycleCallbacks
 
     @Override
     public void onActivityResumed(Activity activity) {
+        mVisibleActivities = Math.max(1, mVisibleActivities);
         mIsOnScreen = true;
         // Not only in onActivityCreated: the template creates this observer after that event.
         mSettingsManager.setLoadingUpdateHadScreen();
@@ -44,11 +53,13 @@ class InterruptedStartObserver implements Application.ActivityLifecycleCallbacks
 
     @Override
     public void onActivityStarted(Activity activity) {
+        mVisibleActivities++;
         mSettingsManager.setLoadingUpdateHadScreen();
     }
 
     @Override
     public void onActivityStopped(Activity activity) {
+        mVisibleActivities = Math.max(0, mVisibleActivities - 1);
     }
 
     @Override

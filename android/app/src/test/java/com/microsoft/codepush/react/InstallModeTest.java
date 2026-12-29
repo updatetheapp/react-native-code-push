@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import android.app.Activity;
 import android.os.Handler;
 
 import org.junit.After;
@@ -20,6 +21,7 @@ public class InstallModeTest {
     @Rule
     public final TemporaryFolder files = new TemporaryFolder();
 
+    private final Activity activity = new Activity();
     private RunningApp app;
 
     @Before
@@ -110,12 +112,60 @@ public class InstallModeTest {
     }
 
     @Test
-    public void suspendInTheBackgroundWaitsForTheRestOfItsDelay() {
+    public void suspendInTheBackgroundWaitsForTheRestOfItsDelay() throws InterruptedException {
         app.goToTheBackground();
+        Thread.sleep(30);
         install("first", CodePushInstallMode.ON_NEXT_SUSPEND, 300);
 
         assertEquals(1, Handler.delays.size());
-        assertEquals(300000, Handler.delays.get(0), 1000);
+        assertTrue("" + Handler.delays, Handler.delays.get(0) <= 300000 - 30);
+        assertEquals(300000, Handler.delays.get(0), 10000);
+    }
+
+    // The dialog pauses the activity, which is still visible behind it.
+    @Test
+    public void aPermissionDialogIsNotTheBackgroundForResume() {
+        openTheApp();
+        openADialog();
+        install("first", CodePushInstallMode.ON_NEXT_RESUME, 0);
+        closeTheDialog();
+        assertEquals(0, app.restarts);
+
+        leaveTheApp();
+        app.comeBack();
+        assertEquals(1, app.restarts);
+    }
+
+    @Test
+    public void aPermissionDialogIsNotTheBackgroundForSuspend() {
+        openTheApp();
+        openADialog();
+        install("first", CodePushInstallMode.ON_NEXT_SUSPEND, 0);
+        assertEquals(Collections.emptyList(), Handler.delays);
+
+        closeTheDialog();
+        leaveTheApp();
+        assertEquals(Collections.singletonList(0L), Handler.delays);
+    }
+
+    // A native app can create the library when its activity is on the screen already.
+    @Test
+    public void aPermissionDialogIsNotTheBackgroundWhenTheLibraryStartedLate() {
+        openADialog();
+        install("first", CodePushInstallMode.ON_NEXT_RESUME, 0);
+        app.comeBack();
+
+        assertEquals(0, app.restarts);
+    }
+
+    @Test
+    public void anInstallAfterTheUserReallyLeftIsAppliedOnResume() {
+        openTheApp();
+        leaveTheApp();
+        install("first", CodePushInstallMode.ON_NEXT_RESUME, 0);
+        app.comeBack();
+
+        assertEquals(1, app.restarts);
     }
 
     @Test
@@ -166,6 +216,27 @@ public class InstallModeTest {
         app.comeBack();
 
         assertEquals(0, app.restarts);
+    }
+
+    private void openTheApp() {
+        app.context.activityEvents.onActivityStarted(activity);
+        app.context.activityEvents.onActivityResumed(activity);
+        app.comeBack();
+    }
+
+    private void openADialog() {
+        app.context.activityEvents.onActivityPaused(activity);
+        app.goToTheBackground();
+    }
+
+    private void closeTheDialog() {
+        app.context.activityEvents.onActivityResumed(activity);
+        app.comeBack();
+    }
+
+    private void leaveTheApp() {
+        openADialog();
+        app.context.activityEvents.onActivityStopped(activity);
     }
 
     private void install(String hash, CodePushInstallMode mode, int minimumBackgroundDuration) {

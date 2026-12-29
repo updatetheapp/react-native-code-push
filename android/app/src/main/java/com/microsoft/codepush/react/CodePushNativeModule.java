@@ -651,6 +651,10 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                     CodePushNativeModule.this.mMinimumBackgroundDuration = minimumBackgroundDuration;
                     CodePushNativeModule.this.mInstallMode = installMode;
 
+                    if (CodePush.isActivityVisible()) {
+                        // Paused by a dialog. The update waits until the user really leaves the app.
+                        mLastPausedDate = null;
+                    }
                     Date lastPausedDate = mLastPausedDate;
                     if (lastPausedDate != null) {
                         scheduleRestartInBackground(new Date().getTime() - lastPausedDate.getTime());
