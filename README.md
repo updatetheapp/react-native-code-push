@@ -193,6 +193,7 @@ Each update has a single retry: if the app was closed while the update was start
 * If the app is killed while it is on the screen, a good update is rolled back, as in 9.0.1. iOS does not tell this from a crash.
 * Without a bridge, an update that throws while its bundle loads leaves an empty screen, because React Native does not end the app. If the user leaves the app and closes it, the update starts a second time before it is rolled back.
 * A SwiftUI app (`App` with `UIApplicationDelegateAdaptor`) needs `UIApplicationSceneManifest` in its `Info.plist`. Without it, an update that fails on its first line is not rolled back and leaves an empty screen at each start.
+* A crash in a start in the background does not count until the user opens the app.
 * An update that is loaded by a restart in the background, for example with `ON_NEXT_SUSPEND`, is rolled back at the next start if iOS ends the app before the update reports ready. Version 9.0.1 does the same.
 
 ## Troubleshooting
