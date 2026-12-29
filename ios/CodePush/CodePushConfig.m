@@ -96,6 +96,13 @@ static NSString * const PublicKeyKey = @"publicKey";
     return [_configDictionary objectForKey:PublicKeyKey];
 }
 
+// Not a part of the configuration, because that goes to JS. As with the public key, there is no setter.
+- (BOOL)verifiesUpdateHash
+{
+    id value = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CodePushVerifyUpdateHash"];
+    return [value respondsToSelector:@selector(boolValue)] && [value boolValue];
+}
+
 - (void)setAppVersion:(NSString *)appVersion
 {
     [_configDictionary setValue:appVersion forKey:AppVersionConfigKey];

@@ -1,10 +1,17 @@
 #import "CodePush.h"
+#import <CommonCrypto/CommonCrypto.h>
 #import <crt_externs.h>
 #import <objc/runtime.h>
+#import "SSZipArchive.h"
 
 #define CHECK(condition, ...) do { if (!(condition)) { printf("%s:%d: %s\n", __FILE_NAME__, __LINE__, [NSString stringWithFormat:__VA_ARGS__].UTF8String); failures++; } } while (0)
 
 @interface CodePush (Tests) <RCTBridgeModule>
++ (BOOL)hasScenes;
+- (void)getNewStatusReport:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+- (void)recordStatusReported:(NSDictionary *)statusReport;
+- (void)saveStatusReportForRetry:(NSDictionary *)statusReport;
+- (void)setLatestRollbackInfo:(NSString *)packageHash resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
 - (void)allow:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)disallow:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)clearPendingRestart:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
@@ -192,6 +199,12 @@ static NSString *supportDirectory(id self, SEL command)
     return NSProcessInfo.processInfo.environment[@"CODEPUSH_TEST_DIR"];
 }
 
+// The Info.plist of the tests has no scenes. A test switches them on for its next launches.
+static BOOL hasScenes(id self, SEL command)
+{
+    return NSProcessInfo.processInfo.environment[@"CODEPUSH_TEST_SCENES"] != nil;
+}
+
 static NSMutableDictionary<NSString *, dispatch_block_t> *tests;
 
 #define TEST(name) \
@@ -265,6 +278,103 @@ TEST(otherLengthDoesNotStopTheApp)
     CHECK(isDone, @"The download was not accepted");
 }
 
+#pragma mark - Hash of a full update
+
+static NSString *sha256(NSData *data)
+{
+    uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    NSMutableString *hash = [NSMutableString new];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+        [hash appendFormat:@"%02x", digest[i]];
+    }
+    return hash;
+}
+
+// Lets the server send a zip with one bundle, and returns the hash that the CLI computes for it.
+static NSString *serveZip(void)
+{
+    NSString *folder = [[CodePush getApplicationSupportDirectory] stringByAppendingPathComponent:@"release"];
+    NSString *zip = [folder stringByAppendingPathExtension:@"zip"];
+    NSData *bundle = [@"zipped" dataUsingEncoding:NSUTF8StringEncoding];
+    [NSFileManager.defaultManager createDirectoryAtPath:[folder stringByAppendingPathComponent:@"CodePush"] withIntermediateDirectories:YES attributes:nil error:nil];
+    [bundle writeToFile:[folder stringByAppendingPathComponent:@"CodePush/main.jsbundle"] atomically:YES];
+    [SSZipArchive createZipFileAtPath:zip withContentsOfDirectory:folder];
+    serverChunks = @[[NSData dataWithContentsOfFile:zip]];
+    NSString *manifest = [NSString stringWithFormat:@"[\"CodePush/main.jsbundle:%@\"]", sha256(bundle)];
+    return sha256([manifest dataUsingEncoding:NSUTF8StringEncoding]);
+}
+
+static void setOption(id value)
+{
+    Method method = class_getInstanceMethod(NSBundle.class, @selector(objectForInfoDictionaryKey:));
+    id (*original)(id, SEL, NSString *) = (void *)method_getImplementation(method);
+    method_setImplementation(method, imp_implementationWithBlock(^id(id self, NSString *key) {
+        return [key isEqualToString:@"CodePushVerifyUpdateHash"] ? value : original(self, @selector(objectForInfoDictionaryKey:), key);
+    }));
+}
+
+static NSString *logOf(dispatch_block_t block)
+{
+    NSString *path = [[CodePush getApplicationSupportDirectory] stringByAppendingPathComponent:@"log"];
+    freopen(path.UTF8String, "w", stderr);
+    block();
+    fflush(stderr);
+    return [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+}
+
+static NSString *const hashWarning = @"does not match its content";
+
+static NSUInteger numberOfLinesWithHashes(NSString *log)
+{
+    NSPredicate *isAboutHash = [NSPredicate predicateWithFormat:@"SELF CONTAINS 'hash' OR SELF CONTAINS 'main.jsbundle:'"];
+    return [[log componentsSeparatedByString:@"\n"] filteredArrayUsingPredicate:isAboutHash].count;
+}
+
+TEST(otherHashIsOnlyLoggedByDefault)
+{
+    serveZip();
+    NSString *log = logOf(^{ CHECK(!download(@"other", NO), @"The update was refused"); });
+    CHECK([log containsString:hashWarning], @"Nothing in the log: %@", log);
+    CHECK(numberOfLinesWithHashes(log) == 1, @"More than one line: %@", log);
+    CHECK(![CodePush isFailedHash:@"other"], @"The update is on the failed list");
+}
+
+TEST(rightHashIsNotInTheLogByDefault)
+{
+    NSString *hash = serveZip();
+    NSString *log = logOf(^{ NSError *error = download(hash, NO); CHECK(!error, @"%@", error); });
+    CHECK(numberOfLinesWithHashes(log) == 0, @"The log has %@", log);
+}
+
+TEST(otherHashIsRefusedWithTheOption)
+{
+    serveZip();
+    for (id value in @[@YES, @"true"]) {
+        setOption(value);
+        CHECK(download(@"other", NO), @"The update was accepted");
+    }
+}
+
+TEST(rightHashIsAcceptedWithTheOption)
+{
+    NSString *hash = serveZip();
+    setOption(@YES);
+    NSString *log = logOf(^{ NSError *error = download(hash, NO); CHECK(!error, @"%@", error); });
+    CHECK(![log containsString:hashWarning], @"Warning for a right hash: %@", log);
+}
+
+// The server uses the hash of the file for a release that is one file.
+TEST(singleFileIsComparedWithItsOwnHash)
+{
+    NSData *bundle = [@"bundle" dataUsingEncoding:NSUTF8StringEncoding];
+    serverChunks = @[bundle];
+    CHECK(!download(@"other", NO), @"The update was refused without the option");
+    setOption(@YES);
+    CHECK(!download(sha256(bundle), NO), @"The right file was refused");
+    CHECK(download(@"other", NO), @"Another file was accepted");
+}
+
 #pragma mark - Download progress
 
 static void serve(int count, NSTimeInterval delay, BOOL hasLength)
@@ -316,6 +426,267 @@ TEST(noProgressWhenNobodyAsksForIt)
     serve(5, 0.03, YES);
     download(@"hash", NO);
     CHECK(progressEvents.count <= 1, @"%lu events", progressEvents.count);
+}
+
+#pragma mark - Time in the background
+
+static void leaveApp(void)
+{
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationWillResignActiveNotification object:RCTSharedApplication()];
+    RCTSharedApplication().applicationState = UIApplicationStateBackground;
+}
+
+static void openApp(void)
+{
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationWillEnterForegroundNotification object:RCTSharedApplication()];
+    RCTSharedApplication().applicationState = UIApplicationStateActive;
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidBecomeActiveNotification object:RCTSharedApplication()];
+    settle();
+}
+
+static void installAfter(NSString *hash, CodePushInstallMode mode, int seconds)
+{
+    install(hash, CodePushInstallModeOnNextRestart); // Puts the files on the disk.
+    call(^{ [module installUpdate:package(hash) installMode:mode minimumBackgroundDuration:seconds resolver:ignoreResult rejecter:ignoreError]; });
+    settle();
+}
+
+static void pass(NSTimeInterval seconds)
+{
+    waitUntil(^{ return NO; }, seconds);
+}
+
+TEST(timeBeforeTheInstallCountsOnResume)
+{
+    leaveApp();
+    pass(1.1);
+    installAfter(@"new", CodePushInstallModeOnNextResume, 1);
+    CHECK(reloads == 0, @"Restarted in the background");
+    openApp();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+TEST(shortTimeInTheBackgroundDoesNotRestart)
+{
+    leaveApp();
+    installAfter(@"new", CodePushInstallModeOnNextResume, 5);
+    openApp();
+    CHECK(reloads == 0, @"%d restarts", reloads);
+}
+
+TEST(earlierTimeInTheBackgroundDoesNotCount)
+{
+    leaveApp();
+    pass(1.1);
+    openApp();
+    installAfter(@"new", CodePushInstallModeOnNextResume, 1);
+    leaveApp();
+    openApp();
+    CHECK(reloads == 0, @"%d restarts", reloads);
+}
+
+TEST(installInTheBackgroundRestartsThereAfterTheRestOfTheTime)
+{
+    leaveApp();
+    pass(0.7);
+    installAfter(@"new", CodePushInstallModeOnNextSuspend, 1);
+    CHECK(reloads == 0, @"Restarted too early");
+    pass(0.5);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+TEST(openingTheAppStopsTheRestartInTheBackground)
+{
+    leaveApp();
+    installAfter(@"new", CodePushInstallModeOnNextSuspend, 1);
+    openApp();
+    pass(1.2);
+    CHECK(reloads == 0, @"%d restarts", reloads);
+}
+
+TEST(installInTheForegroundDoesNotRestart)
+{
+    leaveApp();
+    openApp();
+    installAfter(@"new", CodePushInstallModeOnNextSuspend, 0);
+    pass(0.3);
+    CHECK(reloads == 0, @"%d restarts", reloads);
+}
+
+TEST(startInTheBackgroundCountsAsTimeInTheBackground)
+{
+    if (launchNumber() == 0) {
+        launchAgain(UIApplicationStateBackground);
+    }
+    pass(1.1);
+    installAfter(@"new", CodePushInstallModeOnNextResume, 1);
+    openApp();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+TEST(nextRestartAfterNextResumeDoesNotRestartOnResume)
+{
+    installAfter(@"first", CodePushInstallModeOnNextResume, 0);
+    installAfter(@"second", CodePushInstallModeOnNextRestart, 0);
+    leaveApp();
+    openApp();
+    CHECK(reloads == 0, @"%d restarts", reloads);
+}
+
+TEST(durationOfTheLastInstallCounts)
+{
+    installAfter(@"first", CodePushInstallModeOnNextResume, 0);
+    installAfter(@"second", CodePushInstallModeOnNextResume, 5);
+    leaveApp();
+    openApp();
+    CHECK(reloads == 0, @"%d restarts", reloads);
+}
+
+TEST(nextRestartAfterNextSuspendStopsTheRestartInTheBackground)
+{
+    installAfter(@"first", CodePushInstallModeOnNextSuspend, 1);
+    leaveApp();
+    installAfter(@"second", CodePushInstallModeOnNextRestart, 0);
+    pass(1.2);
+    CHECK(reloads == 0, @"%d restarts", reloads);
+}
+
+// iOS often ends an app in the background soon after its restart. That is not a crash of the update.
+static void restartInTheBackgroundAndEnd(NSString *hash)
+{
+    installAfter(hash, CodePushInstallModeOnNextSuspend, 0);
+    pass(0.2);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    launchAgain(UIApplicationStateActive);
+}
+
+TEST(updateStaysWhenTheAppEndsAfterItsStartAndRestartInTheBackground)
+{
+    if (launchNumber() == 0) {
+        launchAgain(UIApplicationStateBackground);
+    }
+    if (launchNumber() == 1) {
+        restartInTheBackgroundAndEnd(@"good");
+    }
+    CHECK([runningBundle() isEqualToString:@"good"], @"Runs %@", runningBundle());
+    CHECK(![CodePush isFailedHash:@"good"], @"The good update is on the failed list");
+}
+
+TEST(updateStaysWhenTheAppEndsAfterTheUserLeftIt)
+{
+    if (launchNumber() == 0) {
+        leaveApp();
+        restartInTheBackgroundAndEnd(@"good");
+    }
+    CHECK([runningBundle() isEqualToString:@"good"], @"Runs %@", runningBundle());
+    CHECK(![CodePush isFailedHash:@"good"], @"The good update is on the failed list");
+}
+
+TEST(updateThatCrashesAfterARestartInTheBackgroundIsRolledBack)
+{
+    if (launchNumber() == 0) {
+        leaveApp();
+        restartInTheBackgroundAndEnd(@"broken");
+    }
+    if (launchNumber() == 1) {
+        launchAgain(UIApplicationStateActive); // It crashes again, now on the screen.
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
+}
+
+TEST(updateThatCrashesWhenTheUserOpensTheAppIsRolledBack)
+{
+    if (launchNumber() == 0) {
+        leaveApp();
+        installAfter(@"broken", CodePushInstallModeOnNextSuspend, 0);
+        pass(0.2);
+        openApp();
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
+}
+
+// Without the user, for example when push messages start the app.
+static void crashAtEveryStartInTheBackground(void)
+{
+    if (launchNumber() == 1) {
+        leaveApp();
+        installAfter(@"broken", CodePushInstallModeOnNextSuspend, 0);
+        pass(0.2);
+        CHECK(reloads == 1, @"%d restarts", reloads);
+        launchAgain(UIApplicationStateBackground);
+    }
+    if (launchNumber() < 8 && [runningBundle() isEqualToString:@"broken"]) {
+        launchAgain(UIApplicationStateBackground);
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Launch %d still runs %@", launchNumber(), runningBundle());
+    CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
+}
+
+TEST(updateThatCrashesOnlyInTheBackgroundIsRolledBack)
+{
+    if (launchNumber() == 0) {
+        launchAgain(UIApplicationStateActive);
+    }
+    crashAtEveryStartInTheBackground();
+}
+
+TEST(updateThatCrashesOnlyInTheBackgroundIsRolledBackWithScenes)
+{
+    if (launchNumber() == 0) {
+        setenv("CODEPUSH_TEST_SCENES", "1", 1);
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([CodePush hasScenes], @"The app has no scenes");
+    crashAtEveryStartInTheBackground();
+}
+
+static void endThreeTimesInTheBackground(void)
+{
+    if (launchNumber() == 1) {
+        leaveApp();
+        installAfter(@"good", CodePushInstallModeOnNextSuspend, 0);
+        pass(0.2);
+        CHECK(reloads == 1, @"%d restarts", reloads);
+    }
+    if (launchNumber() < 4) {
+        launchAgain(launchNumber() == 3 ? UIApplicationStateActive : UIApplicationStateBackground);
+    }
+    CHECK([runningBundle() isEqualToString:@"good"], @"Runs %@", runningBundle());
+    CHECK(![CodePush isFailedHash:@"good"], @"The good update is on the failed list");
+}
+
+TEST(updateStaysWhenTheAppEndsThreeTimesInTheBackground)
+{
+    if (launchNumber() == 0) {
+        launchAgain(UIApplicationStateActive);
+    }
+    endThreeTimesInTheBackground();
+}
+
+TEST(updateStaysWhenTheAppEndsThreeTimesInTheBackgroundWithScenes)
+{
+    if (launchNumber() == 0) {
+        setenv("CODEPUSH_TEST_SCENES", "1", 1);
+        launchAgain(UIApplicationStateActive);
+    }
+    endThreeTimesInTheBackground();
+}
+
+// Only a restart in the background counts as interrupted.
+TEST(updateThatCrashesAfterARestartOnTheScreenIsRolledBackAtOnce)
+{
+    if (launchNumber() == 0) {
+        install(@"broken", CodePushInstallModeOnNextRestart);
+        call(^{ [module restartApp:NO resolve:ignoreResult rejecter:ignoreError]; });
+        settle();
+        CHECK(reloads == 1, @"%d restarts", reloads);
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
 }
 
 #pragma mark - Restart
@@ -430,6 +801,319 @@ TEST(updateThatRunsWithoutAScreenIsConfirmed)
     CHECK([runningBundle() isEqualToString:@"good"], @"Runs %@", runningBundle());
 }
 
+#pragma mark - Rollback report
+
+// What notifyAppReady() does after it confirmed the update.
+static NSDictionary *nextReport(void)
+{
+    __block NSDictionary *report;
+    call(^{ [module getNewStatusReport:^(id result) { report = result; } rejecter:ignoreError]; });
+    if ([report[@"status"] isEqualToString:@"DeploymentFailed"]) {
+        call(^{ [module setLatestRollbackInfo:report[@"package"][@"packageHash"] resolve:ignoreResult reject:ignoreError]; });
+    }
+    return report;
+}
+
+static void reportArrives(NSDictionary *report)
+{
+    call(^{ [module recordStatusReported:report]; });
+}
+
+static void reportFails(NSDictionary *report)
+{
+    call(^{ [module saveStatusReportForRetry:report]; });
+}
+
+static NSString *failedHash(NSDictionary *report)
+{
+    return [report[@"status"] isEqualToString:@"DeploymentFailed"] ? report[@"package"][@"packageHash"] : nil;
+}
+
+static int rollbackCount(void)
+{
+    return [[NSUserDefaults.standardUserDefaults dictionaryForKey:@"LATEST_ROLLBACK_INFO"][@"count"] intValue];
+}
+
+// Launch 0 installs the update, launch 1 crashes, launch 2 rolls back.
+static void rollBackInLaunch2(NSString *hash)
+{
+    if (launchNumber() == 0) {
+        install(hash, CodePushInstallModeOnNextRestart);
+    }
+    if (launchNumber() < 2) {
+        launchAgain(UIApplicationStateActive);
+    }
+}
+
+TEST(rollbackIsReportedOnce)
+{
+    rollBackInLaunch2(@"broken");
+    if (launchNumber() == 2) {
+        NSDictionary *report = nextReport();
+        CHECK([failedHash(report) isEqualToString:@"broken"], @"%@", report);
+        CHECK(!failedHash(nextReport()), @"Reported again while the first report is on its way");
+        reportArrives(report);
+        CHECK(!failedHash(nextReport()), @"Reported again after it arrived");
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK(!failedHash(nextReport()), @"Reported again at the next launch");
+    CHECK(rollbackCount() == 1, @"Counted %d times", rollbackCount());
+}
+
+TEST(rollbackIsReportedWhenTheAppEndedBeforeTheReport)
+{
+    rollBackInLaunch2(@"broken");
+    if (launchNumber() == 2) {
+        launchAgain(UIApplicationStateActive);
+    }
+    NSDictionary *report = nextReport();
+    CHECK([failedHash(report) isEqualToString:@"broken"], @"%@", report);
+}
+
+TEST(rollbackIsReportedWhenTheAppEndedDuringTheReport)
+{
+    rollBackInLaunch2(@"broken");
+    if (launchNumber() == 2) {
+        nextReport();
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([failedHash(nextReport()) isEqualToString:@"broken"], @"The rollback is not reported");
+    CHECK(rollbackCount() == 1, @"Counted %d times", rollbackCount());
+}
+
+TEST(rollbackIsReportedAgainAfterAnErrorWhileTheBinaryRuns)
+{
+    if (launchNumber() == 0) {
+        reportArrives(nextReport()); // The report of the binary.
+    }
+    rollBackInLaunch2(@"broken");
+    if (launchNumber() == 2) {
+        reportFails(nextReport());
+        NSDictionary *report = nextReport(); // When the app becomes active again.
+        CHECK([failedHash(report) isEqualToString:@"broken"], @"%@", report);
+        reportFails(report);
+        launchAgain(UIApplicationStateActive);
+    }
+    NSDictionary *report = nextReport();
+    CHECK([failedHash(report) isEqualToString:@"broken"], @"%@", report);
+    CHECK(rollbackCount() == 1, @"Counted %d times", rollbackCount());
+    reportArrives(report);
+    CHECK(!failedHash(nextReport()), @"Reported again after it arrived");
+}
+
+// The report of the first run is made only in this launch, that of the rollback can wait.
+TEST(firstRunOfAnUpdateIsReportedBeforeAnOldRollback)
+{
+    rollBackInLaunch2(@"broken");
+    if (launchNumber() == 2) {
+        install(@"good", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 3) {
+        NSDictionary *report = nextReport();
+        CHECK([report[@"status"] isEqualToString:@"DeploymentSucceeded"], @"%@", report);
+        reportArrives(report);
+        confirm();
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([failedHash(nextReport()) isEqualToString:@"broken"], @"The rollback is not reported");
+}
+
+TEST(everyRollbackIsReported)
+{
+    rollBackInLaunch2(@"first");
+    if (launchNumber() == 2) {
+        install(@"second", CodePushInstallModeOnNextRestart);
+    }
+    if (launchNumber() < 4) {
+        launchAgain(UIApplicationStateActive);
+    }
+    NSMutableSet *hashes = [NSMutableSet new];
+    for (int i = 0; i < 2; i++) {
+        NSDictionary *report = nextReport();
+        [hashes addObject:failedHash(report) ?: @"none"];
+        reportArrives(report);
+    }
+    CHECK([hashes isEqualToSet:([NSSet setWithObjects:@"first", @"second", nil])], @"%@", hashes);
+    NSDictionary *info = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"LATEST_ROLLBACK_INFO"];
+    CHECK([info[@"packageHash"] isEqualToString:@"second"], @"The older report replaced the latest rollback: %@", info);
+    CHECK(!failedHash(nextReport()), @"Reported again");
+}
+
+// For example because the deployment was deleted.
+TEST(refusedRollbackReportDoesNotBlockTheReportOfTheBinary)
+{
+    rollBackInLaunch2(@"broken");
+    if (launchNumber() == 2) {
+        reportFails(nextReport());
+        NSDictionary *report = nextReport();
+        CHECK([report[@"appVersion"] isEqualToString:@"1.0.0"], @"%@", report);
+        reportArrives(report);
+        launchAgain(UIApplicationStateActive);
+    }
+    for (int i = 0; i < 3; i++) {
+        NSDictionary *report = nextReport();
+        CHECK([failedHash(report) isEqualToString:@"broken"], @"Not tried again: %@", report);
+        reportFails(report);
+    }
+}
+
+TEST(refusedRollbackReportDoesNotBlockTheReportOfTheUpdate)
+{
+    if (launchNumber() == 0) {
+        install(@"good", CodePushInstallModeOnNextRestart);
+    }
+    if (launchNumber() == 1) {
+        confirm();
+        reportFails(nextReport());
+        install(@"broken", CodePushInstallModeOnNextRestart);
+    }
+    if (launchNumber() < 3) {
+        launchAgain(UIApplicationStateActive);
+    }
+    NSDictionary *rollback = nextReport();
+    CHECK([failedHash(rollback) isEqualToString:@"broken"], @"%@", rollback);
+    reportFails(rollback);
+    NSDictionary *report = nextReport();
+    CHECK([report[@"status"] isEqualToString:@"DeploymentSucceeded"], @"%@", report);
+    reportArrives(report);
+    CHECK([failedHash(nextReport()) isEqualToString:@"broken"], @"The rollback is not tried again");
+}
+
+TEST(refusedReportsTakeTurns)
+{
+    rollBackInLaunch2(@"first");
+    if (launchNumber() == 2) {
+        install(@"second", CodePushInstallModeOnNextRestart);
+    }
+    if (launchNumber() < 4) {
+        launchAgain(UIApplicationStateActive);
+    }
+    NSMutableArray *order = [NSMutableArray new];
+    for (int i = 0; i < 4; i++) {
+        NSDictionary *report = nextReport();
+        [order addObject:failedHash(report) ?: report[@"appVersion"] ?: @"none"];
+        reportFails(report);
+    }
+    CHECK([order isEqualToArray:(@[@"first", @"1.0.0", @"second", @"1.0.0"])], @"%@", order);
+}
+
+TEST(reportOfTheBinaryStillArrives)
+{
+    NSDictionary *report = nextReport();
+    CHECK([report[@"appVersion"] isEqualToString:@"1.0.0"], @"%@", report);
+    reportArrives(report);
+    CHECK(!nextReport(), @"Reported again");
+}
+
+#pragma mark - Death during the install
+
+typedef BOOL (^InstallPackage)(BOOL (^original)(void), NSError **error);
+
+// Runs the block in place of the step that makes the new package the current one.
+static void replaceInstallPackage(InstallPackage block)
+{
+    Method method = class_getClassMethod(CodePushPackage.class, @selector(installPackage:removePendingUpdate:error:));
+    BOOL (*original)(id, SEL, NSDictionary *, BOOL, NSError **) = (void *)method_getImplementation(method);
+    method_setImplementation(method, imp_implementationWithBlock(^BOOL(id self, NSDictionary *package, BOOL removePendingUpdate, NSError **error) {
+        return block(^{ return original(self, @selector(installPackage:removePendingUpdate:error:), package, removePendingUpdate, error); }, error);
+    }));
+}
+
+static void failInstallPackage(void)
+{
+    replaceInstallPackage(^BOOL(BOOL (^original)(void), NSError **error) {
+        *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileWriteOutOfSpaceError userInfo:nil];
+        return NO;
+    });
+}
+
+TEST(updateIsProtectedWhenTheAppDiesRightAfterTheSwitch)
+{
+    if (launchNumber() == 0) {
+        replaceInstallPackage(^BOOL(BOOL (^original)(void), NSError **error) {
+            original();
+            launchAgain(UIApplicationStateActive);
+            return YES;
+        });
+        install(@"broken", CodePushInstallModeOnNextRestart);
+    }
+    if (launchNumber() == 1) {
+        CHECK([runningBundle() isEqualToString:@"broken"], @"Runs %@", runningBundle());
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"The broken update was not rolled back");
+}
+
+// The first update still waits. It must not lose its protection to the second one, which never became the current one.
+TEST(waitingUpdateIsProtectedWhenTheAppDiesRightBeforeTheSwitch)
+{
+    if (launchNumber() == 0) {
+        install(@"broken", CodePushInstallModeOnNextRestart);
+        replaceInstallPackage(^BOOL(BOOL (^original)(void), NSError **error) {
+            launchAgain(UIApplicationStateActive);
+            return YES;
+        });
+        install(@"next", CodePushInstallModeOnNextRestart);
+    }
+    if (launchNumber() == 1) {
+        CHECK([runningBundle() isEqualToString:@"broken"], @"Runs %@", runningBundle());
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"The broken update was not rolled back");
+}
+
+TEST(nothingIsPendingWhenTheAppDiesBeforeTheFirstSwitch)
+{
+    if (launchNumber() == 0) {
+        replaceInstallPackage(^BOOL(BOOL (^original)(void), NSError **error) {
+            launchAgain(UIApplicationStateActive);
+            return YES;
+        });
+        install(@"next", CodePushInstallModeOnNextRestart);
+    }
+    CHECK(!pendingUpdate(), @"Pending: %@", pendingUpdate());
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+}
+
+TEST(failedInstallKeepsTheRecordOfTheOtherUpdate)
+{
+    install(@"old", CodePushInstallModeOnNextRestart);
+    NSDictionary *record = @{ @"hash": @"old", @"isLoading": @YES, @"isInterrupted": @YES, @"isRetried": @YES, @"startsWithoutScreen": @2 };
+    [NSUserDefaults.standardUserDefaults setObject:record forKey:@"CODE_PUSH_PENDING_UPDATE"];
+    failInstallPackage();
+    install(@"new", CodePushInstallModeOnNextRestart);
+    CHECK([pendingUpdate() isEqualToDictionary:record], @"Pending: %@", pendingUpdate());
+}
+
+TEST(failedInstallWithoutAnotherUpdateLeavesNoRecord)
+{
+    failInstallPackage();
+    install(@"new", CodePushInstallModeOnNextRestart);
+    CHECK(!pendingUpdate(), @"Pending: %@", pendingUpdate());
+}
+
+TEST(updateThatRunsWithoutAScreenIsConfirmedAfterAFailedInstall)
+{
+    if (launchNumber() == 0) {
+        install(@"good", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateBackground);
+    }
+    failInstallPackage();
+    install(@"new", CodePushInstallModeOnNextRestart);
+    CHECK(![CodePush isPendingUpdate:nil], @"The update that runs counts as waiting");
+    confirm();
+    CHECK(!pendingUpdate(), @"The update is not confirmed");
+}
+
+TEST(finishedInstallLeavesAPlainRecord)
+{
+    install(@"first", CodePushInstallModeOnNextRestart);
+    install(@"second", CodePushInstallModeOnNextRestart);
+    NSDictionary *record = @{ @"hash": @"second", @"isLoading": @NO };
+    CHECK([pendingUpdate() isEqualToDictionary:record], @"Pending: %@", pendingUpdate());
+}
+
 #pragma mark - Broken files
 
 static void testBrokenFile(NSString *name, NSData *content)
@@ -506,6 +1190,7 @@ int main(int argc, char **argv)
         }
 
         method_setImplementation(class_getClassMethod(CodePush.class, @selector(getApplicationSupportDirectory)), (IMP)supportDirectory);
+        method_setImplementation(class_getClassMethod(CodePush.class, @selector(hasScenes)), (IMP)hasScenes);
         [NSURLProtocol registerClass:FakeServer.class];
         methodQueue = dispatch_queue_create("CodePush", DISPATCH_QUEUE_SERIAL);
         progressEvents = [NSMutableArray new];
