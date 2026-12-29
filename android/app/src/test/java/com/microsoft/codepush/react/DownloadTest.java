@@ -55,6 +55,24 @@ public class DownloadTest {
         assertThrows(SocketTimeoutException.class, this::download);
     }
 
+    @Test
+    public void aDownloadWithoutALengthIsAccepted() throws Exception {
+        answer("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nbundle\r\n0\r\n\r\n", true);
+
+        download();
+
+        File bundle = new File(manager.getPackageFolderPath("new"), "index.android.bundle");
+        assertEquals("bundle", new String(Files.readAllBytes(bundle.toPath())));
+    }
+
+    @Test
+    public void aCutOffDownloadWithoutALengthIsRejected() {
+        answer("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nbun", true);
+
+        assertThrows(IOException.class, this::download);
+        assertFalse(new File(manager.getPackageFolderPath("new")).exists());
+    }
+
     private void download() throws IOException, JSONException {
         JSONObject update = new JSONObject()
                 .put("packageHash", "new")
