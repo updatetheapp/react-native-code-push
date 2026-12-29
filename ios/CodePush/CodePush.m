@@ -101,6 +101,9 @@ static BOOL contentDidAppear = NO;
 // So long a restart waits for the first content.
 static const NSTimeInterval MaxWaitForFirstScreen = 5;
 
+// After a reload, React Native can keep the old module for some time. It must not restart the new one.
+static __weak CodePush *currentModule;
+
 // These values are used to save the NS bundle, name, extension and subdirectory
 // for the JS bundle in the binary.
 static NSBundle *bundleResourceBundle = nil;
@@ -441,6 +444,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     
     self = [super init];
     if (self) {
+        currentModule = self;
         [self initializeUpdateAfterRestart];
 
         NSNotificationCenter *notificationCenter = [NSNotificationCenter defaultCenter];
@@ -508,6 +512,9 @@ static NSString *const LatestRollbackCountKey = @"count";
 - (void)firstScreenDidStart
 {
     dispatch_async(_methodQueue ?: dispatch_get_main_queue(), ^{
+        if (self != currentModule) {
+            return;
+        }
         self->_isStartOver = YES;
         if (self->_allowed && !self->_restartInProgress) {
             [self runNextQueuedRestart];

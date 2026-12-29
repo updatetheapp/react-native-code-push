@@ -21,6 +21,8 @@
 static int failures = 0;
 static int reloads = 0;
 static CodePush *module;
+static CodePush *moduleInvalidatedLate;
+static BOOL invalidateIsLate = NO;
 static dispatch_queue_t methodQueue;
 static NSMutableArray<NSDictionary *> *progressEvents;
 
@@ -50,7 +52,11 @@ void RCTTriggerReloadCommandListeners(NSString *reason)
 {
     reloads++;
     CodePush *oldModule = module;
-    dispatch_async(methodQueue, ^{ [oldModule invalidate]; });
+    if (invalidateIsLate) {
+        moduleInvalidatedLate = oldModule;
+    } else {
+        dispatch_async(methodQueue, ^{ [oldModule invalidate]; });
+    }
     startModule();
 }
 
@@ -493,6 +499,23 @@ TEST(reloadBySomeoneElseEndsTheWait)
     RCTTriggerReloadCommandListeners(@"not by CodePush");
     showContent();
     waitUntil(^{ return NO; }, MoreThanTheLongestWait);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK(![CodePush isFailedHash:@"new"], @"The update was rolled back");
+}
+
+// React Native calls invalidate on the old JavaScript thread, which can be busy.
+TEST(oldModuleThatIsInvalidatedLateDoesNotRestart)
+{
+    startWithoutContent(nil);
+    install(@"new", CodePushInstallModeImmediate);
+    restart(NO);
+    invalidateIsLate = YES;
+    [CodePush bundleURL];
+    RCTTriggerReloadCommandListeners(@"not by CodePush");
+    showContent();
+    waitUntil(^{ return NO; }, MoreThanTheLongestWait);
+    call(^{ [moduleInvalidatedLate invalidate]; });
+    settle();
     CHECK(reloads == 1, @"%d restarts", reloads);
     CHECK(![CodePush isFailedHash:@"new"], @"The update was rolled back");
 }
