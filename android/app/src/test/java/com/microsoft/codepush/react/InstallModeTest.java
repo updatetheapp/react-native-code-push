@@ -7,6 +7,8 @@ import static org.junit.Assert.assertTrue;
 import android.app.Activity;
 import android.os.Handler;
 
+import com.facebook.react.common.LifecycleState;
+
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -166,6 +168,31 @@ public class InstallModeTest {
         app.comeBack();
 
         assertEquals(1, app.restarts);
+    }
+
+    // For example a push message starts the app without a screen.
+    @Test
+    public void aStartInTheBackgroundCountsFromTheStart() {
+        app.createModule(LifecycleState.BEFORE_CREATE);
+        install("first", CodePushInstallMode.ON_NEXT_SUSPEND, 300);
+        assertEquals(1, Handler.delays.size());
+
+        install("second", CodePushInstallMode.ON_NEXT_RESUME, 0);
+        app.comeBack();
+        assertEquals(1, app.restarts);
+    }
+
+    // The module of a normal start is also older than the first screen.
+    @Test
+    public void aNormalStartIsNotTheBackground() {
+        app.createModule(LifecycleState.BEFORE_CREATE);
+        app.comeBack();
+        install("first", CodePushInstallMode.ON_NEXT_SUSPEND, 0);
+        install("second", CodePushInstallMode.ON_NEXT_RESUME, 0);
+        app.comeBack();
+
+        assertEquals(Collections.emptyList(), Handler.delays);
+        assertEquals(0, app.restarts);
     }
 
     @Test

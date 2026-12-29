@@ -20,6 +20,7 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule;
 import com.facebook.react.bridge.ReactMethod;
 import com.facebook.react.bridge.ReadableMap;
 import com.facebook.react.bridge.WritableMap;
+import com.facebook.react.common.LifecycleState;
 import com.facebook.react.modules.core.DeviceEventManagerModule;
 import com.facebook.react.modules.core.ReactChoreographer;
 
@@ -82,6 +83,10 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         mTelemetryManager = codePushTelemetryManager;
         mUpdateManager = codePushUpdateManager;
 
+        // A start without a screen, for example by a push message. At a normal start the first screen clears this.
+        if (reactContext.getLifecycleState() != LifecycleState.RESUMED) {
+            mLastPausedDate = new Date();
+        }
         reactContext.addLifecycleEventListener(mLifecycleEventListener);
 
         // Initialize module state while we have a reference to the current context.

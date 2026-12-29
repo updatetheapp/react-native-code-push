@@ -1,6 +1,7 @@
 package com.microsoft.codepush.react;
 
 import com.facebook.react.bridge.JavaOnlyMap;
+import com.facebook.react.common.LifecycleState;
 
 import java.io.File;
 import java.io.IOException;
@@ -49,7 +50,11 @@ class RunningApp {
     }
 
     void createModule() {
-        reactContext = new FakeReactContext(context);
+        createModule(LifecycleState.RESUMED);
+    }
+
+    void createModule(LifecycleState state) {
+        reactContext = new FakeReactContext(context, state);
         module = new CodePushNativeModule(reactContext, codePush, manager, new CodePushTelemetryManager(context), settings);
     }
 
