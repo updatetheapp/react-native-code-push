@@ -321,7 +321,10 @@ public class CodePush implements ReactPackage {
             }
             if (packageMetadata == null) {
                 CodePushUtils.log("Skipping initializeUpdateAfterRestart(), the files of the pending update are missing");
-                mSettingsManager.removePendingUpdate();
+                // An update that crashed keeps its record, and is rolled back when its files can be read again.
+                if (mSettingsManager.isPendingUpdate(null)) {
+                    mSettingsManager.removePendingUpdate();
+                }
                 return;
             }
             if (!isPackageBundleLatest(packageMetadata) && hasBinaryVersionChanged(packageMetadata)) {
