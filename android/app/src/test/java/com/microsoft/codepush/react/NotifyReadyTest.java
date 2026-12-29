@@ -118,6 +118,44 @@ public class NotifyReadyTest {
         assertEquals(Collections.singletonList("assets://index.android.bundle"), bundleFiles);
     }
 
+    // The restart runs on another thread than this call, so the update can be marked as loading before it.
+    @Test
+    public void theOldBundleDoesNotConfirmTheUpdateThatStarts() throws IOException {
+        installUpdate();
+
+        module.restartApp(true, new FakePromise().create());
+        codePush.initializeUpdateAfterRestart();
+        module.notifyApplicationReady(promise.create());
+
+        assertTrue(promise.isResolved);
+        assertTrue(settings.getPendingUpdate().optBoolean("isLoading"));
+    }
+
+    @Test
+    public void theModuleOfTheNewBundleConfirmsTheUpdateThatStarts() throws IOException {
+        installUpdate();
+        module.restartApp(true, new FakePromise().create());
+        codePush.initializeUpdateAfterRestart();
+
+        createModule();
+        module.notifyApplicationReady(promise.create());
+
+        assertNull(settings.getPendingUpdate());
+    }
+
+    // Without an activity nothing restarts, so the old bundle goes on.
+    @Test
+    public void aRestartThatDoesNotHappenKeepsTheMarkOfTheOldBundle() throws IOException {
+        isBridgeless = false;
+        createModule();
+        installUpdate();
+
+        module.restartApp(true, new FakePromise().create());
+        module.notifyApplicationReady(promise.create());
+
+        assertTrue(settings.isConfirmedBeforeLoading());
+    }
+
     @Test
     public void aRestartThatFailsLeavesTheUpdateWaiting() throws IOException {
         installUpdate();

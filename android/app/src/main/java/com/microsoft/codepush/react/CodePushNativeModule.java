@@ -53,6 +53,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
 
     private  boolean _allowed = true;
     private  boolean _restartInProgress = false;
+    // The old bundle still runs, while the main thread marks the update as loading.
+    private volatile boolean _isStartingPendingUpdate = false;
     private  ArrayList<Boolean> _restartQueue = new ArrayList<>();
 
     public CodePushNativeModule(ReactApplicationContext reactContext, CodePush codePush, CodePushUpdateManager codePushUpdateManager, CodePushTelemetryManager codePushTelemetryManager, SettingsManager settingsManager) {
@@ -100,6 +102,7 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         if (currentActivity == null) {
             // The currentActivity can be null if it is backgrounded / destroyed, so we simply
             // no-op to prevent any null pointer exceptions.
+            _isStartingPendingUpdate = false;
             return;
         }
         mCodePush.invalidateCurrentInstance();
@@ -170,6 +173,7 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                 } catch (Exception e) {
                     // The update stays pending and loads when the app process starts the next time.
                     CodePushUtils.log("Failed to load the bundle, it loads at the next start of the app. " + e);
+                    _isStartingPendingUpdate = false;
                     _restartInProgress = false;
                 }
             }
@@ -198,6 +202,7 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
             //     logic to reload the current React context.
             final ReactInstanceManager instanceManager = resolveInstanceManager();
             if (instanceManager == null) {
+                _isStartingPendingUpdate = false;
                 return;
             }
 
@@ -286,6 +291,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
 
         this._restartInProgress = true;
         if (!onlyIfUpdateIsPending || mSettingsManager.isPendingUpdate(null)) {
+            // From here on the old bundle cannot confirm the update that starts now.
+            _isStartingPendingUpdate = mSettingsManager.isPendingUpdate(null);
             loadBundle();
             CodePushUtils.log("Restarting app");
             return;
@@ -707,7 +714,9 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
     @ReactMethod
     public void notifyApplicationReady(Promise promise) {
         try {
-            mSettingsManager.confirmLoadingUpdate();
+            if (!_isStartingPendingUpdate) {
+                mSettingsManager.confirmLoadingUpdate();
+            }
             promise.resolve("");
         } catch(CodePushUnknownException e) {
             CodePushUtils.log(e);
