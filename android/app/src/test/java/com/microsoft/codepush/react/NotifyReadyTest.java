@@ -106,6 +106,7 @@ public class NotifyReadyTest {
     public void aCrashedUpdateIsRolledBackAlsoAfterAStartThatCouldNotReadIt() throws IOException {
         installUpdate();
         codePush.initializeUpdateAfterRestart();
+        context.activityEvents.onActivityCreated(null, null);
         File metadata = new File(files.getRoot(), "CodePush/new/app.json");
         File away = new File(files.getRoot(), "away.json");
         assertTrue(metadata.renameTo(away));
@@ -123,6 +124,7 @@ public class NotifyReadyTest {
         module.notifyApplicationReady(promise.create());
 
         codePush.initializeUpdateAfterRestart();
+        context.activityEvents.onActivityCreated(null, null);
         codePush.initializeUpdateAfterRestart();
 
         assertTrue(settings.isFailedHash("new"));

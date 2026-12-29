@@ -131,6 +131,33 @@ public class InstallModeTest {
         assertEquals(1, app.restarts);
     }
 
+    // Below Android 11 nobody knows that the system ended the process. The update did not crash.
+    @Test
+    public void anUpdateThatStartedInTheBackgroundStaysWhenTheSystemEndsTheProcess() throws IOException {
+        app.download("first");
+        app.goToTheBackground();
+        install("first", CodePushInstallMode.ON_NEXT_SUSPEND, 0);
+        app.codePush.initializeUpdateAfterRestart();
+
+        app.startAgain();
+
+        assertFalse(app.settings.isFailedHash("first"));
+        assertTrue(app.codePush.didUpdate());
+    }
+
+    // No event of the activity comes after a restart in the running app.
+    @Test
+    public void anUpdateThatCrashesAfterARestartOnTheScreenIsRolledBack() throws IOException {
+        app.download("first");
+        app.context.activityEvents.onActivityResumed(null);
+        install("first", CodePushInstallMode.IMMEDIATE, 0);
+        app.codePush.initializeUpdateAfterRestart();
+
+        app.startAgain();
+
+        assertTrue(app.settings.isFailedHash("first"));
+    }
+
     @Test
     public void aStayInTheBackgroundThatEndedBeforeTheInstallDoesNotCount() {
         app.goToTheBackground();
