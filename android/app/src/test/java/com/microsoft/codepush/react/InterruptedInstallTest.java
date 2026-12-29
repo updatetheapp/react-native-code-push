@@ -97,6 +97,63 @@ public class InterruptedInstallTest {
         assertEquals(record, app.settings.getPendingUpdate().toString());
     }
 
+    // The process can also end between two writes.
+    @Test
+    public void theWaitingUpdateIsInEachWriteOfTheRecord() {
+        app.settings.savePendingUpdate("waiting", false);
+        app.context.fakePreferences.writes.clear();
+
+        app.settings.savePendingUpdateBeforeInstall("next");
+
+        for (String record : app.context.fakePreferences.writes) {
+            assertTrue(record, record.contains("waiting"));
+        }
+        assertEquals("next", app.settings.getPendingUpdate().optString("hash"));
+    }
+
+    @Test
+    public void anUpdateThatConfirmsDuringAFailedInstallStaysConfirmed() throws IOException {
+        startAnUpdate("good");
+        confirmDuringAnInstall(new CodePushUnknownException("no space"));
+
+        assertFalse(app.install("next", CodePushInstallMode.ON_NEXT_RESTART, 0).isResolved);
+
+        assertNull(app.settings.getPendingUpdate());
+    }
+
+    @Test
+    public void anUpdateThatConfirmsBeforeTheProcessDiedInAnInstallStaysConfirmed() throws IOException {
+        startAnUpdate("good");
+        confirmDuringAnInstall(new ProcessDied());
+        installUntilTheProcessDies("next");
+
+        app.startAgain();
+
+        assertNull(app.settings.getPendingUpdate());
+        assertFalse(app.settings.isFailedHash("good"));
+    }
+
+    private void startAnUpdate(String hash) throws IOException {
+        app.download(hash);
+        app.install(hash, CodePushInstallMode.ON_NEXT_RESTART, 0);
+        app.startAgain();
+        app.settings.setLoadingUpdateHadScreen();
+    }
+
+    private void confirmDuringAnInstall(Throwable end) {
+        app.manager = new CodePushUpdateManager(files.getRoot().getPath()) {
+            @Override
+            public void installPackage(JSONObject updatePackage, boolean removePendingUpdate) {
+                app.module.notifyApplicationReady(new FakePromise().create());
+                if (end instanceof ProcessDied) {
+                    throw (ProcessDied) end;
+                }
+                throw (CodePushUnknownException) end;
+            }
+        };
+        app.createModule();
+    }
+
     private void dieBeforeAnInstall() {
         app.manager = new CodePushUpdateManager(files.getRoot().getPath()) {
             @Override

@@ -224,16 +224,16 @@ public class SettingsManager {
     public void savePendingUpdateBeforeInstall(String packageHash) {
         synchronized (sPendingUpdateLock) {
             JSONObject replaced = getPendingUpdate();
-            savePendingUpdate(packageHash, /* isLoading */false);
-            if (replaced == null) {
-                return;
-            }
-
-            replaced.remove(CodePushConstants.PENDING_UPDATE_REPLACES_KEY);
-            JSONObject pendingUpdate = getPendingUpdate();
+            JSONObject pendingUpdate = new JSONObject();
             try {
-                pendingUpdate.put(CodePushConstants.PENDING_UPDATE_REPLACES_KEY, replaced);
-                mSettings.edit().putString(CodePushConstants.PENDING_UPDATE_KEY, pendingUpdate.toString()).commit();
+                pendingUpdate.put(CodePushConstants.PENDING_UPDATE_HASH_KEY, packageHash);
+                pendingUpdate.put(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY, false);
+                if (replaced != null) {
+                    replaced.remove(CodePushConstants.PENDING_UPDATE_REPLACES_KEY);
+                    pendingUpdate.put(CodePushConstants.PENDING_UPDATE_REPLACES_KEY, replaced);
+                }
+                // One write, because the process can end after each.
+                savePendingUpdate(pendingUpdate);
             } catch (JSONException e) {
                 // Should not happen.
                 throw new CodePushUnknownException("Unable to save pending update.", e);
@@ -246,10 +246,14 @@ public class SettingsManager {
         synchronized (sPendingUpdateLock) {
             JSONObject pendingUpdate = getPendingUpdate();
             JSONObject replaced = pendingUpdate == null ? null : pendingUpdate.optJSONObject(CodePushConstants.PENDING_UPDATE_REPLACES_KEY);
-            if (replaced == null) {
+            // The running update confirmed during the install, so its record has nothing to protect any more.
+            boolean isConfirmed = replaced != null
+                    && replaced.optBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY)
+                    && pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_CONFIRMED_BEFORE_LOADING_KEY);
+            if (replaced == null || isConfirmed) {
                 removePendingUpdate();
             } else {
-                mSettings.edit().putString(CodePushConstants.PENDING_UPDATE_KEY, replaced.toString()).commit();
+                savePendingUpdate(replaced);
             }
         }
     }
