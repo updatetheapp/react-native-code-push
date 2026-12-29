@@ -108,6 +108,23 @@ public class RollbackReportTest {
         assertNull(statusReport());
     }
 
+    // For example a server that does not know the deployment any more. It refuses the report each time.
+    @Test
+    public void aRefusedReportDoesNotBlockTheReportOfTheAppVersion() {
+        CodePush.overrideAppVersion("1.1.0");
+        app.module.saveStatusReportForRetry(statusReport());
+
+        assertEquals("1.1.0", statusReport().getString("appVersion"));
+
+        // Also in the next process, where the user may not come back to the app.
+        app.startAgain();
+        CodePush.getJSBundleFile();
+        ReadableMap report = statusReport();
+        assertEquals("1.1.0", report.getString("appVersion"));
+        app.module.recordStatusReported(report);
+        assertBroken(statusReport());
+    }
+
     private void assertBroken(ReadableMap report) {
         assertNotNull(report);
         assertEquals("DeploymentFailed", report.getString("status"));

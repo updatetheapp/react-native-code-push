@@ -582,7 +582,7 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                     }
 
                     // After the report of a first run, which exists only in this process.
-                    WritableMap olderRollbackReport = mTelemetryManager.getNextRollbackReport();
+                    WritableMap olderRollbackReport = mTelemetryManager.getNextRollbackReport(false);
                     if (olderRollbackReport != null) {
                         promise.resolve(olderRollbackReport);
                         return null;
@@ -602,6 +602,12 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                             promise.resolve(retryStatusReport);
                             return null;
                         }
+                    }
+
+                    WritableMap failedRollbackReport = mTelemetryManager.getNextRollbackReport(true);
+                    if (failedRollbackReport != null) {
+                        promise.resolve(failedRollbackReport);
+                        return null;
                     }
                     
                     promise.resolve("");
