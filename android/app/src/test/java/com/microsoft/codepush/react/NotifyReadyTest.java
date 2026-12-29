@@ -43,12 +43,8 @@ public class NotifyReadyTest {
     }
 
     private void createModule() {
-        FakeReactContext reactContext = new FakeReactContext(context) {
-            @Override
-            public boolean isBridgeless() {
-                return isBridgeless;
-            }
-        };
+        FakeReactContext reactContext = new FakeReactContext(context);
+        reactContext.isBridgeless = isBridgeless;
         module = new CodePushNativeModule(reactContext, codePush,
                 new CodePushUpdateManager(files.getRoot().getPath()), new CodePushTelemetryManager(context), settings);
     }

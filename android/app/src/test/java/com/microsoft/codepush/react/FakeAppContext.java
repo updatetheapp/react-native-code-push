@@ -5,17 +5,32 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Resources;
 
+import com.facebook.react.ReactApplication;
+import com.facebook.react.ReactHost;
+import com.facebook.react.ReactNativeHost;
+
 import java.io.File;
 
 // An app with its own files and preferences.
-class FakeAppContext extends Application {
+class FakeAppContext extends Application implements ReactApplication {
     private final File filesDir;
     private final SharedPreferences preferences = new FakePreferences().create();
 
     String buildTime = "1";
+    ReactHost reactHost = null;
 
     FakeAppContext(File filesDir) {
         this.filesDir = filesDir;
+    }
+
+    @Override
+    public ReactHost getReactHost() {
+        return reactHost;
+    }
+
+    @Override
+    public ReactNativeHost getReactNativeHost() {
+        return null;
     }
 
     // Of the last process. Null until the library starts.

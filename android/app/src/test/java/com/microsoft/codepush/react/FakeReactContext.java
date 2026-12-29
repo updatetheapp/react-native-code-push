@@ -13,10 +13,16 @@ import java.util.List;
 
 class FakeReactContext extends BridgeReactContext {
     LifecycleEventListener listener = null;
+    boolean isBridgeless = false;
     final List<Object> events = new ArrayList<>();
 
     FakeReactContext(Context context) {
         super(context);
+    }
+
+    @Override
+    public boolean isBridgeless() {
+        return isBridgeless;
     }
 
     @Override

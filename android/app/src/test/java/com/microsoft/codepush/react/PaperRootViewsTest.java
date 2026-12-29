@@ -20,7 +20,7 @@ public class PaperRootViewsTest {
         private final Set<ReactRoot> mAttachedReactRoots = new HashSet<>();
     }
 
-    private static class RootView extends ViewGroup {
+    static class RootView extends ViewGroup {
         int id = 1;
         int removals = 0;
 
@@ -72,7 +72,12 @@ public class PaperRootViewsTest {
 
     private RootView attach(int type) {
         RootView view = new RootView();
-        instanceManager.mAttachedReactRoots.add((ReactRoot) Proxy.newProxyInstance(getClass().getClassLoader(),
+        instanceManager.mAttachedReactRoots.add(root(type, view));
+        return view;
+    }
+
+    static ReactRoot root(int type, RootView view) {
+        return (ReactRoot) Proxy.newProxyInstance(PaperRootViewsTest.class.getClassLoader(),
                 new Class<?>[]{ReactRoot.class}, (proxy, method, args) -> {
                     switch (method.getName()) {
                         case "getUIManagerType": return type;
@@ -81,7 +86,6 @@ public class PaperRootViewsTest {
                         case "equals": return proxy == args[0];
                         default: return null;
                     }
-                }));
-        return view;
+                });
     }
 }
