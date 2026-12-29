@@ -402,7 +402,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                     CodePushUtils.log(e);
                     mSettingsManager.saveFailedUpdate(CodePushUtils.convertReadableToJsonObject(updatePackage));
                     promise.reject(e);
-                } catch (IOException | CodePushUnknownException e) {
+                } catch (Exception e) {
+                    // Not only the known types: an exception that leaves this task stops the app.
                     CodePushUtils.log(e);
                     promise.reject(e);
                 }
@@ -491,7 +492,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                     CodePushUtils.log(e.getMessage());
                     clearUpdates();
                     promise.resolve(null);
-                } catch(CodePushUnknownException e) {
+                } catch (Exception e) {
+                    // Not only the known types: an exception that leaves this task stops the app.
                     CodePushUtils.log(e);
                     promise.reject(e);
                 }
@@ -549,7 +551,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                     }
                     
                     promise.resolve("");
-                } catch(CodePushUnknownException e) {
+                } catch (Exception e) {
+                    // Not only the known types: an exception that leaves this task stops the app.
                     CodePushUtils.log(e);
                     promise.reject(e);
                 }
@@ -636,7 +639,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                     }
 
                     promise.resolve("");
-                } catch(CodePushUnknownException e) {
+                } catch (Exception e) {
+                    // Not only the known types: an exception that leaves this task stops the app.
                     CodePushUtils.log(e);
                     promise.reject(e);
                 }
