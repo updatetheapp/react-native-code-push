@@ -40,6 +40,7 @@ public class PendingUpdateTest {
     @Test
     public void doesNotRetryAfterACrash() {
         settings.savePendingUpdate("hash", true);
+        settings.setLoadingUpdateHadScreen();
 
         assertFalse(settings.retryInterruptedUpdate(null));
     }
@@ -49,6 +50,7 @@ public class PendingUpdateTest {
         settings.savePendingUpdate("hash", true);
         settings.setLoadingUpdateInterrupted(true);
         settings.retryInterruptedUpdate(null);
+        settings.setLoadingUpdateHadScreen();
 
         assertFalse(settings.retryInterruptedUpdate(null));
     }
@@ -56,6 +58,7 @@ public class PendingUpdateTest {
     @Test
     public void doesNotRetryWhenTheUserCameBackBeforeTheCrash() {
         settings.savePendingUpdate("hash", true);
+        settings.setLoadingUpdateHadScreen();
         settings.setLoadingUpdateInterrupted(true);
         settings.setLoadingUpdateInterrupted(false);
 
@@ -71,6 +74,27 @@ public class PendingUpdateTest {
 
         assertEquals(before, stored.get(CodePushConstants.PENDING_UPDATE_KEY));
         assertTrue(settings.isPendingUpdate("hash"));
+    }
+
+    // Android 10 and older do not tell how the process ended.
+    @Test
+    public void startsWithoutAScreenAreTriedAgainWhenTheEndOfTheProcessIsUnknown() {
+        settings.savePendingUpdate("hash", true);
+        assertTrue(settings.retryInterruptedUpdate(null));
+
+        settings.setLoadingUpdateHadScreen();
+        assertFalse(settings.retryInterruptedUpdate(null));
+    }
+
+    @Test
+    public void theNumberOfUnknownStartsWithoutAScreenHasALimit() {
+        settings.savePendingUpdate("hash", true);
+        int retries = 0;
+        while (retries < 50 && settings.retryInterruptedUpdate(null)) {
+            retries++;
+        }
+
+        assertEquals(3, retries);
     }
 
     @Test

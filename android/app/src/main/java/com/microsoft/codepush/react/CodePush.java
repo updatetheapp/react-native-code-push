@@ -51,6 +51,7 @@ public class CodePush implements ReactPackage {
 
     private static ReactInstanceHolder mReactInstanceHolder;
     private static CodePush mCurrentInstance;
+    private static InterruptedStartObserver sStartObserver;
 
     public CodePush(String deploymentKey, Context context) {
         this(deploymentKey, context, false);
@@ -93,10 +94,11 @@ public class CodePush implements ReactPackage {
         // on each call of getReactHost(). Only the first list is used. The others must not register another
         // start of a pending update, because the update would then look broken and be rolled back.
         if (isFirstInstance) {
-            initializeUpdateAfterRestart();
             if (mContext instanceof Application) {
-                ((Application) mContext).registerActivityLifecycleCallbacks(new InterruptedStartObserver(mSettingsManager));
+                sStartObserver = new InterruptedStartObserver(mSettingsManager);
+                ((Application) mContext).registerActivityLifecycleCallbacks(sStartObserver);
             }
+            initializeUpdateAfterRestart();
         }
     }
 
@@ -368,6 +370,11 @@ public class CodePush implements ReactPackage {
                     // we will know that we need to rollback when the app next starts.
                     mSettingsManager.savePendingUpdate(pendingUpdate.getString(CodePushConstants.PENDING_UPDATE_HASH_KEY),
                             /* isLoading */true);
+                    // After a restart in the running app no event of the activity comes. Without the observer
+                    // no event comes at all.
+                    if (sStartObserver == null || sStartObserver.isOnScreen()) {
+                        mSettingsManager.setLoadingUpdateHadScreen();
+                    }
                 }
             } catch (JSONException e) {
                 // Should not happen.

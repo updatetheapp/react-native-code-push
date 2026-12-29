@@ -14,6 +14,8 @@ public class SettingsManager {
     // app can have more than one instance of this class.
     private static final Object sPendingUpdateLock = new Object();
 
+    private static final int MAX_UNKNOWN_STARTS = 3;
+
     private SharedPreferences mSettings;
 
     public SettingsManager(Context applicationContext) {
@@ -259,12 +261,20 @@ public class SettingsManager {
 
     // Returns true if the last start of the update ended without a crash: once per update after a start
     // with a screen, always after a start without one, for example by a push message.
-    // hasCrashed is null when Android does not know how the process ended.
+    // hasCrashed is null when Android does not know how the process ended, always below version 11. Then a start
+    // without a screen can also be a crash, so only a few of them are tried again.
     public boolean retryInterruptedUpdate(Boolean hasCrashed) {
         synchronized (sPendingUpdateLock) {
             JSONObject pendingUpdate = getPendingUpdate();
             if (pendingUpdate == null) {
                 return false;
+            }
+
+            if (hasCrashed == null
+                    && pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY)
+                    && !pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_HAD_SCREEN_KEY)
+                    && !pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_INTERRUPTED_KEY)) {
+                return retryUnknownStart(pendingUpdate);
             }
 
             boolean isInterrupted = hasCrashed == null
@@ -288,6 +298,23 @@ public class SettingsManager {
                 // Should not happen.
                 throw new CodePushUnknownException("Unable to save pending update.", e);
             }
+        }
+    }
+
+    private boolean retryUnknownStart(JSONObject pendingUpdate) {
+        int unknownStarts = pendingUpdate.optInt(CodePushConstants.PENDING_UPDATE_UNKNOWN_STARTS_KEY);
+        if (unknownStarts >= MAX_UNKNOWN_STARTS) {
+            return false;
+        }
+
+        try {
+            pendingUpdate.put(CodePushConstants.PENDING_UPDATE_UNKNOWN_STARTS_KEY, unknownStarts + 1);
+            pendingUpdate.put(CodePushConstants.PENDING_UPDATE_PROCESS_ID_KEY, Process.myPid());
+            mSettings.edit().putString(CodePushConstants.PENDING_UPDATE_KEY, pendingUpdate.toString()).commit();
+            return true;
+        } catch (JSONException e) {
+            // Should not happen.
+            throw new CodePushUnknownException("Unable to save pending update.", e);
         }
     }
 
