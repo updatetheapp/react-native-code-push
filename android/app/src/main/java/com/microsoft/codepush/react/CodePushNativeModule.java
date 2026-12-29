@@ -100,6 +100,7 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         if (currentActivity == null) {
             // The currentActivity can be null if it is backgrounded / destroyed, so we simply
             // no-op to prevent any null pointer exceptions.
+            _restartInProgress = false;
             return;
         }
         mCodePush.invalidateCurrentInstance();
@@ -200,6 +201,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
             //     logic to reload the current React context.
             final ReactInstanceManager instanceManager = resolveInstanceManager();
             if (instanceManager == null) {
+                // Nothing restarts, so the next request must not wait for this one.
+                _restartInProgress = false;
                 return;
             }
 
