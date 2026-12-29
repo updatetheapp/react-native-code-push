@@ -94,6 +94,17 @@ public class SettingsManager {
         }
     }
 
+    // The update that runs now works. An update that still waits for a restart keeps its record. Without the
+    // record it would not be rolled back when it crashes.
+    public void confirmLoadingUpdate() {
+        synchronized (sPendingUpdateLock) {
+            JSONObject pendingUpdate = getPendingUpdate();
+            if (pendingUpdate == null || pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY, true)) {
+                removePendingUpdate();
+            }
+        }
+    }
+
     public void saveFailedUpdate(JSONObject failedPackage) {
         try {
             if (isFailedHash(failedPackage.getString(CodePushConstants.PACKAGE_HASH_KEY))) {

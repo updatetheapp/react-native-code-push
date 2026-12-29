@@ -319,7 +319,12 @@ public class CodePush implements ReactPackage {
                 clearUpdates();
                 return;
             }
-            if (packageMetadata == null || !isPackageBundleLatest(packageMetadata) && hasBinaryVersionChanged(packageMetadata)) {
+            if (packageMetadata == null) {
+                CodePushUtils.log("Skipping initializeUpdateAfterRestart(), the files of the pending update are missing");
+                mSettingsManager.removePendingUpdate();
+                return;
+            }
+            if (!isPackageBundleLatest(packageMetadata) && hasBinaryVersionChanged(packageMetadata)) {
                 CodePushUtils.log("Skipping initializeUpdateAfterRestart(), binary version is newer");
                 return;
             }

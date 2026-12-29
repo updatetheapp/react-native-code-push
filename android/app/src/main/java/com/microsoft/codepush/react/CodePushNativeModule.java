@@ -705,7 +705,7 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
     @ReactMethod
     public void notifyApplicationReady(Promise promise) {
         try {
-            mSettingsManager.removePendingUpdate();
+            mSettingsManager.confirmLoadingUpdate();
             promise.resolve("");
         } catch(CodePushUnknownException e) {
             CodePushUtils.log(e);
