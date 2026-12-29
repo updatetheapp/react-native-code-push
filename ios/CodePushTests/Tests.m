@@ -5,6 +5,10 @@
 #define CHECK(condition, ...) do { if (!(condition)) { printf("%s:%d: %s\n", __FILE_NAME__, __LINE__, [NSString stringWithFormat:__VA_ARGS__].UTF8String); failures++; } } while (0)
 
 @interface CodePush (Tests) <RCTBridgeModule>
+- (void)getNewStatusReport:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+- (void)recordStatusReported:(NSDictionary *)statusReport;
+- (void)saveStatusReportForRetry:(NSDictionary *)statusReport;
+- (void)setLatestRollbackInfo:(NSString *)packageHash resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
 - (void)allow:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)disallow:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)clearPendingRestart:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
@@ -402,6 +406,150 @@ TEST(updateThatRunsWithoutAScreenIsConfirmed)
         launchAgain(UIApplicationStateActive);
     }
     CHECK([runningBundle() isEqualToString:@"good"], @"Runs %@", runningBundle());
+}
+
+#pragma mark - Rollback report
+
+// What notifyAppReady() does after it confirmed the update.
+static NSDictionary *nextReport(void)
+{
+    __block NSDictionary *report;
+    call(^{ [module getNewStatusReport:^(id result) { report = result; } rejecter:ignoreError]; });
+    if ([report[@"status"] isEqualToString:@"DeploymentFailed"]) {
+        call(^{ [module setLatestRollbackInfo:report[@"package"][@"packageHash"] resolve:ignoreResult reject:ignoreError]; });
+    }
+    return report;
+}
+
+static void reportArrives(NSDictionary *report)
+{
+    call(^{ [module recordStatusReported:report]; });
+}
+
+static void reportFails(NSDictionary *report)
+{
+    call(^{ [module saveStatusReportForRetry:report]; });
+}
+
+static NSString *failedHash(NSDictionary *report)
+{
+    return [report[@"status"] isEqualToString:@"DeploymentFailed"] ? report[@"package"][@"packageHash"] : nil;
+}
+
+static int rollbackCount(void)
+{
+    return [[NSUserDefaults.standardUserDefaults dictionaryForKey:@"LATEST_ROLLBACK_INFO"][@"count"] intValue];
+}
+
+// Launch 0 installs the update, launch 1 crashes, launch 2 rolls back.
+static void rollBackInLaunch2(NSString *hash)
+{
+    if (launchNumber() == 0) {
+        install(hash, CodePushInstallModeOnNextRestart);
+    }
+    if (launchNumber() < 2) {
+        launchAgain(UIApplicationStateActive);
+    }
+}
+
+TEST(rollbackIsReportedOnce)
+{
+    rollBackInLaunch2(@"broken");
+    if (launchNumber() == 2) {
+        NSDictionary *report = nextReport();
+        CHECK([failedHash(report) isEqualToString:@"broken"], @"%@", report);
+        CHECK(!failedHash(nextReport()), @"Reported again while the first report is on its way");
+        reportArrives(report);
+        CHECK(!failedHash(nextReport()), @"Reported again after it arrived");
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK(!failedHash(nextReport()), @"Reported again at the next launch");
+    CHECK(rollbackCount() == 1, @"Counted %d times", rollbackCount());
+}
+
+TEST(rollbackIsReportedWhenTheAppEndedBeforeTheReport)
+{
+    rollBackInLaunch2(@"broken");
+    if (launchNumber() == 2) {
+        launchAgain(UIApplicationStateActive);
+    }
+    NSDictionary *report = nextReport();
+    CHECK([failedHash(report) isEqualToString:@"broken"], @"%@", report);
+}
+
+TEST(rollbackIsReportedWhenTheAppEndedDuringTheReport)
+{
+    rollBackInLaunch2(@"broken");
+    if (launchNumber() == 2) {
+        nextReport();
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([failedHash(nextReport()) isEqualToString:@"broken"], @"The rollback is not reported");
+    CHECK(rollbackCount() == 1, @"Counted %d times", rollbackCount());
+}
+
+TEST(rollbackIsReportedAgainAfterAnErrorWhileTheBinaryRuns)
+{
+    rollBackInLaunch2(@"broken");
+    if (launchNumber() == 2) {
+        reportFails(nextReport());
+        NSDictionary *report = nextReport(); // When the app becomes active again.
+        CHECK([failedHash(report) isEqualToString:@"broken"], @"%@", report);
+        reportFails(report);
+        launchAgain(UIApplicationStateActive);
+    }
+    NSDictionary *report = nextReport();
+    CHECK([failedHash(report) isEqualToString:@"broken"], @"%@", report);
+    CHECK(rollbackCount() == 1, @"Counted %d times", rollbackCount());
+    reportArrives(report);
+    CHECK(!failedHash(nextReport()), @"Reported again after it arrived");
+}
+
+// The report of the first run is made only in this launch, that of the rollback can wait.
+TEST(firstRunOfAnUpdateIsReportedBeforeAnOldRollback)
+{
+    rollBackInLaunch2(@"broken");
+    if (launchNumber() == 2) {
+        install(@"good", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 3) {
+        NSDictionary *report = nextReport();
+        CHECK([report[@"status"] isEqualToString:@"DeploymentSucceeded"], @"%@", report);
+        reportArrives(report);
+        confirm();
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([failedHash(nextReport()) isEqualToString:@"broken"], @"The rollback is not reported");
+}
+
+TEST(everyRollbackIsReported)
+{
+    rollBackInLaunch2(@"first");
+    if (launchNumber() == 2) {
+        install(@"second", CodePushInstallModeOnNextRestart);
+    }
+    if (launchNumber() < 4) {
+        launchAgain(UIApplicationStateActive);
+    }
+    NSMutableSet *hashes = [NSMutableSet new];
+    for (int i = 0; i < 2; i++) {
+        NSDictionary *report = nextReport();
+        [hashes addObject:failedHash(report) ?: @"none"];
+        reportArrives(report);
+    }
+    CHECK([hashes isEqualToSet:([NSSet setWithObjects:@"first", @"second", nil])], @"%@", hashes);
+    NSDictionary *info = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"LATEST_ROLLBACK_INFO"];
+    CHECK([info[@"packageHash"] isEqualToString:@"second"], @"The older report replaced the latest rollback: %@", info);
+    CHECK(!failedHash(nextReport()), @"Reported again");
+}
+
+TEST(reportOfTheBinaryStillArrives)
+{
+    NSDictionary *report = nextReport();
+    CHECK([report[@"appVersion"] isEqualToString:@"1.0.0"], @"%@", report);
+    reportArrives(report);
+    CHECK(!nextReport(), @"Reported again");
 }
 
 #pragma mark - Death during the install

@@ -177,6 +177,9 @@ failCallback:(void (^)(NSError *err))failCallback;
 + (NSDictionary *)getRollbackReport:(NSDictionary *)lastFailedPackage;
 + (NSDictionary *)getUpdateReport:(NSDictionary *)currentPackage;
 + (void)recordStatusReported:(NSDictionary *)statusReport;
++ (void)saveRollbackReport:(NSDictionary *)failedPackage;
++ (NSDictionary *)getSavedRollbackReport;
++ (BOOL)hasSavedRollbackReport:(NSString *)packageHash;
 + (void)saveStatusReportForRetry:(NSDictionary *)statusReport;
 
 @end

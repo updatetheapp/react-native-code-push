@@ -790,6 +790,8 @@ static NSString *const LatestRollbackCountKey = @"count";
     } else {
         // Write the current package's metadata to the "failed list"
         [self saveFailedUpdate:failedPackage];
+        [self setLatestRollbackInfo:failedPackage[PackageHashKey]];
+        [CodePushTelemetryManager saveRollbackReport:failedPackage];
     }
 
     // Rollback to the previous version and de-register the new update
@@ -1205,7 +1207,10 @@ RCT_EXPORT_METHOD(setLatestRollbackInfo:(NSString *)packageHash
                   resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
 {
-    [[self class] setLatestRollbackInfo:packageHash];
+    // JS calls this for every attempt to send the report. A saved rollback was counted when it happened.
+    if (![CodePushTelemetryManager hasSavedRollbackReport:packageHash]) {
+        [[self class] setLatestRollbackInfo:packageHash];
+    }
     resolve(nil);
 }
 
@@ -1325,16 +1330,21 @@ RCT_EXPORT_METHOD(getNewStatusReport:(RCTPromiseResolveBlock)resolve
 {
     if (needToReportRollback) {
         needToReportRollback = NO;
-        NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-        NSMutableArray *failedUpdates = [preferences objectForKey:FailedUpdatesKey];
-        if (failedUpdates) {
-            NSDictionary *lastFailedPackage = [failedUpdates lastObject];
-            if (lastFailedPackage) {
-                resolve([CodePushTelemetryManager getRollbackReport:lastFailedPackage]);
-                return;
-            }
+        NSDictionary *rollbackReport = [CodePushTelemetryManager getSavedRollbackReport];
+        if (rollbackReport) {
+            resolve(rollbackReport);
+            return;
         }
-    } else if (_isFirstRunAfterUpdate) {
+    }
+
+    // The first run of an update is known only in this launch, so it comes before a rollback of an earlier launch.
+    NSDictionary *savedRollbackReport = _isFirstRunAfterUpdate ? nil : [CodePushTelemetryManager getSavedRollbackReport];
+    if (savedRollbackReport) {
+        resolve(savedRollbackReport);
+        return;
+    }
+
+    if (_isFirstRunAfterUpdate) {
         NSError *error;
         NSDictionary *currentPackage = [CodePushPackage getCurrentPackage:&error];
         if (!error && currentPackage) {
