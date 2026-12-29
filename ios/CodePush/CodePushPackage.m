@@ -225,19 +225,29 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                             }
                                                             
                                                             NSData *data = [manifestContent dataUsingEncoding:NSUTF8StringEncoding];
-                                                            NSDictionary *manifestJSON = [NSJSONSerialization JSONObjectWithData:data
-                                                                                                                         options:kNilOptions
-                                                                                                                           error:&error];
-                                                            NSArray *deletedFiles = manifestJSON[@"deletedFiles"];
-                                                            // Check all names first, so that a refused update has deleted nothing.
-                                                            for (id deletedFileName in deletedFiles) {
-                                                                if (![CodePushUpdateUtils isFileName:deletedFileName insideFolder:newUpdateFolderPath]) {
-                                                                    NSString *message = [NSString stringWithFormat:@"The update was refused. It has a path outside its folder: %@", deletedFileName];
-                                                                    CPLog(@"%@", message);
-                                                                    [[NSFileManager defaultManager] removeItemAtPath:newUpdateFolderPath error:nil];
-                                                                    failCallback([CodePushErrorUtils errorWithMessage:message]);
-                                                                    return;
+                                                            id manifestJSON = [NSJSONSerialization JSONObjectWithData:data
+                                                                                                             options:kNilOptions
+                                                                                                               error:nil];
+                                                            // The manifest is not signed, so nothing in it has to be of the right type.
+                                                            BOOL isManifest = [manifestJSON isKindOfClass:[NSDictionary class]];
+                                                            NSArray *deletedFiles = isManifest ? manifestJSON[@"deletedFiles"] : nil;
+                                                            NSString *refusal = nil;
+                                                            if (!isManifest || (deletedFiles != nil && ![deletedFiles isKindOfClass:[NSArray class]])) {
+                                                                refusal = [NSString stringWithFormat:@"The update was refused. Its %@ is not valid.", DiffManifestFileName];
+                                                            } else {
+                                                                // Check all names first, so that a refused update has deleted nothing.
+                                                                for (id deletedFileName in deletedFiles) {
+                                                                    if (![CodePushUpdateUtils isFileName:deletedFileName insideFolder:newUpdateFolderPath]) {
+                                                                        refusal = [NSString stringWithFormat:@"The update was refused. It has a path outside its folder: %@", deletedFileName];
+                                                                        break;
+                                                                    }
                                                                 }
+                                                            }
+                                                            if (refusal) {
+                                                                CPLog(@"%@", refusal);
+                                                                [[NSFileManager defaultManager] removeItemAtPath:newUpdateFolderPath error:nil];
+                                                                failCallback([CodePushErrorUtils errorWithMessage:refusal]);
+                                                                return;
                                                             }
                                                             for (NSString *deletedFileName in deletedFiles) {
                                                                 NSString *absoluteDeletedFilePath = [newUpdateFolderPath stringByAppendingPathComponent:deletedFileName];
@@ -259,8 +269,10 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                             }
                                                         }
                                                         
-                                                        // A folder with metadata counts as an update. So there is none until all checks
-                                                        // are done, also when the app is closed in between.
+                                                        // A folder with metadata counts as an update. So remove what the update brought.
+                                                        // Its own metadata is written after all checks. A diff update started as a copy of
+                                                        // the running update, so until here it had the metadata of that one, with the
+                                                        // content of that one.
                                                         for (NSString *folderPath in @[unzippedFolderPath, newUpdateFolderPath]) {
                                                             NSString *metadataPath = [folderPath stringByAppendingPathComponent:UpdateMetadataFileName];
                                                             if ([[NSFileManager defaultManager] fileExistsAtPath:metadataPath]) {
