@@ -14,7 +14,7 @@ To set this up, perform the following steps:
 
 1. Open the project's app level `build.gradle` file (for example `android/app/build.gradle` in standard React Native projects)
 
-2. Find the `android { buildTypes {} }` section and define `resValue` entries for both your `debug` and `release` build types, which reference your `Staging` and `Production` deployment keys respectively.
+2. Find the `android { buildTypes {} }` section and define `resValue` entries for your `releaseStaging` and `release` build types, which reference your `Staging` and `Production` deployment keys respectively, and an empty one for `debug`.
 
     ```groovy
     android {
@@ -68,7 +68,7 @@ To set this up, perform the following steps:
 
 2. Open your app's `build.gradle` file (for example `android/app/build.gradle` in standard React Native projects)
 
-3. Find the `android { buildTypes {} }` section and define `buildConfigField` entries for both your `debug` and `release` build types, which reference your `Staging` and `Production` deployment keys respectively. If you prefer, you can define the key literals in your `gradle.properties` file, and then reference them here. Either way will work, and it's just a matter of personal preference.
+3. Find the `android { buildTypes {} }` section and define `buildConfigField` entries for your `releaseStaging` and `release` build types, which reference your `Staging` and `Production` deployment keys respectively, and an empty one for `debug`. If you prefer, you can define the key literals in your `gradle.properties` file, and then reference them here. Either way will work, and it's just a matter of personal preference.
 
     ```groovy
     android {
