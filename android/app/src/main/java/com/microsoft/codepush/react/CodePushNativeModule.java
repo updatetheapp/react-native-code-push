@@ -70,6 +70,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
 
     private  boolean _allowed = true;
     private  boolean _restartInProgress = false;
+    // The old bundle still runs, while the main thread marks the update as loading.
+    private volatile boolean _isStartingPendingUpdate = false;
     private  ArrayList<Boolean> _restartQueue = new ArrayList<>();
 
     public CodePushNativeModule(ReactApplicationContext reactContext, CodePush codePush, CodePushUpdateManager codePushUpdateManager, CodePushTelemetryManager codePushTelemetryManager, SettingsManager settingsManager) {
@@ -129,6 +131,7 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
             // The currentActivity can be null if it is backgrounded / destroyed, so we simply
             // no-op to prevent any null pointer exceptions.
             _restartInProgress = false;
+            _isStartingPendingUpdate = false;
             return;
         }
         mCodePush.invalidateCurrentInstance();
@@ -192,13 +195,14 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                 try {
                     ReactApplication reactApplication = (ReactApplication) mCodePush.getContext();
                     ReactHost reactHost = reactApplication.getReactHost();
-                    setJSBundle(reactHost, mCodePush.getJSBundleFileInternal(mCodePush.getAssetsBundleFileName()));
-
-                    // Only now is it sure that the reload starts the update.
-                    mCodePush.restartIntoUpdate(() -> reactHost.reload("react-native-code-push: Restart"));
+                    mCodePush.restartIntoUpdate(bundleFile -> {
+                        setJSBundle(reactHost, bundleFile);
+                        reactHost.reload("react-native-code-push: Restart");
+                    });
                 } catch (Exception e) {
                     // The update stays pending and loads when the app process starts the next time.
                     CodePushUtils.log("Failed to load the bundle, it loads at the next start of the app. " + e);
+                    _isStartingPendingUpdate = false;
                     _restartInProgress = false;
                 }
             }
@@ -230,26 +234,25 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
             if (instanceManager == null) {
                 // Nothing restarts, so the next request must not wait for this one.
                 _restartInProgress = false;
+                _isStartingPendingUpdate = false;
                 return;
             }
 
-            String latestJSBundleFile = mCodePush.getJSBundleFileInternal(mCodePush.getAssetsBundleFileName());
-
-            // #2) Update the locally stored JS bundle file path
-            setJSBundle(instanceManager, latestJSBundleFile);
-
-            // #3) Get the context creation method and fire it on the UI thread (which RN enforces)
+            // #2) Update the locally stored JS bundle file path and recreate the context, on the UI thread
+            //     (which RN enforces)
             new Handler(Looper.getMainLooper()).post(new Runnable() {
                 @Override
                 public void run() {
                     try {
-                        mCodePush.restartIntoUpdate(() -> {
+                        mCodePush.restartIntoUpdate(bundleFile -> {
+                            setJSBundle(instanceManager, bundleFile);
                             instanceManager.recreateReactContextInBackground();
                             PaperRootViews.clear(instanceManager);
                         });
                     } catch (Exception e) {
-                        // The recreation method threw an unknown exception
+                        // The reflection or the recreation failed
                         // so just simply fallback to restarting the Activity (if it exists)
+                        CodePushUtils.log("Failed to load the bundle, falling back to restarting the Activity (if it exists). " + e.getMessage());
                         loadBundleLegacy();
                     }
                 }
@@ -335,6 +338,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
 
         this._restartInProgress = true;
         if (!onlyIfUpdateIsPending || mSettingsManager.isPendingUpdate(null)) {
+            // From here on the old bundle cannot confirm the update that starts now.
+            _isStartingPendingUpdate = mSettingsManager.isPendingUpdate(null);
             loadBundle();
             CodePushUtils.log("Restarting app");
             return;
@@ -721,7 +726,9 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
     @ReactMethod
     public void notifyApplicationReady(Promise promise) {
         try {
-            mSettingsManager.confirmLoadingUpdate();
+            if (!_isStartingPendingUpdate) {
+                mSettingsManager.confirmLoadingUpdate();
+            }
             promise.resolve("");
         } catch(CodePushUnknownException e) {
             CodePushUtils.log(e);

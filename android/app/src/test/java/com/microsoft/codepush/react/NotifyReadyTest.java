@@ -17,6 +17,9 @@ import org.junit.rules.TemporaryFolder;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 public class NotifyReadyTest {
     @Rule
@@ -27,6 +30,7 @@ public class NotifyReadyTest {
     private SettingsManager settings;
     private CodePush codePush;
     private CodePushNativeModule module;
+    private boolean isBridgeless = true;
 
     @Before
     public void startTheApp() {
@@ -34,7 +38,18 @@ public class NotifyReadyTest {
         settings = new SettingsManager(context);
         CodePush.overrideAppVersion("1.0.0");
         codePush = new CodePush("key", context);
-        module = new CodePushNativeModule(new FakeReactContext(context), codePush,
+        CodePush.getJSBundleFile();
+        createModule();
+    }
+
+    private void createModule() {
+        FakeReactContext reactContext = new FakeReactContext(context) {
+            @Override
+            public boolean isBridgeless() {
+                return isBridgeless;
+            }
+        };
+        module = new CodePushNativeModule(reactContext, codePush,
                 new CodePushUpdateManager(files.getRoot().getPath()), new CodePushTelemetryManager(context), settings);
     }
 
@@ -80,21 +95,73 @@ public class NotifyReadyTest {
 
     // On the Old Architecture the new JavaScript can run before the call that restarts the app returns.
     @Test
-    public void anUpdateThatIsConfirmedDuringTheRestartStays() throws IOException {
+    public void anUpdateThatIsConfirmedDuringTheRestartStays() throws Exception {
         installUpdate();
 
-        codePush.restartIntoUpdate(() -> module.notifyApplicationReady(promise.create()));
+        codePush.restartIntoUpdate(bundleFile -> module.notifyApplicationReady(promise.create()));
         startTheProcessAgain();
 
         assertNull(settings.getPendingUpdate());
         assertFalse(settings.isFailedHash("new"));
     }
 
+    // restartApp() in an update that is not confirmed yet rolls it back. Its files are gone then.
+    @Test
+    public void aRestartAfterARollbackGetsTheBundleOfTheAppBefore() throws Exception {
+        installUpdate();
+        codePush.initializeUpdateAfterRestart();
+        context.activityEvents.onActivityCreated(null, null);
+        List<String> bundleFiles = new ArrayList<>();
+
+        codePush.restartIntoUpdate(bundleFiles::add);
+
+        assertTrue(settings.isFailedHash("new"));
+        assertEquals(Collections.singletonList("assets://index.android.bundle"), bundleFiles);
+    }
+
+    // The restart runs on another thread than this call, so the update can be marked as loading before it.
+    @Test
+    public void theOldBundleDoesNotConfirmTheUpdateThatStarts() throws IOException {
+        installUpdate();
+
+        module.restartApp(true, new FakePromise().create());
+        codePush.initializeUpdateAfterRestart();
+        module.notifyApplicationReady(promise.create());
+
+        assertTrue(promise.isResolved);
+        assertTrue(settings.getPendingUpdate().optBoolean("isLoading"));
+    }
+
+    @Test
+    public void theModuleOfTheNewBundleConfirmsTheUpdateThatStarts() throws IOException {
+        installUpdate();
+        module.restartApp(true, new FakePromise().create());
+        codePush.initializeUpdateAfterRestart();
+
+        createModule();
+        module.notifyApplicationReady(promise.create());
+
+        assertNull(settings.getPendingUpdate());
+    }
+
+    // Without an activity nothing restarts, so the old bundle goes on.
+    @Test
+    public void aRestartThatDoesNotHappenKeepsTheMarkOfTheOldBundle() throws IOException {
+        isBridgeless = false;
+        createModule();
+        installUpdate();
+
+        module.restartApp(true, new FakePromise().create());
+        module.notifyApplicationReady(promise.create());
+
+        assertTrue(settings.isConfirmedBeforeLoading());
+    }
+
     @Test
     public void aRestartThatFailsLeavesTheUpdateWaiting() throws IOException {
         installUpdate();
 
-        assertThrows(IllegalStateException.class, () -> codePush.restartIntoUpdate(() -> {
+        assertThrows(IllegalStateException.class, () -> codePush.restartIntoUpdate(bundleFile -> {
             throw new IllegalStateException();
         }));
 
