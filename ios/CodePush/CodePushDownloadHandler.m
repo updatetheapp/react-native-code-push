@@ -88,28 +88,27 @@ failCallback:(void (^)(NSError *err))failCallback {
 
     self.receivedContentLength = self.receivedContentLength + [data length];
 
-    NSInteger bytesLeft = [data length];
+    const uint8_t *bytes = [data bytes];
+    NSUInteger bytesWritten = 0;
 
-    do {
-        NSInteger bytesWritten = [self.outputFileStream write:[data bytes]
-                                                     maxLength:bytesLeft];
-        if (bytesWritten == -1) {
-            break;
+    // The stream may take only a part of the data at a time.
+    while (bytesWritten < [data length]) {
+        NSInteger result = [self.outputFileStream write:bytes + bytesWritten
+                                              maxLength:[data length] - bytesWritten];
+        if (result <= 0) {
+            NSError *error = [self.outputFileStream streamError] ?: [NSError errorWithDomain:NSCocoaErrorDomain
+                                                                                        code:NSFileWriteUnknownError
+                                                                                    userInfo:@{ NSLocalizedDescriptionKey: @"Unable to save the update." }];
+            [self.outputFileStream close];
+            [connection cancel];
+            self.failCallback(error);
+            return;
         }
 
-        bytesLeft -= bytesWritten;
-    } while (bytesLeft > 0);
+        bytesWritten += result;
+    }
 
     self.progressCallback(self.expectedContentLength, self.receivedContentLength);
-
-    // bytesLeft should not be negative.
-    assert(bytesLeft >= 0);
-
-    if (bytesLeft) {
-        [self.outputFileStream close];
-        [connection cancel];
-        self.failCallback([self.outputFileStream streamError]);
-    }
 }
 
 - (void)connection:(NSURLConnection*)connection didFailWithError:(NSError*)error
@@ -124,13 +123,9 @@ failCallback:(void (^)(NSError *err))failCallback {
         self.failCallback([self transportErrorWithMessage:[NSString stringWithFormat:@"Received empty response from %@", self.downloadUrl]]);
         return;
     }
-    
-    // expectedContentLength might be -1 when NSURLConnection don't know the length(e.g. response encode with gzip)
-    if (self.expectedContentLength > 0) {
-        // We should have received all of the bytes if this is called.
-        assert(self.receivedContentLength == self.expectedContentLength);
-    }
 
+    // The length is not compared with expectedContentLength: the connection already fails if the download
+    // is cut off, and the length of a compressed response can be unknown or different.
     BOOL isZip = _header[0] == 'P' && _header[1] == 'K' && _header[2] == 3 && _header[3] == 4;
     self.doneCallback(isZip);
 }

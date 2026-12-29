@@ -200,6 +200,48 @@ TEST(emptyResponseDoesNotBlockTheUpdate)
     CHECK(![CodePush isFailedHash:@"hash"], @"An empty response put the update on the failed list");
 }
 
+static CodePushDownloadHandler *handler(NSInteger bytesPerWrite, void (^done)(void), void (^fail)(NSError *error))
+{
+    CodePushDownloadHandler *handler = [[CodePushDownloadHandler alloc] init:file(@"download.zip") operationQueue:methodQueue
+        progressCallback:^(long long expected, long long received) {} doneCallback:^(BOOL isZip) { done(); } failCallback:fail];
+    SlowStream *stream = [[SlowStream alloc] initToMemory];
+    stream.bytesPerWrite = bytesPerWrite;
+    [stream open];
+    handler.outputFileStream = stream;
+    return handler;
+}
+
+TEST(partialWritesKeepTheFileRight)
+{
+    NSData *data = [@"0123456789" dataUsingEncoding:NSUTF8StringEncoding];
+    CodePushDownloadHandler *download = handler(4, ^{}, ^(NSError *error) { CHECK(NO, @"Failed: %@", error); });
+    [download connection:nil didReceiveData:data];
+    NSData *written = ((SlowStream *)download.outputFileStream).written;
+    CHECK([written isEqualToData:data], @"Wrote %@", [[NSString alloc] initWithData:written encoding:NSUTF8StringEncoding]);
+}
+
+TEST(diskThatTakesNothingEndsWithAnError)
+{
+    __block BOOL isDone = NO;
+    __block NSError *result;
+    CodePushDownloadHandler *download = handler(0, ^{}, ^(NSError *error) { result = error; isDone = YES; });
+    dispatch_async(methodQueue, ^{ [download connection:nil didReceiveData:bytes(10)]; });
+    waitUntil(^{ return isDone; }, 2);
+    CHECK(isDone, @"The download never ended");
+    CHECK(result, @"There is no error object");
+}
+
+// The system reports a download that was cut off. Another length is only possible after decompression.
+TEST(otherLengthDoesNotStopTheApp)
+{
+    __block BOOL isDone = NO;
+    CodePushDownloadHandler *download = handler(100, ^{ isDone = YES; }, ^(NSError *error) {});
+    download.expectedContentLength = 5;
+    [download connection:nil didReceiveData:bytes(10)];
+    [download connectionDidFinishLoading:nil];
+    CHECK(isDone, @"The download was not accepted");
+}
+
 #pragma mark - Program
 
 int main(int argc, char **argv)
