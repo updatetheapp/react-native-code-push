@@ -163,10 +163,10 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                 try {
                     ReactApplication reactApplication = (ReactApplication) mCodePush.getContext();
                     ReactHost reactHost = reactApplication.getReactHost();
-                    setJSBundle(reactHost, mCodePush.getJSBundleFileInternal(mCodePush.getAssetsBundleFileName()));
-
-                    // Only now is it sure that the reload starts the update.
-                    mCodePush.restartIntoUpdate(() -> reactHost.reload("react-native-code-push: Restart"));
+                    mCodePush.restartIntoUpdate(bundleFile -> {
+                        setJSBundle(reactHost, bundleFile);
+                        reactHost.reload("react-native-code-push: Restart");
+                    });
                 } catch (Exception e) {
                     // The update stays pending and loads when the app process starts the next time.
                     CodePushUtils.log("Failed to load the bundle, it loads at the next start of the app. " + e);
@@ -201,12 +201,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                 return;
             }
 
-            String latestJSBundleFile = mCodePush.getJSBundleFileInternal(mCodePush.getAssetsBundleFileName());
-
-            // #2) Update the locally stored JS bundle file path
-            setJSBundle(instanceManager, latestJSBundleFile);
-
-            // #3) Get the context creation method and fire it on the UI thread (which RN enforces)
+            // #2) Update the locally stored JS bundle file path and recreate the context, on the UI thread
+            //     (which RN enforces)
             new Handler(Looper.getMainLooper()).post(new Runnable() {
                 @Override
                 public void run() {
@@ -216,10 +212,14 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                         // has been fixed in RN 0.46.0
                         //resetReactRootViews(instanceManager);
 
-                        mCodePush.restartIntoUpdate(instanceManager::recreateReactContextInBackground);
+                        mCodePush.restartIntoUpdate(bundleFile -> {
+                            setJSBundle(instanceManager, bundleFile);
+                            instanceManager.recreateReactContextInBackground();
+                        });
                     } catch (Exception e) {
-                        // The recreation method threw an unknown exception
+                        // The reflection or the recreation failed
                         // so just simply fallback to restarting the Activity (if it exists)
+                        CodePushUtils.log("Failed to load the bundle, falling back to restarting the Activity (if it exists). " + e.getMessage());
                         loadBundleLegacy();
                     }
                 }

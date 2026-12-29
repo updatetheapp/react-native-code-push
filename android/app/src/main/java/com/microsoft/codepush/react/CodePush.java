@@ -300,15 +300,20 @@ public class CodePush implements ReactPackage {
         return mServerUrl;
     }
 
+    interface Restart {
+        void run(String bundleFile) throws Exception;
+    }
+
     // The update is marked as loading first, because the new JavaScript can confirm it before restart returns.
-    void restartIntoUpdate(Runnable restart) {
+    void restartIntoUpdate(Restart restart) throws Exception {
         JSONObject waitingUpdate = mSettingsManager.isPendingUpdate(null) ? mSettingsManager.getPendingUpdate() : null;
         boolean didUpdate = mDidUpdate;
 
         initializeUpdateAfterRestart();
         try {
-            restart.run();
-        } catch (RuntimeException e) {
+            // After the mark, because that can roll back an update that is not confirmed, and delete its files.
+            restart.run(getJSBundleFileInternal(mAssetsBundleFileName));
+        } catch (Exception e) {
             // Nothing restarted. Marked as loading, a good update would look broken at the next start.
             if (waitingUpdate != null) {
                 mSettingsManager.savePendingUpdate(waitingUpdate);
