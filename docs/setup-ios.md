@@ -20,6 +20,8 @@ Once you've acquired the CodePush plugin, you need to integrate it into the Xcod
    Specs satisfying the `CodePush (from `../node_modules/react-native-code-push`)` dependency were found, but they required a higher minimum deployment target.
    ```
 
+   The `Podfile` does not change the app itself. In Xcode, open the build settings of the app target and set **iOS Deployment Target** (`IPHONEOS_DEPLOYMENT_TARGET`) to 15.5 too. With 15.1, the value of the template, the app builds, but the linker warned 26 times in our build (`built for newer 'iOS-simulator' version (15.5) than being linked (15.1)`). The app then also says that it runs on iOS 15.1 to 15.4, and nobody tried that.
+
 2. Run `cd ios && pod install && cd ..` to install all the necessary CocoaPods dependencies.
 
 3. Let the plugin choose the JS bundle. Take the Swift steps if the app has an `AppDelegate.swift` (the templates of React Native 0.81 and 0.89), or the Objective-C steps if it has an `AppDelegate.m` or `AppDelegate.mm`. The Swift steps were built with React Native 0.89 only.

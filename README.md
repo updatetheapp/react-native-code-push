@@ -28,7 +28,7 @@ Reference: [JavaScript API](docs/api-js.md), [Objective-C API (iOS)](docs/api-io
 | 0.89.1 | New | Samsung S21+, Android 15 | iPhone 17 simulator, iOS 26.5 |
 | 0.81.6 | Old | Samsung S21+, Android 15 | iPhone 17 simulator, iOS 26.5 |
 | 0.81.6 | New | not tried | iPhone 17 simulator, iOS 26.5 |
-| 0.79.7 | New | Samsung S21+, Android 15, in part: installing updates and the rollback after a crash, with an earlier commit of this fork | not tried |
+| 0.79.7 | New | Samsung S21+, Android 15, in part: from 9.0.1 to this fork, then one update; the rollback after a crash with an earlier commit | iPhone 17 simulator, iOS 26.5, in part: from 9.0.1 to this fork, then one update; no rollback. Xcode 26.6 needs a [change in the `Podfile`](#react-native-079-and-xcode-266) |
 
 **Compiled only, should work.** The Android Java code compiles against React Native 0.75.5, 0.76.9, 0.77.3, 0.78.3, 0.79.7, 0.80.3, 0.82.1, 0.83.1 and 0.85.3. Except for 0.79.7 above, no app ran with these versions.
 
@@ -38,13 +38,15 @@ The podspec needs iOS 15.5 or tvOS 15.5. On Android the library takes `minSdkVer
 
 ## Install
 
-This fork is on npm as `@updatetheapp/react-native-code-push`, a beta for now. Install it under the old name:
+This fork is on npm as `@updatetheapp/react-native-code-push`. **The version is a beta, 9.1.0-beta.1.** Three things are missing for 9.1.0: a try on a real iPhone, a try with a build from a store, and an app of a customer that uses it.
+
+Install it under the old name:
 
 ```sh
-npm install react-native-code-push@npm:@updatetheapp/react-native-code-push@beta
+npm install react-native-code-push@npm:@updatetheapp/react-native-code-push
 ```
 
-npm puts the fork in `node_modules/react-native-code-push`, so imports and the native setup do not change. The same name works with `yarn add` and `pnpm add`.
+npm puts the fork in `node_modules/react-native-code-push`, so imports and the native setup do not change. The same name works with `yarn add` and `pnpm add`. Yarn 1 then writes no version into `package.json`, so give it one: `yarn add react-native-code-push@npm:@updatetheapp/react-native-code-push@9.1.0-beta.1`.
 
 Do not leave out `react-native-code-push@npm:`. The imports and the Android setup look for `react-native-code-push`, and `npm install @updatetheapp/react-native-code-push` does not put the fork there.
 
@@ -236,7 +238,20 @@ The library writes log lines that contain `[CodePush]`, from its native code and
 | The update is installed, then the old version is back | Does the update call `sync()` or `notifyAppReady()` at app start? |
 | The changes do not show | Is it a release build? A debug build does not run the update. |
 | An update for iOS arrives on Android | Use a different deployment key for each platform. |
+| The iOS build stops in `fmt` with `call to consteval function ... is not a constant expression` | Is it React Native 0.79 with Xcode 26.6? See [below](#react-native-079-and-xcode-266). |
 | TypeScript cannot find the module `react-native-code-push` | Set `"moduleResolution": "bundler"` in `tsconfig.json`. The TypeScript config of React Native has it. TypeScript 5 with `"module": "es6"` and no `moduleResolution` gives this error. |
+
+### React Native 0.79 and Xcode 26.6
+
+React Native 0.79.7 does not build for iOS with Xcode 26.6. The build stops in `Pods/fmt/include/fmt/format-inl.h`. This does not come from CodePush: it is the same with Microsoft's 9.0.1 and with this fork. In `ios/Podfile`, add these lines after `react_native_post_install(...)`, inside the `post_install` block:
+
+```ruby
+installer.pods_project.targets.select { |t| t.name == 'fmt' }.each do |t|
+  t.build_configurations.each { |c| c.build_settings['CLANG_CXX_LANGUAGE_STANDARD'] = 'c++17' }
+end
+```
+
+Then run `pod install` in `ios/` and build again.
 
 ## Help
 
