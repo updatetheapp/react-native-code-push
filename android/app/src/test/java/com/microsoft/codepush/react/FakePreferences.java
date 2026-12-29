@@ -31,6 +31,8 @@ class FakePreferences {
                         case "remove":
                             stored.remove((String) args[0]);
                             return proxy;
+                        case "apply":
+                            return null;
                         case "commit":
                             return true;
                         default:

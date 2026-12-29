@@ -300,6 +300,29 @@ public class CodePush implements ReactPackage {
         return mServerUrl;
     }
 
+    interface Restart {
+        void run(String bundleFile) throws Exception;
+    }
+
+    // The update is marked as loading first, because the new JavaScript can confirm it before restart returns.
+    void restartIntoUpdate(Restart restart) throws Exception {
+        JSONObject waitingUpdate = mSettingsManager.isPendingUpdate(null) ? mSettingsManager.getPendingUpdate() : null;
+        boolean didUpdate = mDidUpdate;
+
+        initializeUpdateAfterRestart();
+        try {
+            // After the mark, because that can roll back an update that is not confirmed, and delete its files.
+            restart.run(getJSBundleFileInternal(mAssetsBundleFileName));
+        } catch (Exception e) {
+            // Nothing restarted. Marked as loading, a good update would look broken at the next start.
+            if (waitingUpdate != null) {
+                mSettingsManager.savePendingUpdate(waitingUpdate);
+                mDidUpdate = didUpdate;
+            }
+            throw e;
+        }
+    }
+
     void initializeUpdateAfterRestart() {
         mIsStartRegistered = true;
 
@@ -319,7 +342,15 @@ public class CodePush implements ReactPackage {
                 clearUpdates();
                 return;
             }
-            if (packageMetadata == null || !isPackageBundleLatest(packageMetadata) && hasBinaryVersionChanged(packageMetadata)) {
+            if (packageMetadata == null) {
+                CodePushUtils.log("Skipping initializeUpdateAfterRestart(), the files of the pending update are missing");
+                // An update that crashed keeps its record, and is rolled back when its files can be read again.
+                if (mSettingsManager.isPendingUpdate(null)) {
+                    mSettingsManager.removePendingUpdate();
+                }
+                return;
+            }
+            if (!isPackageBundleLatest(packageMetadata) && hasBinaryVersionChanged(packageMetadata)) {
                 CodePushUtils.log("Skipping initializeUpdateAfterRestart(), binary version is newer");
                 return;
             }
@@ -373,7 +404,15 @@ public class CodePush implements ReactPackage {
                 binaryModifiedDateDuringPackageInstall = Long.parseLong(binaryModifiedDateDuringPackageInstallString);
             }
             String packageAppVersion = packageMetadata.optString("appVersion", null);
-            long binaryResourcesModifiedTime = this.getBinaryResourcesModifiedTime();
+            long binaryResourcesModifiedTime;
+            try {
+                binaryResourcesModifiedTime = this.getBinaryResourcesModifiedTime();
+            } catch (CodePushUnknownException e) {
+                // Nobody knows if the update belongs to this version of the app, so the bundle in the app runs.
+                // This comes before the first screen, and an exception here would stop the app at each start.
+                CodePushUtils.log(e);
+                return false;
+            }
             return binaryModifiedDateDuringPackageInstall != null &&
                     binaryModifiedDateDuringPackageInstall == binaryResourcesModifiedTime &&
                     (isUsingTestConfiguration() || sAppVersion.equals(packageAppVersion));

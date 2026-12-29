@@ -13,6 +13,8 @@ public class CodePushConstants {
     public static final int DOWNLOAD_BUFFER_SIZE = 1024 * 256;
     public static final String DOWNLOAD_FILE_NAME = "download.zip";
     public static final String DOWNLOAD_PROGRESS_EVENT_NAME = "CodePushDownloadProgress";
+    // The time without any data after which a download fails. The same as on iOS.
+    public static final int DOWNLOAD_TIMEOUT_MILLIS = 60 * 1000;
     public static final String DOWNLOAD_URL_KEY = "downloadUrl";
     public static final String FAILED_UPDATES_KEY = "CODE_PUSH_FAILED_UPDATES";
     public static final String PACKAGE_FILE_NAME = "app.json";
@@ -23,6 +25,7 @@ public class CodePushConstants {
     public static final String PENDING_UPDATE_IS_RETRIED_KEY = "isRetried";
     public static final String PENDING_UPDATE_HAD_SCREEN_KEY = "hadScreen";
     public static final String PENDING_UPDATE_PROCESS_ID_KEY = "processId";
+    public static final String PENDING_UPDATE_CONFIRMED_BEFORE_LOADING_KEY = "confirmedBeforeLoading";
     public static final String PENDING_UPDATE_KEY = "CODE_PUSH_PENDING_UPDATE";
     public static final String PREVIOUS_PACKAGE_KEY = "previousPackage";
     public static final String REACT_NATIVE_LOG_TAG = "ReactNative";

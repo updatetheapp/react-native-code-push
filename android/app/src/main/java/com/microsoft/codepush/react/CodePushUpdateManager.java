@@ -20,6 +20,9 @@ public class CodePushUpdateManager {
 
     private String mDocumentsDirectory;
 
+    // Not private, so that a test does not wait a minute.
+    int mDownloadTimeoutMillis = CodePushConstants.DOWNLOAD_TIMEOUT_MILLIS;
+
     public CodePushUpdateManager(String documentsDirectory) {
         mDocumentsDirectory = documentsDirectory;
     }
@@ -162,6 +165,7 @@ public class CodePushUpdateManager {
         BufferedOutputStream bout = null;
         File downloadFile = null;
         boolean isZip = false;
+        boolean isLengthUnknown = false;
 
         // Download the file while checking if it is a zip and notifying client of progress.
         try {
@@ -177,6 +181,9 @@ public class CodePushUpdateManager {
                 }
             }
 
+            // Without a limit a dead connection keeps sync() busy until the process ends.
+            connection.setConnectTimeout(mDownloadTimeoutMillis);
+            connection.setReadTimeout(mDownloadTimeoutMillis);
             connection.setRequestProperty("Accept-Encoding", "identity");
             bin = new BufferedInputStream(connection.getInputStream());
 
@@ -209,11 +216,16 @@ public class CodePushUpdateManager {
                 progressCallback.call(new DownloadProgress(totalBytes, receivedBytes));
             }
 
-            if (totalBytes != receivedBytes) {
+            // The length is -1 when the server or a proxy does not send it.
+            if (totalBytes >= 0 && totalBytes != receivedBytes) {
                 throw new CodePushUnknownException("Received " + receivedBytes + " bytes, expected " + totalBytes);
             }
 
             isZip = ByteBuffer.wrap(header).getInt() == 0x504b0304;
+            isLengthUnknown = totalBytes < 0;
+            if (isLengthUnknown && receivedBytes < header.length) {
+                throw new IOException("The download ended after " + receivedBytes + " bytes.");
+            }
         } catch (MalformedURLException e) {
             throw new CodePushMalformedDataException(downloadUrlString, e);
         } finally {
@@ -228,6 +240,10 @@ public class CodePushUpdateManager {
         }
 
         if (isZip) {
+            if (isLengthUnknown) {
+                FileUtils.checkZipIsWhole(downloadFile);
+            }
+
             // Unzip the downloaded file and then delete the zip
             String unzippedFolderPath = getUnzippedFolderPath();
             FileUtils.unzipFile(downloadFile, unzippedFolderPath);

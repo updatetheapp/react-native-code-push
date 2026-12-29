@@ -5,9 +5,6 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
-import android.content.ContextWrapper;
-import android.content.SharedPreferences;
-import android.content.res.Resources;
 
 import org.junit.Before;
 import org.junit.Rule;
@@ -29,7 +26,7 @@ public class CodePushInstancesTest {
     public void installPendingUpdate() throws IOException {
         write("CodePush/codepush.json", "{\"currentPackage\":\"new\"}");
         write("CodePush/new/app.json", "{\"packageHash\":\"new\",\"appVersion\":\"1.0.0\",\"binaryModifiedTime\":\"1\"}");
-        context = new AppContext(files.getRoot());
+        context = new FakeAppContext(files.getRoot());
         settings = new SettingsManager(context);
         settings.savePendingUpdate("new", false);
         CodePush.overrideAppVersion("1.0.0");
@@ -54,45 +51,5 @@ public class CodePushInstancesTest {
         File file = new File(files.getRoot(), path);
         file.getParentFile().mkdirs();
         Files.write(file.toPath(), content.getBytes());
-    }
-
-    private static class AppContext extends ContextWrapper {
-        private final File filesDir;
-        private final SharedPreferences preferences = new FakePreferences().create();
-
-        AppContext(File filesDir) {
-            super(null);
-            this.filesDir = filesDir;
-        }
-
-        @Override
-        public Context getApplicationContext() {
-            return this;
-        }
-
-        @Override
-        public File getFilesDir() {
-            return filesDir;
-        }
-
-        @Override
-        public String getPackageName() {
-            return "app";
-        }
-
-        @Override
-        public SharedPreferences getSharedPreferences(String name, int mode) {
-            return preferences;
-        }
-
-        @Override
-        public Resources getResources() {
-            return new Resources(null, null, null) {
-                @Override
-                public String getString(int id) {
-                    return "1";
-                }
-            };
-        }
     }
 }

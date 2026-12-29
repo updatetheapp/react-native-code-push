@@ -42,7 +42,9 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
     private String mBinaryContentsHash = null;
     private String mClientUniqueId = null;
     private LifecycleEventListener mLifecycleEventListener = null;
-    private int mMinimumBackgroundDuration = 0;
+    // Of the last install. The background task of an install writes them, the activity events read them.
+    private volatile int mInstallMode = CodePushInstallMode.ON_NEXT_RESTART.getValue();
+    private volatile int mMinimumBackgroundDuration = 0;
 
     private CodePush mCodePush;
     private SettingsManager mSettingsManager;
@@ -51,6 +53,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
 
     private  boolean _allowed = true;
     private  boolean _restartInProgress = false;
+    // The old bundle still runs, while the main thread marks the update as loading.
+    private volatile boolean _isStartingPendingUpdate = false;
     private  ArrayList<Boolean> _restartQueue = new ArrayList<>();
 
     public CodePushNativeModule(ReactApplicationContext reactContext, CodePush codePush, CodePushUpdateManager codePushUpdateManager, CodePushTelemetryManager codePushTelemetryManager, SettingsManager settingsManager) {
@@ -98,6 +102,7 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         if (currentActivity == null) {
             // The currentActivity can be null if it is backgrounded / destroyed, so we simply
             // no-op to prevent any null pointer exceptions.
+            _isStartingPendingUpdate = false;
             return;
         }
         mCodePush.invalidateCurrentInstance();
@@ -161,15 +166,14 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                 try {
                     ReactApplication reactApplication = (ReactApplication) mCodePush.getContext();
                     ReactHost reactHost = reactApplication.getReactHost();
-                    setJSBundle(reactHost, mCodePush.getJSBundleFileInternal(mCodePush.getAssetsBundleFileName()));
-
-                    // Only now is it sure that the reload starts the update. This comes before the
-                    // reload, because the new JavaScript can call notifyApplicationReady at once.
-                    mCodePush.initializeUpdateAfterRestart();
-                    reactHost.reload("react-native-code-push: Restart");
+                    mCodePush.restartIntoUpdate(bundleFile -> {
+                        setJSBundle(reactHost, bundleFile);
+                        reactHost.reload("react-native-code-push: Restart");
+                    });
                 } catch (Exception e) {
                     // The update stays pending and loads when the app process starts the next time.
                     CodePushUtils.log("Failed to load the bundle, it loads at the next start of the app. " + e);
+                    _isStartingPendingUpdate = false;
                     _restartInProgress = false;
                 }
             }
@@ -198,15 +202,12 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
             //     logic to reload the current React context.
             final ReactInstanceManager instanceManager = resolveInstanceManager();
             if (instanceManager == null) {
+                _isStartingPendingUpdate = false;
                 return;
             }
 
-            String latestJSBundleFile = mCodePush.getJSBundleFileInternal(mCodePush.getAssetsBundleFileName());
-
-            // #2) Update the locally stored JS bundle file path
-            setJSBundle(instanceManager, latestJSBundleFile);
-
-            // #3) Get the context creation method and fire it on the UI thread (which RN enforces)
+            // #2) Update the locally stored JS bundle file path and recreate the context, on the UI thread
+            //     (which RN enforces)
             new Handler(Looper.getMainLooper()).post(new Runnable() {
                 @Override
                 public void run() {
@@ -216,11 +217,14 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                         // has been fixed in RN 0.46.0
                         //resetReactRootViews(instanceManager);
 
-                        instanceManager.recreateReactContextInBackground();
-                        mCodePush.initializeUpdateAfterRestart();
+                        mCodePush.restartIntoUpdate(bundleFile -> {
+                            setJSBundle(instanceManager, bundleFile);
+                            instanceManager.recreateReactContextInBackground();
+                        });
                     } catch (Exception e) {
-                        // The recreation method threw an unknown exception
+                        // The reflection or the recreation failed
                         // so just simply fallback to restarting the Activity (if it exists)
+                        CodePushUtils.log("Failed to load the bundle, falling back to restarting the Activity (if it exists). " + e.getMessage());
                         loadBundleLegacy();
                     }
                 }
@@ -287,6 +291,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
 
         this._restartInProgress = true;
         if (!onlyIfUpdateIsPending || mSettingsManager.isPendingUpdate(null)) {
+            // From here on the old bundle cannot confirm the update that starts now.
+            _isStartingPendingUpdate = mSettingsManager.isPendingUpdate(null);
             loadBundle();
             CodePushUtils.log("Restarting app");
             return;
@@ -402,7 +408,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                     CodePushUtils.log(e);
                     mSettingsManager.saveFailedUpdate(CodePushUtils.convertReadableToJsonObject(updatePackage));
                     promise.reject(e);
-                } catch (IOException | CodePushUnknownException e) {
+                } catch (Exception e) {
+                    // Not only the known types: an exception that leaves this task stops the app.
                     CodePushUtils.log(e);
                     promise.reject(e);
                 }
@@ -452,7 +459,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
 
                     if (currentPackage.has(CodePushConstants.PACKAGE_HASH_KEY)) {
                         String currentHash = currentPackage.optString(CodePushConstants.PACKAGE_HASH_KEY, null);
-                        currentUpdateIsPending = mSettingsManager.isPendingUpdate(currentHash);
+                        currentUpdateIsPending = mSettingsManager.isPendingUpdate(currentHash)
+                                && !mSettingsManager.isConfirmedBeforeLoading();
                     }
 
                     if (updateState == CodePushUpdateState.PENDING.getValue() && !currentUpdateIsPending) {
@@ -491,7 +499,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                     CodePushUtils.log(e.getMessage());
                     clearUpdates();
                     promise.resolve(null);
-                } catch(CodePushUnknownException e) {
+                } catch (Exception e) {
+                    // Not only the known types: an exception that leaves this task stops the app.
                     CodePushUtils.log(e);
                     promise.reject(e);
                 }
@@ -549,7 +558,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                     }
                     
                     promise.resolve("");
-                } catch(CodePushUnknownException e) {
+                } catch (Exception e) {
+                    // Not only the known types: an exception that leaves this task stops the app.
                     CodePushUtils.log(e);
                     promise.reject(e);
                 }
@@ -575,17 +585,17 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                         mSettingsManager.savePendingUpdate(pendingHash, /* isLoading */false);
                     }
 
+                    // Stored on the native module instead of relying on a closure below, because the
+                    // listener of the first install also serves the later ones.
+                    CodePushNativeModule.this.mMinimumBackgroundDuration = minimumBackgroundDuration;
+                    CodePushNativeModule.this.mInstallMode = installMode;
+
                     if (installMode == CodePushInstallMode.ON_NEXT_RESUME.getValue() ||
                         // We also add the resume listener if the installMode is IMMEDIATE, because
                         // if the current activity is backgrounded, we want to reload the bundle when
                         // it comes back into the foreground.
                         installMode == CodePushInstallMode.IMMEDIATE.getValue() ||
                         installMode == CodePushInstallMode.ON_NEXT_SUSPEND.getValue()) {
-
-                        // Store the minimum duration on the native module as an instance
-                        // variable instead of relying on a closure below, so that any
-                        // subsequent resume-based installs could override it.
-                        CodePushNativeModule.this.mMinimumBackgroundDuration = minimumBackgroundDuration;
 
                         if (mLifecycleEventListener == null) {
                             // Ensure we do not add the listener twice.
@@ -605,9 +615,11 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                                     appSuspendHandler.removeCallbacks(loadBundleRunnable);
                                     // As of RN 36, the resume handler fires immediately if the app is in
                                     // the foreground, so explicitly wait for it to be backgrounded first
-                                    if (lastPausedDate != null) {
+                                    // An update for the next restart does not restart the app, also when
+                                    // an earlier install added this listener.
+                                    if (lastPausedDate != null && mInstallMode != CodePushInstallMode.ON_NEXT_RESTART.getValue()) {
                                         long durationInBackground = (new Date().getTime() - lastPausedDate.getTime()) / 1000;
-                                        if (installMode == CodePushInstallMode.IMMEDIATE.getValue()
+                                        if (mInstallMode == CodePushInstallMode.IMMEDIATE.getValue()
                                                 || durationInBackground >= CodePushNativeModule.this.mMinimumBackgroundDuration) {
                                             CodePushUtils.log("Loading bundle on resume");
                                             restartAppInternal(false);
@@ -621,8 +633,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                                     // resumed, we can detect how long it was in the background.
                                     lastPausedDate = new Date();
 
-                                    if (installMode == CodePushInstallMode.ON_NEXT_SUSPEND.getValue() && mSettingsManager.isPendingUpdate(null)) {
-                                        appSuspendHandler.postDelayed(loadBundleRunnable, minimumBackgroundDuration * 1000);
+                                    if (mInstallMode == CodePushInstallMode.ON_NEXT_SUSPEND.getValue() && mSettingsManager.isPendingUpdate(null)) {
+                                        appSuspendHandler.postDelayed(loadBundleRunnable, mMinimumBackgroundDuration * 1000);
                                     }
                                 }
 
@@ -636,7 +648,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                     }
 
                     promise.resolve("");
-                } catch(CodePushUnknownException e) {
+                } catch (Exception e) {
+                    // Not only the known types: an exception that leaves this task stops the app.
                     CodePushUtils.log(e);
                     promise.reject(e);
                 }
@@ -701,7 +714,9 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
     @ReactMethod
     public void notifyApplicationReady(Promise promise) {
         try {
-            mSettingsManager.removePendingUpdate();
+            if (!_isStartingPendingUpdate) {
+                mSettingsManager.confirmLoadingUpdate();
+            }
             promise.resolve("");
         } catch(CodePushUnknownException e) {
             CodePushUtils.log(e);
