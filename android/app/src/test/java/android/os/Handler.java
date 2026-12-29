@@ -1,0 +1,23 @@
+package android.os;
+
+import java.util.ArrayList;
+import java.util.List;
+
+// The class of the Android test stubs does nothing. This one remembers the delays and runs nothing.
+public class Handler {
+    public static final List<Long> delays = new ArrayList<>();
+
+    public Handler(Looper looper) {
+    }
+
+    public final boolean post(Runnable runnable) {
+        return true;
+    }
+
+    public final boolean postDelayed(Runnable runnable, long delayMillis) {
+        return delays.add(delayMillis);
+    }
+
+    public final void removeCallbacks(Runnable runnable) {
+    }
+}
