@@ -13,6 +13,7 @@ The fork works with the New Architecture without a bridge and with the old archi
 * [Store rules](#store-rules)
 * [Known limits](#known-limits)
 * [Troubleshooting](#troubleshooting)
+* [Help](#help)
 * [Windows](#windows)
 * [License](#license)
 
@@ -110,7 +111,7 @@ Android, in `android/app/src/main/res/values/strings.xml`:
 
 The spelling differs: `URL` on iOS, `Url` on Android. The address and the key come from your update server. Use a different deployment key for each platform.
 
-[UTA](https://updatetheapp.com) is a hosted update server that speaks this protocol. The people behind UTA maintain this fork. UTA has no library of its own: the app uses this one.
+[UTA](https://updatetheapp.com) is a hosted update server that speaks this protocol. The people behind UTA maintain this fork. UTA has no library of its own: the app uses this one. The [setup guide](https://docs.updatetheapp.com/guides/codepush-cli) shows how to use it with UTA.
 
 ## Usage
 
@@ -236,6 +237,12 @@ The library writes log lines that contain `[CodePush]`, from its native code and
 | The changes do not show | Is it a release build? A debug build does not run the update. |
 | An update for iOS arrives on Android | Use a different deployment key for each platform. |
 | TypeScript cannot find the module `react-native-code-push` | Set `"moduleResolution": "bundler"` in `tsconfig.json`. The TypeScript config of React Native has it. TypeScript 5 with `"module": "es6"` and no `moduleResolution` gives this error. |
+
+## Help
+
+* A bug in the library: open an [issue](https://github.com/updatetheapp/react-native-code-push/issues) in this repository.
+* A security problem: do not open an issue, see [SECURITY.md](SECURITY.md).
+* A question about UTA, its server or its CLI: write to [UTA feedback](https://github.com/updatetheapp/feedback/issues).
 
 ## Windows
 

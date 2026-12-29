@@ -1,9 +1,5 @@
 ### Android
 
-> NOTE
->
-> Complete demo configured with "multi-deployment testing" feature is [here](https://github.com/microsoft/react-native-code-push/files/1314118/rncp1004.zip).
-
 The [Android Gradle plugin](https://google.github.io/android-gradle-dsl/current/index.html) allows you to define custom config settings for each "build type" (like debug, release). This mechanism allows you to give each build type its own CodePush deployment key: `releaseStaging` builds use your staging key and `release` builds use your production key. Debug builds get an empty key, because they run the JavaScript from the React Native packager and not from an update.
 
 *NOTE: As a reminder, you get these keys from your update server.*
