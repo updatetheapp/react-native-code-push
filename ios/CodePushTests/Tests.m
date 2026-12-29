@@ -242,6 +242,44 @@ TEST(otherLengthDoesNotStopTheApp)
     CHECK(isDone, @"The download was not accepted");
 }
 
+#pragma mark - Restart
+
+TEST(queuedRestartWithoutAnUpdateIsDone)
+{
+    call(^{
+        [module disallow:ignoreResult rejecter:ignoreError];
+        [module restartApp:NO resolve:ignoreResult rejecter:ignoreError];
+    });
+    settle();
+    CHECK(reloads == 0, @"Restarted although restarts are disallowed");
+    call(^{ [module allow:ignoreResult rejecter:ignoreError]; });
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+TEST(queuedRestartOnlyForAnUpdateIsNotDoneWithoutOne)
+{
+    call(^{
+        [module disallow:ignoreResult rejecter:ignoreError];
+        [module restartApp:YES resolve:ignoreResult rejecter:ignoreError];
+        [module allow:ignoreResult rejecter:ignoreError];
+    });
+    settle();
+    CHECK(reloads == 0, @"%d restarts", reloads);
+}
+
+TEST(secondQueuedRestartIsDoneWhenTheFirstHasNothingToDo)
+{
+    call(^{
+        [module disallow:ignoreResult rejecter:ignoreError];
+        [module restartApp:YES resolve:ignoreResult rejecter:ignoreError];
+        [module restartApp:NO resolve:ignoreResult rejecter:ignoreError];
+        [module allow:ignoreResult rejecter:ignoreError];
+    });
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
 #pragma mark - Program
 
 int main(int argc, char **argv)
