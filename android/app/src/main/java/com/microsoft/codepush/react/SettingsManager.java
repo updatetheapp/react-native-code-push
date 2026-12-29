@@ -97,13 +97,37 @@ public class SettingsManager {
     }
 
     // The update that runs now works. An update that still waits for a restart keeps its record. Without the
-    // record it would not be rolled back when it crashes.
+    // record it would not be rolled back when it crashes. It only gets a mark, see isConfirmedBeforeLoading.
     public void confirmLoadingUpdate() {
         synchronized (sPendingUpdateLock) {
             JSONObject pendingUpdate = getPendingUpdate();
             if (pendingUpdate == null || pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY, true)) {
                 removePendingUpdate();
+                return;
             }
+
+            try {
+                pendingUpdate.put(CodePushConstants.PENDING_UPDATE_CONFIRMED_BEFORE_LOADING_KEY, true);
+                savePendingUpdate(pendingUpdate);
+            } catch (JSONException e) {
+                // Should not happen.
+                throw new CodePushUnknownException("Unable to save pending update.", e);
+            }
+        }
+    }
+
+    // The old bundle runs again after the install, because the app was reloaded without this library. JavaScript
+    // then does not see the update as pending any more. An app that reloads for a pending update would otherwise
+    // reload for ever.
+    public boolean isConfirmedBeforeLoading() {
+        JSONObject pendingUpdate = getPendingUpdate();
+        return pendingUpdate != null
+                && pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_CONFIRMED_BEFORE_LOADING_KEY);
+    }
+
+    void savePendingUpdate(JSONObject pendingUpdate) {
+        synchronized (sPendingUpdateLock) {
+            mSettings.edit().putString(CodePushConstants.PENDING_UPDATE_KEY, pendingUpdate.toString()).commit();
         }
     }
 

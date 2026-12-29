@@ -194,10 +194,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                     ReactHost reactHost = reactApplication.getReactHost();
                     setJSBundle(reactHost, mCodePush.getJSBundleFileInternal(mCodePush.getAssetsBundleFileName()));
 
-                    // Only now is it sure that the reload starts the update. This comes before the
-                    // reload, because the new JavaScript can call notifyApplicationReady at once.
-                    mCodePush.initializeUpdateAfterRestart();
-                    reactHost.reload("react-native-code-push: Restart");
+                    // Only now is it sure that the reload starts the update.
+                    mCodePush.restartIntoUpdate(() -> reactHost.reload("react-native-code-push: Restart"));
                 } catch (Exception e) {
                     // The update stays pending and loads when the app process starts the next time.
                     CodePushUtils.log("Failed to load the bundle, it loads at the next start of the app. " + e);
@@ -245,9 +243,10 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                 @Override
                 public void run() {
                     try {
-                        instanceManager.recreateReactContextInBackground();
-                        PaperRootViews.clear(instanceManager);
-                        mCodePush.initializeUpdateAfterRestart();
+                        mCodePush.restartIntoUpdate(() -> {
+                            instanceManager.recreateReactContextInBackground();
+                            PaperRootViews.clear(instanceManager);
+                        });
                     } catch (Exception e) {
                         // The recreation method threw an unknown exception
                         // so just simply fallback to restarting the Activity (if it exists)
@@ -505,7 +504,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
 
                     if (currentPackage.has(CodePushConstants.PACKAGE_HASH_KEY)) {
                         String currentHash = currentPackage.optString(CodePushConstants.PACKAGE_HASH_KEY, null);
-                        currentUpdateIsPending = mSettingsManager.isPendingUpdate(currentHash);
+                        currentUpdateIsPending = mSettingsManager.isPendingUpdate(currentHash)
+                                && !mSettingsManager.isConfirmedBeforeLoading();
                     }
 
                     if (updateState == CodePushUpdateState.PENDING.getValue() && !currentUpdateIsPending) {
