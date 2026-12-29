@@ -22,7 +22,7 @@ Once you've acquired the CodePush plugin, you need to integrate it into the Xcod
 
 2. Run `cd ios && pod install && cd ..` to install all the necessary CocoaPods dependencies.
 
-3. Let the plugin choose the JS bundle. Take the Swift steps if the app has an `AppDelegate.swift` (the template of React Native 0.89), or the Objective-C steps if it has an `AppDelegate.m` or `AppDelegate.mm`.
+3. Let the plugin choose the JS bundle. Take the Swift steps if the app has an `AppDelegate.swift` (the templates of React Native 0.81 and 0.89), or the Objective-C steps if it has an `AppDelegate.m` or `AppDelegate.mm`. The Swift steps were built with React Native 0.89 only.
 
    **Swift**
 

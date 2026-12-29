@@ -35,6 +35,8 @@ In order to integrate CodePush into your Android project, please perform the fol
     ...
     ```
 
+    Keep this line at the end of the file, after the `react {}` block. Applied before that block, `codepush.gradle` does not see a `bundleAssetName` that is set there, and computes the hash for `index.android.bundle`.
+
 3. Update the `MainApplication` file to use CodePush via the following changes:
 
     For React Native 0.73 and above: update the `MainApplication.kt`. If it has a `reactNativeHost` (for example the template of React Native 0.81):
