@@ -39,7 +39,27 @@ import java.util.UUID;
 public class CodePushNativeModule extends ReactContextBaseJavaModule {
     private String mBinaryContentsHash = null;
     private String mClientUniqueId = null;
-    private LifecycleEventListener mLifecycleEventListener = null;
+    // Null while the app is in the foreground.
+    private volatile Date mLastPausedDate = null;
+    private final Handler mAppSuspendHandler = new Handler(Looper.getMainLooper());
+    private final Runnable mLoadBundleOnSuspend = this::loadBundleOnSuspend;
+    // From the start of the module, so that an install in the background knows since when the app is there.
+    private final LifecycleEventListener mLifecycleEventListener = new LifecycleEventListener() {
+        @Override
+        public void onHostResume() {
+            CodePushNativeModule.this.onHostResume();
+        }
+
+        @Override
+        public void onHostPause() {
+            mLastPausedDate = new Date();
+            scheduleRestartInBackground();
+        }
+
+        @Override
+        public void onHostDestroy() {
+        }
+    };
     // Of the last install. The background task of an install writes them, the activity events read them.
     private volatile int mInstallMode = CodePushInstallMode.ON_NEXT_RESTART.getValue();
     private volatile int mMinimumBackgroundDuration = 0;
@@ -62,6 +82,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         mSettingsManager = settingsManager;
         mTelemetryManager = codePushTelemetryManager;
         mUpdateManager = codePushUpdateManager;
+
+        reactContext.addLifecycleEventListener(mLifecycleEventListener);
 
         // Initialize module state while we have a reference to the current context.
         mBinaryContentsHash = CodePushUpdateUtils.getHashForBinaryContents(reactContext, mCodePush.isDebugMode());
@@ -94,6 +116,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
     @Override
     public void invalidate() {
         mIsInvalidated = true;
+        getReactApplicationContext().removeLifecycleEventListener(mLifecycleEventListener);
+        mAppSuspendHandler.removeCallbacks(mLoadBundleOnSuspend);
         super.invalidate();
     }
 
@@ -187,7 +211,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
     }
 
     private void loadBundle() {
-        clearLifecycleEventListener();
+        // The update starts now, so going to the background must not restart the app again.
+        mInstallMode = CodePushInstallMode.ON_NEXT_RESTART.getValue();
 
         // Known only at runtime: the same build of this library runs with both architectures.
         if (getReactApplicationContext().isBridgeless()) {
@@ -260,12 +285,45 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         mAttachedRootViewsField.set(instanceManager, mAttachedRootViews);
     }
 
-    private void clearLifecycleEventListener() {
-        // Remove LifecycleEventListener to prevent infinite restart loop
-        if (mLifecycleEventListener != null) {
-            getReactApplicationContext().removeLifecycleEventListener(mLifecycleEventListener);
-            mLifecycleEventListener = null;
+    private void onHostResume() {
+        mAppSuspendHandler.removeCallbacks(mLoadBundleOnSuspend);
+        // This event also comes when the listener is added while the app is in the foreground.
+        Date lastPausedDate = mLastPausedDate;
+        mLastPausedDate = null;
+        if (lastPausedDate == null || mInstallMode == CodePushInstallMode.ON_NEXT_RESTART.getValue()) {
+            return;
         }
+
+        long durationInBackground = (new Date().getTime() - lastPausedDate.getTime()) / 1000;
+        if (mInstallMode == CodePushInstallMode.IMMEDIATE.getValue()
+                || durationInBackground >= mMinimumBackgroundDuration) {
+            CodePushUtils.log("Loading bundle on resume");
+            restartAppInternal(false);
+        }
+    }
+
+    // Called when the app goes to the background and after an install, which can also happen there.
+    private void scheduleRestartInBackground() {
+        Date lastPausedDate = mLastPausedDate;
+        if (lastPausedDate == null
+                || mInstallMode != CodePushInstallMode.ON_NEXT_SUSPEND.getValue()
+                || !mSettingsManager.isPendingUpdate(null)) {
+            return;
+        }
+
+        long durationInBackground = new Date().getTime() - lastPausedDate.getTime();
+        mAppSuspendHandler.removeCallbacks(mLoadBundleOnSuspend);
+        mAppSuspendHandler.postDelayed(mLoadBundleOnSuspend,
+                Math.max(0, mMinimumBackgroundDuration * 1000L - durationInBackground));
+    }
+
+    private void loadBundleOnSuspend() {
+        // The user came back, or a later install has another mode.
+        if (mLastPausedDate == null || mInstallMode != CodePushInstallMode.ON_NEXT_SUSPEND.getValue()) {
+            return;
+        }
+        CodePushUtils.log("Loading bundle on suspend");
+        restartAppInternal(false);
     }
 
     // Use reflection to find the ReactInstanceManager. See #556 for a proposal for a less brittle way to approach this.
@@ -602,67 +660,11 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                         }
                     }
 
-                    // Stored on the native module instead of relying on a closure below, because the
-                    // listener of the first install also serves the later ones.
+                    // The listener of the module reads them.
                     CodePushNativeModule.this.mMinimumBackgroundDuration = minimumBackgroundDuration;
                     CodePushNativeModule.this.mInstallMode = installMode;
 
-                    if (installMode == CodePushInstallMode.ON_NEXT_RESUME.getValue() ||
-                        // We also add the resume listener if the installMode is IMMEDIATE, because
-                        // if the current activity is backgrounded, we want to reload the bundle when
-                        // it comes back into the foreground.
-                        installMode == CodePushInstallMode.IMMEDIATE.getValue() ||
-                        installMode == CodePushInstallMode.ON_NEXT_SUSPEND.getValue()) {
-
-                        if (mLifecycleEventListener == null) {
-                            // Ensure we do not add the listener twice.
-                            mLifecycleEventListener = new LifecycleEventListener() {
-                                private Date lastPausedDate = null;
-                                private Handler appSuspendHandler = new Handler(Looper.getMainLooper());
-                                private Runnable loadBundleRunnable = new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        CodePushUtils.log("Loading bundle on suspend");
-                                        restartAppInternal(false);
-                                    }
-                                };
-
-                                @Override
-                                public void onHostResume() {
-                                    appSuspendHandler.removeCallbacks(loadBundleRunnable);
-                                    // As of RN 36, the resume handler fires immediately if the app is in
-                                    // the foreground, so explicitly wait for it to be backgrounded first
-                                    // An update for the next restart does not restart the app, also when
-                                    // an earlier install added this listener.
-                                    if (lastPausedDate != null && mInstallMode != CodePushInstallMode.ON_NEXT_RESTART.getValue()) {
-                                        long durationInBackground = (new Date().getTime() - lastPausedDate.getTime()) / 1000;
-                                        if (mInstallMode == CodePushInstallMode.IMMEDIATE.getValue()
-                                                || durationInBackground >= CodePushNativeModule.this.mMinimumBackgroundDuration) {
-                                            CodePushUtils.log("Loading bundle on resume");
-                                            restartAppInternal(false);
-                                        }
-                                    }
-                                }
-
-                                @Override
-                                public void onHostPause() {
-                                    // Save the current time so that when the app is later
-                                    // resumed, we can detect how long it was in the background.
-                                    lastPausedDate = new Date();
-
-                                    if (mInstallMode == CodePushInstallMode.ON_NEXT_SUSPEND.getValue() && mSettingsManager.isPendingUpdate(null)) {
-                                        appSuspendHandler.postDelayed(loadBundleRunnable, mMinimumBackgroundDuration * 1000);
-                                    }
-                                }
-
-                                @Override
-                                public void onHostDestroy() {
-                                }
-                            };
-
-                            getReactApplicationContext().addLifecycleEventListener(mLifecycleEventListener);
-                        }
-                    }
+                    scheduleRestartInBackground();
 
                     promise.resolve("");
                 } catch (Exception e) {

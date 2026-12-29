@@ -6,6 +6,7 @@ import java.util.List;
 // The class of the Android test stubs does nothing. This one remembers the delays and runs nothing.
 public class Handler {
     public static final List<Long> delays = new ArrayList<>();
+    public static Runnable lastRunnable = null;
 
     public Handler(Looper looper) {
     }
@@ -15,6 +16,7 @@ public class Handler {
     }
 
     public final boolean postDelayed(Runnable runnable, long delayMillis) {
+        lastRunnable = runnable;
         return delays.add(delayMillis);
     }
 
