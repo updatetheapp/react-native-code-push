@@ -45,7 +45,9 @@ npm install react-native-code-push@npm:@updatetheapp/react-native-code-push@beta
 
 npm puts the fork in `node_modules/react-native-code-push`, so imports and the native setup do not change. The same name works with `yarn add` and `pnpm add`.
 
-Do not leave out `react-native-code-push@npm:`: with `@updatetheapp/react-native-code-push` alone, the app does not build, because its imports and the Android setup look for `react-native-code-push`.
+Do not leave out `react-native-code-push@npm:`. The imports and the Android setup look for `react-native-code-push`, and `npm install @updatetheapp/react-native-code-push` does not put the fork there.
+
+If `package.json` lists both `react-native-code-push` and `@updatetheapp/react-native-code-push`, remove the second with `npm uninstall @updatetheapp/react-native-code-push` and install again with the command above. With both, iOS can build without an error and use the native code of the fork with the JavaScript of Microsoft's package.
 
 The other way is a commit from GitHub. Use the full hash, so that every build has the same code:
 
@@ -59,12 +61,14 @@ To see which one an app has:
 npm ls react-native-code-push
 ```
 
+With pnpm, use `pnpm ls react-native-code-push`. After an install with yarn or pnpm, `npm ls` shows the right package but ends with an error.
+
 | Output | The app has |
 |---|---|
 | `react-native-code-push@npm:@updatetheapp/react-native-code-push@9.1.0-beta.1` | this fork; a commit from GitHub adds its address |
 | `react-native-code-push@9.0.1` | Microsoft's package, or this fork from a commit before 9.1.0-beta.1, if the address of this repository follows |
 
-`npm install react-native-code-push` and `npm install react-native-code-push@latest` install Microsoft's package. In an app that has the fork, `@latest` replaces it without a warning.
+In an app without the fork, `npm install react-native-code-push` installs Microsoft's package. In an app that has the fork, the same command keeps it, but `npm install react-native-code-push@latest` replaces it with Microsoft's package without a warning.
 
 Then do the native setup for each platform, and set the [address of your update server](#update-server):
 
