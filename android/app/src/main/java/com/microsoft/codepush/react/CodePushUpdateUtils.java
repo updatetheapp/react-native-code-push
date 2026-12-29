@@ -118,19 +118,23 @@ public class CodePushUpdateUtils {
             CodePushUtils.log("Unable to copy files from current package during diff update, because currentPackageFolderPath is invalid.");
             return;
         }
-        FileUtils.copyDirectoryContents(currentPackageFolderPath, newPackageFolderPath);
+        // Check all names first, so that a refused update has copied and deleted nothing.
         JSONObject diffManifest = CodePushUtils.getJsonObjectFromFile(diffManifestFilePath);
+        ArrayList<File> filesToDelete = new ArrayList<>();
         try {
             JSONArray deletedFiles = diffManifest.getJSONArray("deletedFiles");
             for (int i = 0; i < deletedFiles.length(); i++) {
-                String fileNameToDelete = deletedFiles.getString(i);
-                File fileToDelete = new File(newPackageFolderPath, fileNameToDelete);
-                if (fileToDelete.exists()) {
-                    fileToDelete.delete();
-                }
+                filesToDelete.add(new File(FileUtils.validateFileName(deletedFiles.getString(i), new File(newPackageFolderPath))));
             }
         } catch (JSONException e) {
             throw new CodePushUnknownException("Unable to copy files from current package during diff update", e);
+        }
+
+        FileUtils.copyDirectoryContents(currentPackageFolderPath, newPackageFolderPath);
+        for (File fileToDelete : filesToDelete) {
+            if (fileToDelete.exists()) {
+                fileToDelete.delete();
+            }
         }
     }
 

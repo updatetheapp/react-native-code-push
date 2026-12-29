@@ -202,6 +202,8 @@ failCallback:(void (^)(NSError *err))failCallback;
 
 + (BOOL)isContentHash:(NSString *)packageHash;
 
++ (BOOL)isFileName:(id)fileName insideFolder:(NSString *)folderPath;
+
 + (BOOL)isBundleSigned:(NSString *)relativeBundlePath;
 
 + (BOOL)verifyFolderHash:(NSString *)finalUpdateFolder

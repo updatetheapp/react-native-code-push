@@ -162,6 +162,8 @@ public class CodePushUpdateManager {
         } catch (IOException | RuntimeException e) {
             // Nothing of an update that was not verified may stay on the disk.
             FileUtils.deleteDirectoryAtPath(getPackageFolderPath(newUpdateHash));
+            FileUtils.deleteDirectoryAtPath(getUnzippedFolderPath());
+            FileUtils.deleteDirectoryAtPath(getDownloadFilePath());
             throw e;
         }
     }
@@ -327,7 +329,6 @@ public class CodePushUpdateManager {
                 CodePushUtils.setJSONValueForKey(updatePackage, CodePushConstants.RELATIVE_BUNDLE_PATH_KEY, relativeBundlePath);
             }
         } else if (stringPublicKey != null) {
-            FileUtils.deleteFileOrFolderSilently(downloadFile);
             throw new CodePushInvalidUpdateException("The update was refused. Public key was provided but the update is not a zip file, so it has no signature to verify.");
         } else {
             // File is a jsbundle, move it to a folder with the packageHash as its name

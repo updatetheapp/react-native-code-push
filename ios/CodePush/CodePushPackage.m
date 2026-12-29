@@ -5,6 +5,30 @@
 #import "SSZipArchive.h"
 #endif
 
+/*
+ * Stops at the first symbolic link in a zip file, before it is created. SSZipArchive checks each link alone,
+ * so links that lead through one another reach the installed update while the files are still being unzipped.
+ */
+@interface CodePushLinkGuard : NSObject <SSZipArchiveDelegate>
+@property (nonatomic) BOOL foundLink;
+@end
+
+@implementation CodePushLinkGuard
+
+- (BOOL)zipArchiveShouldUnzipFileAtIndex:(NSInteger)fileIndex
+                              totalFiles:(NSInteger)totalFiles
+                             archivePath:(NSString *)archivePath
+                                fileInfo:(unz_file_info)fileInfo
+{
+    // The upper half has the file mode of Unix.
+    if (((fileInfo.external_fa >> 16) & S_IFMT) == S_IFLNK) {
+        self.foundLink = YES;
+    }
+    return !self.foundLink;
+}
+
+@end
+
 @implementation CodePushPackage
 
 #pragma mark - Private constants
@@ -65,6 +89,7 @@ static NSString *const UnzippedFolderName = @"unzipped";
         void (^reportFailure)(NSError *err) = failCallback;
         failCallback = ^(NSError *err) {
             [[NSFileManager defaultManager] removeItemAtPath:[self getPackageFolderPath:newUpdateHash] error:nil];
+            [[NSFileManager defaultManager] removeItemAtPath:[self getUnzippedFolderPath] error:nil];
             reportFailure(err);
         };
     }
@@ -118,13 +143,21 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                         }
                                                         
                                                         NSError *nonFailingError = nil;
+                                                        CodePushLinkGuard *linkGuard = publicKey != nil ? [CodePushLinkGuard new] : nil;
                                                         BOOL isUnzipped = [SSZipArchive unzipFileAtPath:downloadFilePath
-                                                                                          toDestination:unzippedFolderPath];
+                                                                                          toDestination:unzippedFolderPath
+                                                                                               delegate:linkGuard];
                                                         [[NSFileManager defaultManager] removeItemAtPath:downloadFilePath
                                                                                                    error:&nonFailingError];
                                                         if (nonFailingError) {
                                                             CPLog(@"Error deleting downloaded file: %@", nonFailingError);
                                                             nonFailingError = nil;
+                                                        }
+                                                        if (linkGuard.foundLink) {
+                                                            NSString *message = @"The update was refused. Public key was provided but the update has a symbolic link.";
+                                                            CPLog(@"%@", message);
+                                                            failCallback([CodePushErrorUtils errorWithMessage:message]);
+                                                            return;
                                                         }
                                                         if (!isUnzipped) {
                                                             // Mostly no free space. Not a CodePush error, because the update can install later.
@@ -196,6 +229,16 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                                                                                          options:kNilOptions
                                                                                                                            error:&error];
                                                             NSArray *deletedFiles = manifestJSON[@"deletedFiles"];
+                                                            // Check all names first, so that a refused update has deleted nothing.
+                                                            for (id deletedFileName in deletedFiles) {
+                                                                if (![CodePushUpdateUtils isFileName:deletedFileName insideFolder:newUpdateFolderPath]) {
+                                                                    NSString *message = [NSString stringWithFormat:@"The update was refused. It has a path outside its folder: %@", deletedFileName];
+                                                                    CPLog(@"%@", message);
+                                                                    [[NSFileManager defaultManager] removeItemAtPath:newUpdateFolderPath error:nil];
+                                                                    failCallback([CodePushErrorUtils errorWithMessage:message]);
+                                                                    return;
+                                                                }
+                                                            }
                                                             for (NSString *deletedFileName in deletedFiles) {
                                                                 NSString *absoluteDeletedFilePath = [newUpdateFolderPath stringByAppendingPathComponent:deletedFileName];
                                                                 if ([[NSFileManager defaultManager] fileExistsAtPath:absoluteDeletedFilePath]) {

@@ -27,6 +27,7 @@ import java.math.BigInteger;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -211,6 +212,58 @@ public class SignatureCheckTest {
         content.put("app.json", "{\"packageHash\":\"" + OTHER_HASH + "\",\"bundlePath\":\"evil.js\"}");
 
         assertRefused(zip(content), OTHER_HASH);
+    }
+
+    @Test
+    public void aDiffCannotDeleteOutsideItsOwnFolder() throws Exception {
+        for (String name : new String[]{"../" + installed + "/app.json", "CodePush/../../codepush.json", "../" + installed + "/CodePush/old.png", ""}) {
+            Map<String, String> content = update("new");
+            String hash = hashOf(content);
+            Map<String, String> diff = sign(content, hash, ours);
+            diff.put("hotcodepush.json", new JSONObject().put("deletedFiles", new JSONArray().put("CodePush/old.png").put(name)).toString());
+
+            assertRefused(zip(diff), hash);
+
+            Map<String, String> before = snapshot();
+            assertThrows(name, CodePushInvalidUpdateException.class, () -> download(zip(diff), hash, null));
+            FileUtils.deleteDirectoryAtPath(new File(files.getRoot(), "CodePush/unzipped").getPath());
+            assertEquals(name, before, snapshot());
+        }
+    }
+
+    @Test
+    public void aZipEntryOutsideTheFolderIsRefused() throws Exception {
+        Map<String, String> content = update("new");
+        String hash = hashOf(content);
+        Map<String, String> signed = sign(content, hash, ours);
+        signed.put("../" + installed + "/CodePush/" + BUNDLE, "evil");
+
+        assertRefused(zip(signed), hash);
+    }
+
+    /** ZipInputStream does not read the attributes that make an entry a link. */
+    @Test
+    public void aLinkInAZipBecomesAnOrdinaryFile() throws Exception {
+        Map<String, String> content = update("new");
+        content.put("CodePush/link", "../../" + installed);
+        String hash = hashOf(content);
+
+        download(withLink(zip(sign(content, hash, ours)), "CodePush/link"), hash, publicKey());
+
+        File link = new File(files.getRoot(), "CodePush/" + hash + "/CodePush/link");
+        assertFalse(Files.isSymbolicLink(link.toPath()));
+        assertEquals("../../" + installed, read(hash + "/CodePush/link"));
+    }
+
+    /** Marks the entry as a symbolic link of Unix in the directory at the end of the zip file. */
+    private static byte[] withLink(byte[] zip, String name) {
+        String bytes = new String(zip, StandardCharsets.ISO_8859_1);
+        int entry = bytes.lastIndexOf(name) - 46;
+        assertEquals("PK\u0001\u0002", bytes.substring(entry, entry + 4));
+        zip[entry + 5] = 3;
+        zip[entry + 40] = (byte) 0xff;
+        zip[entry + 41] = (byte) 0xa1;
+        return zip;
     }
 
     private void assertRefused(byte[] body, String hash) throws Exception {
