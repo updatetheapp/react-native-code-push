@@ -73,7 +73,7 @@ def findCodePushPath(File ownFolder) {
     return codePushPath
 }
 
-def codePushPath = findCodePushPath(buildscript.sourceFile?.parentFile?.parentFile)
+def codePushOwnFolder = buildscript.sourceFile?.parentFile?.parentFile
 
 android.buildTypes.each { buildType ->
     // to prevent incorrect long value restoration from strings.xml we need to wrap it with double quotes
@@ -89,6 +89,9 @@ afterEvaluate {
         if (debuggableVariants.contains(variant.name)) {
             return;
         }
+
+        // Only here, because an app can set nodeModulesPath after the line that applies this file.
+        def codePushPath = findCodePushPath(codePushOwnFolder)
 
         def targetName = variant.name.capitalize()
         def targetPath = variant.dirName
