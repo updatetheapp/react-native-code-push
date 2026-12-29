@@ -4,7 +4,7 @@
 >
 > Complete demo configured with "multi-deployment testing" feature is [here](https://github.com/microsoft/react-native-code-push/files/1314118/rncp1004.zip).
 
-The [Android Gradle plugin](https://google.github.io/android-gradle-dsl/current/index.html) allows you to define custom config settings for each "build type" (like debug, release). This mechanism allows you to easily configure your debug builds to use your CodePush staging deployment key and your release builds to use your CodePush production deployment key.
+The [Android Gradle plugin](https://google.github.io/android-gradle-dsl/current/index.html) allows you to define custom config settings for each "build type" (like debug, release). This mechanism allows you to give each build type its own CodePush deployment key: `releaseStaging` builds use your staging key and `release` builds use your production key. Debug builds get an empty key, because they run the JavaScript from the React Native packager and not from an update.
 
 *NOTE: As a reminder, you get these keys from your update server.*
 
@@ -14,7 +14,7 @@ To set this up, perform the following steps:
 
 1. Open the project's app level `build.gradle` file (for example `android/app/build.gradle` in standard React Native projects)
 
-2. Find the `android { buildTypes {} }` section and define `resValue` entries for both your `debug` and `release` build types, which reference your `Staging` and `Production` deployment keys respectively.
+2. Find the `android { buildTypes {} }` section and define `resValue` entries for your `releaseStaging` and `release` build types, which reference your `Staging` and `Production` deployment keys respectively, and an empty one for `debug`.
 
     ```groovy
     android {
@@ -68,7 +68,7 @@ To set this up, perform the following steps:
 
 2. Open your app's `build.gradle` file (for example `android/app/build.gradle` in standard React Native projects)
 
-3. Find the `android { buildTypes {} }` section and define `buildConfigField` entries for both your `debug` and `release` build types, which reference your `Staging` and `Production` deployment keys respectively. If you prefer, you can define the key literals in your `gradle.properties` file, and then reference them here. Either way will work, and it's just a matter of personal preference.
+3. Find the `android { buildTypes {} }` section and define `buildConfigField` entries for your `releaseStaging` and `release` build types, which reference your `Staging` and `Production` deployment keys respectively, and an empty one for `debug`. If you prefer, you can define the key literals in your `gradle.properties` file, and then reference them here. Either way will work, and it's just a matter of personal preference.
 
     ```groovy
     android {
@@ -121,7 +121,7 @@ Open up your `MainActivity.java` file and make the following changes:
 
 *Note: If you gave your build setting a different name in your Gradle file, simply make sure to reflect that in your Java code.*
 
-And that's it! Now when you run or build your app, your debug builds will automatically be configured to sync with your `Staging` deployment, and your release builds will be configured to sync with your `Production` deployment.
+And that's it! Now when you build your app, your `releaseStaging` builds will automatically be configured to sync with your `Staging` deployment, and your `release` builds will be configured to sync with your `Production` deployment. Debug builds have an empty key, so test updates with a `releaseStaging` build.
 
 *NOTE: By default, the `react-native run-android` command builds and deploys the debug version of your app, so if you want to test out a release/production build, simply run `react-native run-android --variant release. Refer to the [React Native docs](https://reactnative.dev/docs/signed-apk-android) for details about how to configure and create release builds for your Android apps.*
 
