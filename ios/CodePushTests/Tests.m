@@ -374,6 +374,17 @@ TEST(secondQueuedRestartIsDoneWhenTheFirstHasNothingToDo)
 
 static const NSTimeInterval MoreThanTheLongestWait = 5.3;
 
+// The object that takes the place of the bridge in the New Architecture. React Native reports an error
+// for every method that it does not have, also for isKindOfClass:.
+@interface BridgeProxy : NSProxy
+@end
+
+@implementation BridgeProxy
+- (NSURL *)bundleURL { return [CodePush bundleURL]; }
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)selector { return [RCTBridge instanceMethodSignatureForSelector:selector]; }
+- (void)forwardInvocation:(NSInvocation *)invocation { CHECK(NO, @"%@ is unsupported", NSStringFromSelector(invocation.selector)); }
+@end
+
 // The next launch, up to the moment when the JavaScript runs but the first screen is not there.
 static void startWithoutContent(RCTBridge *bridge)
 {
@@ -428,6 +439,25 @@ TEST(laterRestartWithoutAScreenWaitsToo)
 TEST(restartWithContentDoesNotWait)
 {
     restart(NO);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+TEST(moduleMadeAfterTheContentDoesNotWait)
+{
+    [CodePush bundleURL];
+    showContent();
+    startModule();
+    restart(NO);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+TEST(restartWithABridgeProxyWaits)
+{
+    startWithoutContent((RCTBridge *)[BridgeProxy alloc]);
+    restart(NO);
+    CHECK(reloads == 0, @"Restarted while the first screen was starting");
+    showContent();
+    settle();
     CHECK(reloads == 1, @"%d restarts", reloads);
 }
 
@@ -518,6 +548,17 @@ TEST(oldModuleThatIsInvalidatedLateDoesNotRestart)
     settle();
     CHECK(reloads == 1, @"%d restarts", reloads);
     CHECK(![CodePush isFailedHash:@"new"], @"The update was rolled back");
+}
+
+// The old module is still the newest one until the new bundle asks for its own.
+TEST(invalidatedModuleDoesNotRestartBeforeTheNewOneExists)
+{
+    startWithoutContent(nil);
+    restart(NO);
+    call(^{ [module invalidate]; });
+    showContent();
+    settle();
+    CHECK(reloads == 0, @"%d restarts", reloads);
 }
 
 TEST(appThatEndsDuringTheWaitStartsTheUpdate)
