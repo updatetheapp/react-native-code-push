@@ -269,8 +269,9 @@ public class CodePushUpdateManager {
                 diffManifestFile.delete();
             }
 
-            // A folder with metadata counts as an update. So there is none until all checks are done,
-            // also when the app is closed in between.
+            // A folder with metadata counts as an update. So remove what the update brought. Its own metadata
+            // is written after all checks. A diff update started as a copy of the running update, so until here
+            // it had the metadata of that one, with the content of that one.
             for (String folderPath : new String[]{unzippedFolderPath, newUpdateFolderPath}) {
                 File metadataFile = new File(folderPath, CodePushConstants.PACKAGE_FILE_NAME);
                 if (metadataFile.exists()) {

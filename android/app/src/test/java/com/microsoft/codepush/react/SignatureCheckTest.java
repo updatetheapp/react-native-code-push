@@ -2,8 +2,11 @@ package com.microsoft.codepush.react;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
+import com.facebook.react.bridge.JavaOnlyMap;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.RSASSASigner;
@@ -46,6 +49,9 @@ public class SignatureCheckTest {
     private static final String BUNDLE = "index.android.bundle";
     private static final String SIGNATURE = "CodePush/.codepushrelease";
     private static final String OTHER_HASH = String.join("", Collections.nCopies(64, "b"));
+
+    /** Runs when the public key is read, which is in the middle of the check. See the Base64 class of the tests. */
+    public static Runnable duringTheCheck = () -> { };
 
     private static KeyPair ours;
     private static KeyPair foreign;
@@ -255,6 +261,88 @@ public class SignatureCheckTest {
         assertEquals("../../" + installed, read(hash + "/CodePush/link"));
     }
 
+    /** Not a refusal, so it can be tried again. But nothing that was not checked may stay. */
+    @Test
+    public void aDownloadThatEndsEarlyLeavesNothing() throws Exception {
+        Map<String, String> content = update("new");
+        String hash = hashOf(content);
+        byte[] body = zip(sign(content, hash, ours));
+        Map<String, String> before = snapshot();
+
+        for (String header : new String[]{"Content-Length: " + (body.length + 1) + "\r\n\r\n", "Transfer-Encoding: chunked\r\n\r\nffff\r\n"}) {
+            Exception error = assertThrows(header, Exception.class, () -> serve(header, body, url -> download(url, hash, publicKey())));
+
+            assertFalse(header, error instanceof CodePushInvalidUpdateException);
+            assertEquals(header, before, snapshot());
+        }
+    }
+
+    /** A folder with app.json counts as an update, also when nobody could clean up. */
+    @Test
+    public void anAppThatEndsDuringTheCheckLeavesNoMetadata() throws Exception {
+        for (String extra : new String[]{"app.json", "hotcodepush.json"}) {
+            Map<String, String> content = update(extra);
+            String hash = hashOf(content);
+            Map<String, String> signed = sign(content, hash, foreign);
+            signed.put(extra, extra.equals("app.json")
+                    ? "{\"packageHash\":\"" + hash + "\",\"bundlePath\":\"CodePush/" + BUNDLE + "\"}"
+                    : "{\"deletedFiles\":[\"CodePush/old.png\"]}");
+            Map<String, Boolean> seen = new TreeMap<>();
+            duringTheCheck = () -> {
+                for (String name : new String[]{"CodePush/" + BUNDLE, "app.json"}) {
+                    seen.put(name, new File(files.getRoot(), "CodePush/" + hash + "/" + name).exists());
+                }
+            };
+            try {
+                assertRefused(zip(signed), hash);
+            } finally {
+                duringTheCheck = () -> { };
+            }
+
+            assertEquals(extra, "{CodePush/" + BUNDLE + "=true, app.json=false}", seen.toString());
+        }
+    }
+
+    /** An update that counts as failed is not downloaded again at each start. */
+    @Test
+    public void aRefusedUpdateCountsAsFailed() throws Exception {
+        CodePush.overrideAppVersion("1.0.0");
+        FakeAppContext context = new FakeAppContext(files.getRoot());
+        SettingsManager settings = new SettingsManager(context);
+        CodePush codePush = new CodePush("key", context) {
+            @Override
+            public String getPublicKey() {
+                return publicKey();
+            }
+
+            @Override
+            public String getAssetsBundleFileName() {
+                return BUNDLE;
+            }
+        };
+        CodePushNativeModule module = new CodePushNativeModule(new FakeReactContext(context), codePush, manager,
+                new CodePushTelemetryManager(context), settings);
+        Map<String, String> content = update("new");
+        String hash = hashOf(content);
+        byte[] cut = zip(sign(content, hash, ours));
+        byte[] foreignSignature = zip(sign(content, hash, foreign));
+
+        serve("Content-Length: " + (cut.length + 1) + "\r\n\r\n", cut, url -> download(module, url, hash));
+        assertFalse("A broken connection is not a refusal", settings.isFailedHash(hash));
+
+        serve("Content-Length: " + foreignSignature.length + "\r\n\r\n", foreignSignature, url -> download(module, url, hash));
+        assertTrue(settings.isFailedHash(hash));
+
+        serve("Content-Length: 5\r\n\r\n", "plain".getBytes(), url -> download(module, url, OTHER_HASH));
+        assertTrue(settings.isFailedHash(OTHER_HASH));
+    }
+
+    private static void download(CodePushNativeModule module, String url, String hash) {
+        FakePromise promise = new FakePromise();
+        module.downloadUpdate(JavaOnlyMap.of("packageHash", hash, "downloadUrl", url), false, promise.create());
+        assertNotNull(promise.error);
+    }
+
     /** Marks the entry as a symbolic link of Unix in the directory at the end of the zip file. */
     private static byte[] withLink(byte[] zip, String name) {
         String bytes = new String(zip, StandardCharsets.ISO_8859_1);
@@ -293,18 +381,27 @@ public class SignatureCheckTest {
         }
     }
 
+    private interface Client {
+        void call(String url) throws Exception;
+    }
+
     private void download(byte[] body, String hash, String publicKey) throws Exception {
+        serve("Content-Length: " + body.length + "\r\n\r\n", body, url -> download(url, hash, publicKey));
+    }
+
+    private void download(String url, String hash, String publicKey) throws Exception {
+        JSONObject update = new JSONObject().put("packageHash", hash).put("downloadUrl", url);
+        manager.downloadPackage(update, BUNDLE, progress -> { }, publicKey);
+    }
+
+    private static void serve(String lastHeader, byte[] body, Client client) throws Exception {
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            Thread answer = new Thread(() -> answer(server, body));
-            answer.start();
-            JSONObject update = new JSONObject()
-                    .put("packageHash", hash)
-                    .put("downloadUrl", "http://127.0.0.1:" + server.getLocalPort() + "/update");
-            manager.downloadPackage(update, BUNDLE, progress -> { }, publicKey);
+            new Thread(() -> answer(server, lastHeader, body)).start();
+            client.call("http://127.0.0.1:" + server.getLocalPort() + "/update");
         }
     }
 
-    private static void answer(ServerSocket server, byte[] body) {
+    private static void answer(ServerSocket server, String lastHeader, byte[] body) {
         try (Socket socket = server.accept()) {
             InputStream request = socket.getInputStream();
             for (int newLines = 0; newLines < 2; ) {
@@ -312,7 +409,7 @@ public class SignatureCheckTest {
                 newLines = next == '\n' ? newLines + 1 : next == '\r' ? newLines : 0;
             }
             OutputStream response = socket.getOutputStream();
-            response.write(("HTTP/1.1 200 OK\r\nContent-Length: " + body.length + "\r\nConnection: close\r\n\r\n").getBytes());
+            response.write(("HTTP/1.1 200 OK\r\nConnection: close\r\n" + lastHeader).getBytes());
             response.write(body);
             response.flush();
         } catch (IOException closed) {
