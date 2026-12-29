@@ -8,6 +8,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
 
 public class FileUtils {
@@ -141,6 +142,20 @@ public class FileUtils {
         }
 
         return canonicalPath;
+    }
+
+    // unzipFile reads from the start and does not see that the end of the file is missing. The directory of a zip
+    // is at its end. Each file must be in it, because a zip in this zip has a directory of its own.
+    static void checkZipIsWhole(File file) throws IOException {
+        try (ZipFile zipFile = new ZipFile(file);
+             ZipInputStream zipStream = new ZipInputStream(new BufferedInputStream(new FileInputStream(file)))) {
+            ZipEntry entry;
+            while ((entry = zipStream.getNextEntry()) != null) {
+                if (zipFile.getEntry(entry.getName()) == null) {
+                    throw new IOException("The end of the zip is missing: " + entry.getName());
+                }
+            }
+        }
     }
 
     public static void unzipFile(File zipFile, String destination) throws IOException {
