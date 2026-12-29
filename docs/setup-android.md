@@ -35,9 +35,11 @@ In order to integrate CodePush into your Android project, please perform the fol
     ...
     ```
 
+    Keep this line at the end of the file, after the `react {}` block. Applied before that block, `codepush.gradle` does not see a `bundleAssetName` that is set there, and computes the hash for `index.android.bundle`.
+
 3. Update the `MainApplication` file to use CodePush via the following changes:
 
-    For React Native 0.73 and above: update the `MainApplication.kt`
+    For React Native 0.73 and above: update the `MainApplication.kt`. If it has a `reactNativeHost` (for example the template of React Native 0.81):
 
     ```kotlin
     ...
@@ -57,6 +59,28 @@ In order to integrate CodePush into your Android project, please perform the fol
                 return CodePush.getJSBundleFile() 
             }
         };
+    }
+    ```
+
+    If it has only a `reactHost` (the template of React Native 0.89), give the bundle path to `getDefaultReactHost`:
+
+    ```kotlin
+    ...
+    // 1. Import the plugin class.
+    import com.microsoft.codepush.react.CodePush
+
+    class MainApplication : Application(), ReactApplication {
+
+      override val reactHost: ReactHost by lazy {
+        getDefaultReactHost(
+          context = applicationContext,
+          packageList = PackageList(this).packages,
+          // 2. Let the CodePush runtime determine where to get
+          // the JS bundle location from on each app start
+          jsBundleFilePath = CodePush.getJSBundleFile(),
+        )
+      }
+      ...
     }
     ```
 
