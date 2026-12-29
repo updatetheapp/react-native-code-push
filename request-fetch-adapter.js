@@ -1,5 +1,8 @@
 const packageJson = require("./package.json");
 
+// On Android fetch has no limit of its own. A dead connection would keep sync() busy until the process ends.
+const REQUEST_TIMEOUT_MILLIS = 60 * 1000;
+
 module.exports = {
   async request(verb, url, requestBody, callback) {
     if (typeof requestBody === "function") {
@@ -19,11 +22,15 @@ module.exports = {
       requestBody = JSON.stringify(requestBody);
     }
 
+    const abortController = new AbortController();
+    const timeout = setTimeout(() => abortController.abort(), REQUEST_TIMEOUT_MILLIS);
+
     try {
       const response = await fetch(url, {
         method: getHttpMethodName(verb),
         headers: headers,
-        body: requestBody
+        body: requestBody,
+        signal: abortController.signal
       });
 
       const statusCode = response.status;
@@ -31,6 +38,8 @@ module.exports = {
       callback(null, { statusCode, body });
     } catch (err) {
       callback(err);
+    } finally {
+      clearTimeout(timeout);
     }
   }
 };

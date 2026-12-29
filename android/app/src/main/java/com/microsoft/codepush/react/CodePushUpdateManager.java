@@ -20,6 +20,9 @@ public class CodePushUpdateManager {
 
     private String mDocumentsDirectory;
 
+    // Not private, so that a test does not wait a minute.
+    int mDownloadTimeoutMillis = CodePushConstants.DOWNLOAD_TIMEOUT_MILLIS;
+
     public CodePushUpdateManager(String documentsDirectory) {
         mDocumentsDirectory = documentsDirectory;
     }
@@ -177,6 +180,9 @@ public class CodePushUpdateManager {
                 }
             }
 
+            // Without a limit a dead connection keeps sync() busy until the process ends.
+            connection.setConnectTimeout(mDownloadTimeoutMillis);
+            connection.setReadTimeout(mDownloadTimeoutMillis);
             connection.setRequestProperty("Accept-Encoding", "identity");
             bin = new BufferedInputStream(connection.getInputStream());
 
