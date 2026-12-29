@@ -47,6 +47,21 @@ test("a status report does not change the deployment of the next check", async (
   assert.deepStrictEqual(server.asked, ["app-key"]);
 });
 
+test("the report of an old rollback does not change the deployment of the next check", async () => {
+  const server = fakeServer();
+  const codePush = loadCodePush(fakeNative({
+    getNewStatusReport: async () => ({ status: "DeploymentFailed", package: { label: "v1", packageHash: "hash", deploymentKey: "old-key" } }),
+    setLatestRollbackInfo: async () => {}
+  }), server.AcquisitionManager);
+
+  await codePush.notifyAppReady();
+  await new Promise(setImmediate);
+  await codePush.checkForUpdate();
+
+  assert.deepStrictEqual(server.reported, ["old-key"]);
+  assert.deepStrictEqual(server.asked, ["app-key"]);
+});
+
 test("notifyAppReady tries again after an error", async () => {
   let calls = 0;
   const codePush = loadCodePush(fakeNative({
