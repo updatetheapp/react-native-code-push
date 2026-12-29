@@ -58,7 +58,8 @@ Then do the native setup for each platform, and set the [address of your update 
 2. Install the fork with the command above.
 3. Run `pod install` in `ios/`.
 4. Check that the app sets the [address of your update server](#update-server).
-5. Build the app and ship it through the stores.
+5. Test first: make a release build with your [staging key](#multi-deployment-testing), install it on a phone and check that it gets an update.
+6. Make the build with your production key and ship it through the stores.
 
 The package name, the JavaScript code, the typings, the settings and the native setup stay as they are. The fork reads the data that 9.0.1 left on the device: settings, waiting updates and failed updates.
 
