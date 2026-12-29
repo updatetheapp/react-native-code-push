@@ -42,7 +42,7 @@ This fork is not on npm yet. `npm install react-native-code-push` installs Micro
 Install it from GitHub, with a full commit hash so that every build uses the same code:
 
 ```sh
-npm install react-native-code-push@github:updatetheapp/react-native-code-push#71bf090c59d152b4448fdb4409eaf008b1bf65cf
+npm install react-native-code-push@github:updatetheapp/react-native-code-push#035a9b19b25c432e231d435038aa4ffd2a460909
 ```
 
 The package name stays `react-native-code-push`, so imports do not change. `package.json` of the fork still says version 9.0.1. To see which one an app has, look for `github:updatetheapp/react-native-code-push` in the `package.json` of the app.
@@ -142,7 +142,7 @@ If the app ends before that report, the library goes back to the previous versio
 
 ### What an update can contain
 
-An update contains JavaScript and images. A change in native code, for example a new native module, needs a new store build.
+An update contains JavaScript and images. Images that the code loads with `require("./image.png")` come from the update; images that it takes from the native app by name, such as `{ uri: "image" }`, do not. A change in native code, for example a new native module, needs a new store build.
 
 How you release an update depends on your update server. The app version of the release must match the version of the installed app.
 
@@ -168,24 +168,39 @@ Apple and Google have rules for code that an app downloads. Read the current tex
 * Apple: [App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/), 2.5.2, and the [Developer Program License Agreement](https://developer.apple.com/support/terms/apple-developer-program-license-agreement/), the paragraph "Executable Code".
 * Google Play: [Device and Network Abuse](https://support.google.com/googleplay/android-developer/answer/16559646).
 
+`updateDialog` asks the user before an update is installed. The README of 9.0.1 advised against it in App Store apps, because Apple's [guidelines](https://developer.apple.com/app-store/review/guidelines/), 3.2.2 (x), say that apps must not force users to download other apps or to take other store-related actions before they can use the app. The user can decline an optional update, but the dialog for a mandatory update has only one button.
+
 ## Known limits
 
-Known limits on iOS, if an update ends before it calls `notifyApplicationReady` (or `sync`):
+These limits are about an update that ends before it calls `notifyApplicationReady` (or `sync`). `notifyApplicationReady` is another name for `notifyAppReady`.
+
+Each update has a single retry: if the app was closed while the update was starting, and the library does not take this for a crash, the update starts once more before it is rolled back. The option `rollbackRetryOptions` is something else: it lets `sync()` install an update again that was already rolled back.
+
+**Android and iOS**
+
+* If the app is on the screen and is closed in two starts before the update reports ready, a good update is rolled back.
+* An update that calls `restartApp()` before it reports ready crashes once at the rollback. The next start is good.
+
+**Android**
+
+* Android 10 and older: a start without a screen that the system ends counts as a failed start.
+* A crash handler that ends its own process with `SIGKILL` looks like a kill by the system. The broken update then starts twice.
+* An update that hangs after an immediate or mandatory install starts three times, if the first start is killed while the app is on the screen.
+
+**iOS**
 
 * An app with scenes (`UIApplicationSceneManifest`) that is started in the background, for example by a silent push, starts the update again. After more than three such starts in a row the next one uses the single retry, then the update is rolled back. An update that crashes before iOS reports the app on the screen therefore starts up to five times.
 * If the app is killed while it is on the screen, a good update is rolled back, as in 9.0.1. iOS does not tell this from a crash.
 * Without a bridge, an update that throws while its bundle loads leaves an empty screen, because React Native does not end the app. If the user leaves the app and closes it, the update starts a second time before it is rolled back.
 * A SwiftUI app (`App` with `UIApplicationDelegateAdaptor`) needs `UIApplicationSceneManifest` in its `Info.plist`. Without it, an update that fails on its first line is not rolled back and leaves an empty screen at each start.
-
-`notifyApplicationReady` is another name for `notifyAppReady`.
+* An update that is loaded by a restart in the background, for example with `ON_NEXT_SUSPEND`, is rolled back at the next start if iOS ends the app before the update reports ready. Version 9.0.1 does the same.
 
 ## Troubleshooting
 
-The library writes log lines that start with `[CodePush]`. Read them with `adb logcat` on Android and in the Xcode console on iOS. React Native hides these logs in iOS release builds. To see them, import `<React/RCTLog.h>` and call this at the top of `application:didFinishLaunchingWithOptions:`:
+The library writes log lines that contain `[CodePush]`, from its native code and from its JavaScript. Both are also written in release builds.
 
-```objective-c
-RCTSetLogThreshold(RCTLogLevelInfo);
-```
+* Android: `adb logcat -s ReactNative ReactNativeJS`. The native lines have the tag `ReactNative`, the lines from JavaScript have the tag `ReactNativeJS`.
+* iOS: the Xcode console, or the Console app on the Mac. The native lines use `NSLog`. The lines from JavaScript go through the log of React Native, with the level "info": in the Console app, turn on "Include Info Messages" to see them. With React Native 0.75.5 or newer, neither needs `RCTSetLogThreshold`, unless your app raises that level itself.
 
 | Problem | What to check |
 |---|---|
@@ -195,6 +210,7 @@ RCTSetLogThreshold(RCTLogLevelInfo);
 | The update is installed, then the old version is back | Does the update call `sync()` or `notifyAppReady()` at app start? |
 | The changes do not show | Is it a release build? A debug build does not run the update. |
 | An update for iOS arrives on Android | Use a different deployment key for each platform. |
+| TypeScript cannot find the module `react-native-code-push` | Set `"moduleResolution": "bundler"` in `tsconfig.json`. The TypeScript config of React Native has it. TypeScript 5 with `"module": "es6"` and no `moduleResolution` gives this error. |
 
 ## Windows
 

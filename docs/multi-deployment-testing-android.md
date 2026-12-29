@@ -145,4 +145,4 @@ buildTypes {
 
 5. Optionally, create "mirrored" directories in the `app/src/debug/res` directory for all of your app's icons that you want to change for your debug build. This part isn't technically critical, but it can make it easier to quickly spot your debug builds on a device if its icon is noticeable different.
 
-And that's it! View [here](https://developer.android.com/build/build-variants) for more details on how resource merging works in Android.
+And that's it! View [here](https://developer.android.com/studio/write/add-resources#resource_merging) for more details on how resource merging works in Android.
