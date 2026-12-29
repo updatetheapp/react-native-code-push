@@ -25,6 +25,24 @@ NSString * const IgnoreCodePushMetadata = @".codepushrelease";
     || [relativePath hasSuffix:[NSString stringWithFormat:@"/%@", IgnoreCodePushMetadata]];
 }
 
++ (BOOL)isContentHash:(NSString *)packageHash
+{
+    return [packageHash isKindOfClass:[NSString class]]
+        && packageHash.length == CC_SHA256_DIGEST_LENGTH * 2
+        && [packageHash rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet]].location == NSNotFound;
+}
+
+// The hash leaves some files and folders out, so the signature says nothing about a bundle in there.
++ (BOOL)isBundleSigned:(NSString *)relativeBundlePath
+{
+    for (NSString *name in relativeBundlePath.pathComponents) {
+        if ([self isHashIgnoredFor:name] || [self isHashIgnoredFor:[name stringByAppendingString:@"/"]]) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
 + (BOOL)addContentsOfFolderToManifest:(NSString *)folderPath
                            pathPrefix:(NSString *)pathPrefix
                              manifest:(NSMutableArray *)manifest

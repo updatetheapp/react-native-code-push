@@ -146,6 +146,29 @@ public class CodePushUpdateManager {
     public void downloadPackage(JSONObject updatePackage, String expectedBundleFileName,
                                 DownloadProgressCallback progressCallback,
                                 String stringPublicKey) throws IOException {
+        if (stringPublicKey == null) {
+            downloadAndCheckPackage(updatePackage, expectedBundleFileName, progressCallback, null);
+            return;
+        }
+
+        // The hash comes from the server and names the folder, so it must not lead into another update.
+        String newUpdateHash = updatePackage.optString(CodePushConstants.PACKAGE_HASH_KEY, "");
+        if (!CodePushUpdateUtils.isContentHash(newUpdateHash)) {
+            throw new CodePushInvalidUpdateException("The update was refused. Public key was provided but \"" + newUpdateHash + "\" is not the hash of a signed update.");
+        }
+
+        try {
+            downloadAndCheckPackage(updatePackage, expectedBundleFileName, progressCallback, stringPublicKey);
+        } catch (IOException | RuntimeException e) {
+            // Nothing of an update that was not verified may stay on the disk.
+            FileUtils.deleteDirectoryAtPath(getPackageFolderPath(newUpdateHash));
+            throw e;
+        }
+    }
+
+    private void downloadAndCheckPackage(JSONObject updatePackage, String expectedBundleFileName,
+                                         DownloadProgressCallback progressCallback,
+                                         String stringPublicKey) throws IOException {
         String newUpdateHash = updatePackage.optString(CodePushConstants.PACKAGE_HASH_KEY, null);
         String newUpdateFolderPath = getPackageFolderPath(newUpdateHash);
         String newUpdateMetadataPath = CodePushUtils.appendPathComponent(newUpdateFolderPath, CodePushConstants.PACKAGE_FILE_NAME);
@@ -244,6 +267,15 @@ public class CodePushUpdateManager {
                 diffManifestFile.delete();
             }
 
+            // A folder with metadata counts as an update. So there is none until all checks are done,
+            // also when the app is closed in between.
+            for (String folderPath : new String[]{unzippedFolderPath, newUpdateFolderPath}) {
+                File metadataFile = new File(folderPath, CodePushConstants.PACKAGE_FILE_NAME);
+                if (metadataFile.exists()) {
+                    metadataFile.delete();
+                }
+            }
+
             FileUtils.copyDirectoryContents(unzippedFolderPath, newUpdateFolderPath);
             FileUtils.deleteFileAtPathSilently(unzippedFolderPath);
 
@@ -254,11 +286,6 @@ public class CodePushUpdateManager {
             if (relativeBundlePath == null) {
                 throw new CodePushInvalidUpdateException("Update is invalid - A JS bundle file named \"" + expectedBundleFileName + "\" could not be found within the downloaded contents. Please check that you are releasing your CodePush updates using the exact same JS bundle file name that was shipped with your app's binary.");
             } else {
-                if (FileUtils.fileAtPathExists(newUpdateMetadataPath)) {
-                    File metadataFileFromOldUpdate = new File(newUpdateMetadataPath);
-                    metadataFileFromOldUpdate.delete();
-                }
-
                 if (isDiffUpdate) {
                     CodePushUtils.log("Applying diff update.");
                 } else {
@@ -274,6 +301,7 @@ public class CodePushUpdateManager {
                     if (isSignatureAppearedInBundle) {
                         CodePushUpdateUtils.verifyFolderHash(newUpdateFolderPath, newUpdateHash);
                         CodePushUpdateUtils.verifyUpdateSignature(newUpdateFolderPath, newUpdateHash, stringPublicKey);
+                        CodePushUpdateUtils.verifyBundleIsSigned(relativeBundlePath);
                     } else {
                         throw new CodePushInvalidUpdateException(
                                 "Error! Public key was provided but there is no JWT signature within app bundle to verify. " +
@@ -298,6 +326,9 @@ public class CodePushUpdateManager {
 
                 CodePushUtils.setJSONValueForKey(updatePackage, CodePushConstants.RELATIVE_BUNDLE_PATH_KEY, relativeBundlePath);
             }
+        } else if (stringPublicKey != null) {
+            FileUtils.deleteFileOrFolderSilently(downloadFile);
+            throw new CodePushInvalidUpdateException("The update was refused. Public key was provided but the update is not a zip file, so it has no signature to verify.");
         } else {
             // File is a jsbundle, move it to a folder with the packageHash as its name
             FileUtils.moveFile(downloadFile, newUpdateFolderPath, expectedBundleFileName);

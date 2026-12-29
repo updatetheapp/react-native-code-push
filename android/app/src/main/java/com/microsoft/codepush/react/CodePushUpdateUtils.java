@@ -47,6 +47,19 @@ public class CodePushUpdateUtils {
                 || relativeFilePath.endsWith("/" + CODEPUSH_METADATA);
     }
 
+    public static boolean isContentHash(String packageHash) {
+        return packageHash.matches("[0-9a-f]{64}");
+    }
+
+    // The hash leaves some files and folders out, so the signature says nothing about a bundle in there.
+    public static void verifyBundleIsSigned(String relativeBundlePath) {
+        for (String name : relativeBundlePath.split("/")) {
+            if (isHashIgnored(name) || isHashIgnored(name + "/")) {
+                throw new CodePushInvalidUpdateException("The update was refused. The JS bundle \"" + relativeBundlePath + "\" is not covered by the signature.");
+            }
+        }
+    }
+
     private static void addContentsOfFolderToManifest(String folderPath, String pathPrefix, ArrayList<String> manifest) {
         File folder = new File(folderPath);
         File[] folderFiles = folder.listFiles();
