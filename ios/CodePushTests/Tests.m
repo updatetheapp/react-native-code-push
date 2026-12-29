@@ -352,6 +352,55 @@ TEST(updateThatRunsWithoutAScreenIsConfirmed)
     CHECK([runningBundle() isEqualToString:@"good"], @"Runs %@", runningBundle());
 }
 
+#pragma mark - Broken files
+
+static void testBrokenFile(NSString *name, NSData *content)
+{
+    if (launchNumber() == 0) {
+        install(@"old", CodePushInstallModeOnNextRestart);
+        [content writeToFile:file(name) atomically:YES];
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+
+    __block NSError *metadataError;
+    call(^{ [module getUpdateMetadata:CodePushUpdateStateLatest resolver:ignoreResult rejecter:^(NSString *code, NSString *message, NSError *error) { metadataError = error; }]; });
+    CHECK(!metadataError, @"JavaScript cannot read the update: %@", metadataError);
+
+    install(@"new", CodePushInstallModeOnNextRestart);
+    CHECK([runningBundle() isEqualToString:@"new"], @"After the next install runs %@", runningBundle());
+}
+
+TEST(rubbishInStatusFileIsRemoved)
+{
+    testBrokenFile(@"codepush.json", [@"rubbish" dataUsingEncoding:NSUTF8StringEncoding]);
+}
+
+TEST(statusFileThatIsNotTextIsRemoved)
+{
+    testBrokenFile(@"codepush.json", [NSData dataWithBytes:"\xff\xfe\xfd" length:3]);
+}
+
+TEST(emptyStatusFileIsRemoved)
+{
+    testBrokenFile(@"codepush.json", [NSData data]);
+}
+
+TEST(rubbishInPackageFileIsRemoved)
+{
+    testBrokenFile(@"old/app.json", bytes(100));
+}
+
+// For example before the first unlock of the phone. The file is good, so the update must stay.
+TEST(updateStaysWhenItsFileCannotBeReadNow)
+{
+    install(@"old", CodePushInstallModeOnNextRestart);
+    [NSFileManager.defaultManager setAttributes:@{ NSFilePosixPermissions: @0 } ofItemAtPath:file(@"codepush.json") error:nil];
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    [NSFileManager.defaultManager setAttributes:@{ NSFilePosixPermissions: @0644 } ofItemAtPath:file(@"codepush.json") error:nil];
+    CHECK([runningBundle() isEqualToString:@"old"], @"Runs %@", runningBundle());
+}
+
 #pragma mark - Program
 
 int main(int argc, char **argv)

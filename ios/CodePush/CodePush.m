@@ -193,6 +193,11 @@ static NSString *const LatestRollbackCountKey = @"count";
     NSURL *binaryBundleURL = [self binaryBundleURL];
 
     if (error || !packageFile) {
+        if ([self isBrokenFileError:error]) {
+            // Without this, the install of every later update fails too.
+            CPLog(@"The files of the installed update are broken, removing all updates: %@", error);
+            [self clearUpdates];
+        }
         CPLog(logMessageFormat, binaryBundleURL);
         isRunningBinaryVersion = YES;
         return binaryBundleURL;
@@ -240,6 +245,18 @@ static NSString *const LatestRollbackCountKey = @"count";
         isRunningBinaryVersion = YES;
         return binaryBundleURL;
     }
+}
+
+/*
+ * This method returns YES if a file was read, but its content is not text or not JSON. A file that cannot
+ * be read now, for example before the first unlock of the device, can be good.
+ */
++ (BOOL)isBrokenFileError:(NSError *)error
+{
+    return [error.domain isEqualToString:NSCocoaErrorDomain] &&
+        (error.code == NSPropertyListReadCorruptError || // The error of NSJSONSerialization.
+         error.code == NSFileReadCorruptFileError ||
+         error.code == NSFileReadInapplicableStringEncodingError);
 }
 
 + (NSString *)getApplicationSupportDirectory
