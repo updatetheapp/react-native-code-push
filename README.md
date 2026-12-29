@@ -37,15 +37,38 @@ The podspec needs iOS 15.5 or tvOS 15.5. On Android the library takes `minSdkVer
 
 ## Install
 
-This fork is not on npm yet. `npm install react-native-code-push` installs Microsoft's 9.0.1, not this fork.
-
-Install it from GitHub, with a full commit hash so that every build uses the same code:
+This fork is on npm as `@updatetheapp/react-native-code-push`, a beta for now. Install it under the old name:
 
 ```sh
-npm install react-native-code-push@github:updatetheapp/react-native-code-push#035a9b19b25c432e231d435038aa4ffd2a460909
+npm install react-native-code-push@npm:@updatetheapp/react-native-code-push@beta
 ```
 
-The package name stays `react-native-code-push`, so imports do not change. `package.json` of the fork still says version 9.0.1. To see which one an app has, look for `github:updatetheapp/react-native-code-push` in the `package.json` of the app.
+npm puts the fork in `node_modules/react-native-code-push`, so imports and the native setup do not change. The same name works with `yarn add` and `pnpm add`.
+
+Do not leave out `react-native-code-push@npm:`. The imports and the Android setup look for `react-native-code-push`, and `npm install @updatetheapp/react-native-code-push` does not put the fork there.
+
+If `package.json` lists both `react-native-code-push` and `@updatetheapp/react-native-code-push`, remove the second with `npm uninstall @updatetheapp/react-native-code-push` and install again with the command above. With both, iOS can build without an error and use the native code of the fork with the JavaScript of Microsoft's package.
+
+The other way is a commit from GitHub. Use the full hash, so that every build has the same code:
+
+```sh
+npm install react-native-code-push@github:updatetheapp/react-native-code-push#f8f4fda638461d98196bda24c61e240b78bc4359
+```
+
+To see which one an app has:
+
+```sh
+npm ls react-native-code-push
+```
+
+With pnpm, use `pnpm ls react-native-code-push`. After an install with yarn or pnpm, `npm ls` shows the right package but ends with an error.
+
+| Output | The app has |
+|---|---|
+| `react-native-code-push@npm:@updatetheapp/react-native-code-push@9.1.0-beta.1` | this fork; a commit from GitHub adds its address |
+| `react-native-code-push@9.0.1` | Microsoft's package, or this fork from a commit before 9.1.0-beta.1, if the address of this repository follows |
+
+In an app without the fork, `npm install react-native-code-push` installs Microsoft's package. In an app that has the fork, the same command keeps it, but `npm install react-native-code-push@latest` replaces it with Microsoft's package without a warning.
 
 Then do the native setup for each platform, and set the [address of your update server](#update-server):
 
@@ -55,13 +78,13 @@ Then do the native setup for each platform, and set the [address of your update 
 ## Upgrade from 9.0.1
 
 1. Remove your own patch for 9.0.1, if you have one.
-2. Install the fork with the command above.
+2. Install the fork with one of the commands [above](#install).
 3. Run `pod install` in `ios/`.
 4. Check that the app sets the [address of your update server](#update-server).
 5. Test first: make a release build with your [staging key](#multi-deployment-testing), install it on a phone and check that it gets an update.
 6. Make the build with your production key and ship it through the stores.
 
-The package name, the JavaScript code, the typings, the settings and the native setup stay as they are. The fork reads the data that 9.0.1 left on the device: settings, waiting updates and failed updates.
+The name in your imports, the JavaScript code, the typings, the settings and the native setup stay as they are. The fork reads the data that 9.0.1 left on the device: settings, waiting updates and failed updates.
 
 After an upgrade through the app stores, the app first runs the version of the new store build. The updates that were installed before are removed, and the app downloads the current one again. Version 9.0.1 does the same with each new store build.
 
