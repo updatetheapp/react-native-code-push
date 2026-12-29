@@ -645,6 +645,36 @@ TEST(waitingUpdateKeepsItsRollbackProtection)
     CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
 }
 
+// JavaScript calls restartApp() and right after it notifyAppReady(). The restart runs on another queue,
+// so the old bundle can confirm when the update is already loading.
+TEST(bundleThatRestartsDoesNotConfirmTheUpdate)
+{
+    if (launchNumber() == 0) {
+        install(@"broken", CodePushInstallModeOnNextRestart);
+        CodePush *oldModule = module;
+        restart(NO);
+        CHECK(reloads == 1, @"%d restarts", reloads);
+        call(^{ [oldModule notifyApplicationReady:ignoreResult rejecter:ignoreError]; });
+        CHECK([pendingUpdate()[@"isLoading"] boolValue], @"The old bundle confirmed the update");
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"The broken update was not rolled back");
+}
+
+TEST(restartWithoutAnUpdateDoesNotStopTheConfirmation)
+{
+    if (launchNumber() == 0) {
+        install(@"good", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    CodePush *oldModule = module;
+    call(^{
+        [oldModule restartApp:NO resolve:ignoreResult rejecter:ignoreError];
+        [oldModule notifyApplicationReady:ignoreResult rejecter:ignoreError];
+    });
+    CHECK(!pendingUpdate(), @"The update is not confirmed");
+}
+
 static NSDictionary *metadata(CodePushUpdateState state)
 {
     __block NSDictionary *result;

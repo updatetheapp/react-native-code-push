@@ -32,6 +32,8 @@
     BOOL _allowed;
     BOOL _restartInProgress;
     NSMutableArray *_restartQueue;
+    // This bundle restarts the app to start an installed update.
+    BOOL _isStartingPendingUpdate;
 
     // The first content is there, or a restart has waited long enough for it, see isFirstScreenStarting.
     BOOL _isStartOver;
@@ -1099,7 +1101,9 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
     }
 
     _restartInProgress = YES;
-    if (!onlyIfUpdateIsPending || [[self class] isPendingUpdate:nil]) {
+    BOOL isUpdatePending = [[self class] isPendingUpdate:nil];
+    if (!onlyIfUpdateIsPending || isUpdatePending) {
+        _isStartingPendingUpdate = isUpdatePending;
         [self loadBundle];
         CPLog(@"Restarting app.");
         return;
@@ -1307,6 +1311,13 @@ RCT_EXPORT_METHOD(isFirstRun:(NSString *)packageHash
 RCT_EXPORT_METHOD(notifyApplicationReady:(RCTPromiseResolveBlock)resolve
                                 rejecter:(RCTPromiseRejectBlock)reject)
 {
+    // The restart runs on the main queue. Until this bundle is gone, it can still call this method, also when the
+    // record already says that the update is loading.
+    if (_isStartingPendingUpdate) {
+        resolve(nil);
+        return;
+    }
+
     // If the installed update waits for the next restart, the bundle before it calls this. It cannot
     // confirm an update that did not run yet, because that would switch off the rollback for it.
     if ([CodePush isPendingUpdate:nil]) {
