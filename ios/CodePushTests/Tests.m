@@ -1,0 +1,206 @@
+#import "CodePush.h"
+#import <objc/runtime.h>
+
+#define CHECK(condition, ...) do { if (!(condition)) { printf("%s:%d: %s\n", __FILE_NAME__, __LINE__, [NSString stringWithFormat:__VA_ARGS__].UTF8String); failures++; } } while (0)
+
+@interface CodePush (Tests) <RCTBridgeModule>
+- (void)allow:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+- (void)disallow:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+- (void)clearPendingRestart:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+- (void)restartApp:(BOOL)onlyIfUpdateIsPending resolve:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+- (void)notifyApplicationReady:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+- (void)getUpdateMetadata:(CodePushUpdateState)state resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+- (void)downloadUpdate:(NSDictionary *)package notifyProgress:(BOOL)notifyProgress resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+- (void)installUpdate:(NSDictionary *)package installMode:(CodePushInstallMode)mode minimumBackgroundDuration:(int)duration resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+@end
+
+@interface CodePushDownloadHandler (Tests) <NSURLConnectionDataDelegate>
+@end
+
+static int failures = 0;
+static int reloads = 0;
+static CodePush *module;
+static dispatch_queue_t methodQueue;
+static NSMutableArray<NSDictionary *> *progressEvents;
+
+static const RCTPromiseResolveBlock ignoreResult = ^(id result) {};
+static const RCTPromiseRejectBlock ignoreError = ^(NSString *code, NSString *message, NSError *error) {};
+
+#pragma mark - React Native
+
+@implementation RCTEventEmitter
+@synthesize bundleManager = _bundleManager;
+- (void)sendEventWithName:(NSString *)name body:(id)body
+{
+    @synchronized (progressEvents) { [progressEvents addObject:body]; }
+}
+@end
+
+static void startModule(void)
+{
+    module = [CodePush new];
+    module.bundleManager = [RCTBundleManager new];
+    module.methodQueue = methodQueue;
+}
+
+// Like React Native: a reload makes a new module.
+void RCTTriggerReloadCommandListeners(NSString *reason)
+{
+    reloads++;
+    startModule();
+}
+
+#pragma mark - Network
+
+// Answers the requests of the library. Every item of "chunks" arrives on its own.
+@interface FakeServer : NSURLProtocol
+@end
+
+static NSInteger serverStatus = 200;
+static NSArray<NSData *> *serverChunks;
+static NSTimeInterval serverDelay = 0;
+static NSDictionary *serverHeaders;
+
+@implementation FakeServer
++ (BOOL)canInitWithRequest:(NSURLRequest *)request { return YES; }
++ (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request { return request; }
+- (void)startLoading
+{
+    NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:serverStatus HTTPVersion:@"HTTP/1.1" headerFields:serverHeaders];
+    [self.client URLProtocol:self didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+    for (NSData *chunk in serverChunks) {
+        [NSThread sleepForTimeInterval:serverDelay];
+        [self.client URLProtocol:self didLoadData:chunk];
+    }
+    [self.client URLProtocolDidFinishLoading:self];
+}
+- (void)stopLoading {}
+@end
+
+// A disk that takes a few bytes at a time, or nothing at all.
+@interface SlowStream : NSOutputStream
+@property (nonatomic) NSInteger bytesPerWrite;
+@property (nonatomic) NSMutableData *written;
+@end
+
+@implementation SlowStream
+- (void)open { self.written = [NSMutableData data]; }
+- (void)close {}
+- (NSError *)streamError { return nil; }
+- (NSInteger)write:(const uint8_t *)buffer maxLength:(NSUInteger)length
+{
+    NSInteger count = MIN((NSInteger)length, self.bytesPerWrite);
+    if (count > 0) {
+        [self.written appendBytes:buffer length:count];
+    }
+    return count;
+}
+@end
+
+#pragma mark - Helpers
+
+static void waitUntil(BOOL (^condition)(void), NSTimeInterval timeout)
+{
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:timeout];
+    while (!condition() && end.timeIntervalSinceNow > 0) {
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+}
+
+// JavaScript calls the module on its method queue.
+static void call(dispatch_block_t block)
+{
+    dispatch_sync(methodQueue, block);
+}
+
+static void settle(void)
+{
+    call(^{});
+    waitUntil(^{ return NO; }, 0.1);
+}
+
+static NSDictionary *package(NSString *hash)
+{
+    return @{ @"packageHash": hash, @"label": @"v1", @"appVersion": @"1.0.0", @"deploymentKey": @"key",
+              @"downloadUrl": @"https://updates.test/package",
+              @"binaryDate": [CodePushUpdateUtils modifiedDateStringOfFileAtURL:[CodePush binaryBundleURL]] };
+}
+
+static NSString *file(NSString *path)
+{
+    return [[[CodePush getApplicationSupportDirectory] stringByAppendingPathComponent:@"CodePush"] stringByAppendingPathComponent:path];
+}
+
+// Puts a downloaded update on the disk and installs it.
+static void install(NSString *hash, CodePushInstallMode mode)
+{
+    [NSFileManager.defaultManager createDirectoryAtPath:file(hash) withIntermediateDirectories:YES attributes:nil error:nil];
+    [hash writeToFile:file([hash stringByAppendingPathComponent:@"app.jsbundle"]) atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [[NSJSONSerialization dataWithJSONObject:package(hash) options:0 error:nil] writeToFile:file([hash stringByAppendingPathComponent:@"app.json"]) atomically:YES];
+    call(^{ [module installUpdate:package(hash) installMode:mode minimumBackgroundDuration:0 resolver:ignoreResult rejecter:ignoreError]; });
+}
+
+// Returns nil if the download succeeds.
+static NSError *download(NSString *hash, BOOL notifyProgress)
+{
+    __block BOOL isDone = NO;
+    __block NSError *result;
+    call(^{
+        [module downloadUpdate:package(hash) notifyProgress:notifyProgress resolver:^(id package) { isDone = YES; }
+                      rejecter:^(NSString *code, NSString *message, NSError *error) { result = error; isDone = YES; }];
+    });
+    waitUntil(^{ return isDone; }, 10);
+    CHECK(isDone, @"The download did not end");
+    return result;
+}
+
+static NSDictionary *pendingUpdate(void)
+{
+    return [NSUserDefaults.standardUserDefaults dictionaryForKey:@"CODE_PUSH_PENDING_UPDATE"];
+}
+
+static NSData *bytes(NSUInteger length)
+{
+    return [NSMutableData dataWithLength:length];
+}
+
+static NSString *supportDirectory(id self, SEL command)
+{
+    return NSProcessInfo.processInfo.environment[@"CODEPUSH_TEST_DIR"];
+}
+
+static NSMutableDictionary<NSString *, dispatch_block_t> *tests;
+
+#define TEST(name) \
+    static void name(void); \
+    __attribute__((constructor)) static void register_##name(void) { if (!tests) tests = [NSMutableDictionary new]; tests[@#name] = ^{ name(); }; } \
+    static void name(void)
+
+#pragma mark - Program
+
+int main(int argc, char **argv)
+{
+    @autoreleasepool {
+        setvbuf(stdout, NULL, _IONBF, 0);
+        NSString *name = argc > 1 ? @(argv[1]) : @"--list";
+        if ([name isEqualToString:@"--list"]) {
+            puts([[tests.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@"\n"].UTF8String);
+            return 0;
+        }
+        if (!tests[name]) {
+            printf("There is no test %s\n", name.UTF8String);
+            return 1;
+        }
+
+        [NSUserDefaults.standardUserDefaults removePersistentDomainForName:NSBundle.mainBundle.bundleIdentifier];
+        method_setImplementation(class_getClassMethod(CodePush.class, @selector(getApplicationSupportDirectory)), (IMP)supportDirectory);
+        [NSURLProtocol registerClass:FakeServer.class];
+        methodQueue = dispatch_queue_create("CodePush", DISPATCH_QUEUE_SERIAL);
+        progressEvents = [NSMutableArray new];
+
+        [CodePush bundleURL];
+        startModule();
+        tests[name]();
+        return failures > 0;
+    }
+}
