@@ -227,7 +227,13 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                             NSData *data = [manifestContent dataUsingEncoding:NSUTF8StringEncoding];
                                                             id manifestJSON = [NSJSONSerialization JSONObjectWithData:data
                                                                                                              options:kNilOptions
-                                                                                                               error:nil];
+                                                                                                               error:&error];
+                                                            if (!manifestJSON) {
+                                                                // Mostly a damaged download. Not a CodePush error, because the update can install later.
+                                                                [[NSFileManager defaultManager] removeItemAtPath:newUpdateFolderPath error:nil];
+                                                                failCallback(error);
+                                                                return;
+                                                            }
                                                             // The manifest is not signed, so nothing in it has to be of the right type.
                                                             BOOL isManifest = [manifestJSON isKindOfClass:[NSDictionary class]];
                                                             NSArray *deletedFiles = isManifest ? manifestJSON[@"deletedFiles"] : nil;

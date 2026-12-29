@@ -232,14 +232,25 @@ static void checkDisk(NSString *name, NSDictionary *before)
     CHECK([runningBundle() isEqualToString:@"installed"], @"%@: runs %@", name, runningBundle());
 }
 
-static void checkRefused(NSString *name, NSData *body, NSString *hash)
+static void checkNotInstalled(NSString *name, NSData *body, NSString *hash, BOOL countsAsFailed)
 {
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"CODE_PUSH_FAILED_UPDATES"];
     NSDictionary *before = disk();
     serverChunks = @[body];
     CHECK(download(hash, NO), @"%@: accepted", name);
-    CHECK([CodePush isFailedHash:hash], @"%@: does not count as failed", name);
+    CHECK([CodePush isFailedHash:hash] == countsAsFailed, @"%@: %@", name, countsAsFailed ? @"does not count as failed" : @"counts as failed");
     checkDisk(name, before);
+}
+
+static void checkRefused(NSString *name, NSData *body, NSString *hash)
+{
+    checkNotInstalled(name, body, hash, YES);
+}
+
+// The release can be good, so the update can install later.
+static void checkDamaged(NSString *name, NSData *body, NSString *hash)
+{
+    checkNotInstalled(name, body, hash, NO);
 }
 
 static void checkAccepted(NSString *name, NSData *body, NSString *hash)
@@ -403,16 +414,11 @@ TEST(noMetadataDuringTheCheck)
 TEST(updateThatCannotBeUnzippedIsNotAFailedUpdate)
 {
     begin(YES);
-    NSDictionary *before = disk();
-    NSString *hash = hashOf(update(@"new"));
     // The second header of a file is damaged, so there is one file on the disk when it stops.
     NSMutableData *body = [zip(sign(update(@"new"), ourKey())) mutableCopy];
     NSRange second = [body rangeOfData:utf8(@"PK\x03\x04") options:0 range:NSMakeRange(4, body.length - 4)];
     [body replaceBytesInRange:second withBytes:"XXXX"];
-    serverChunks = @[body];
-    CHECK(download(hash, NO), @"Accepted");
-    CHECK(![CodePush isFailedHash:hash], @"Counts as failed");
-    checkDisk(@"damaged zip", before);
+    checkDamaged(@"damaged zip", body, hashOf(update(@"new")));
 }
 
 #pragma mark - Manifest of a diff update
@@ -443,9 +449,19 @@ TEST(manifestOfAWrongTypeIsRefused)
 {
     for (NSNumber *hasKey in @[@YES, @NO]) {
         begin(hasKey.boolValue);
-        for (NSString *manifest in @[@"{\"deletedFiles\":null}", @"{\"deletedFiles\":5}", @"{\"deletedFiles\":\"a\"}", @"{\"deletedFiles\":{\"a\":1}}",
-                                     @"[]", @"[\"a\"]", @"null", @"5", @"\"a\"", @"", @"{"]) {
+        for (NSString *manifest in @[@"{\"deletedFiles\":null}", @"{\"deletedFiles\":5}", @"{\"deletedFiles\":\"a\"}", @"{\"deletedFiles\":{\"a\":1}}", @"[]", @"[\"a\"]"]) {
             checkRefused([NSString stringWithFormat:@"'%@', key %@", manifest, hasKey], zip(diff(sign(update(@"new"), ourKey()), manifest)), hashOf(update(@"new")));
+        }
+    }
+}
+
+// A damaged download can pass the unzip. A single value counts as damaged too, because NSJSONSerialization does not read it.
+TEST(manifestThatCannotBeReadIsNotAFailedUpdate)
+{
+    for (NSNumber *hasKey in @[@YES, @NO]) {
+        begin(hasKey.boolValue);
+        for (NSString *manifest in @[@"", @"{", @"{\"deletedFiles\":[\"Code\0\0\0\0", @"null", @"5", @"\"a\""]) {
+            checkDamaged([NSString stringWithFormat:@"'%@', key %@", manifest, hasKey], zip(diff(sign(update(@"new"), ourKey()), manifest)), hashOf(update(@"new")));
         }
     }
 }
