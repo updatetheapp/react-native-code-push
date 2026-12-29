@@ -47,4 +47,4 @@ The folders `test` and `code-push-plugin-testing-framework` and the `npm run tes
 
 * Make the pull request against `master`, with one topic.
 * Write what you tested: React Native version, architecture, platform, phone or simulator, release or debug build. Test updates with a release build.
-* For a change in behaviour, say it in the pull request, so that the documentation changes too. It is in the repository [updatetheapp/docs](https://github.com/updatetheapp/docs), pages `guides/library-...`.
+* For a change in behaviour, say it in the pull request, so that the documentation changes too. The documentation is on [docs.updatetheapp.com](https://docs.updatetheapp.com/guides/library-setup).

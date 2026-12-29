@@ -12,11 +12,12 @@ The version is a beta, 9.1.0-beta.1. It works with the New and the old architect
 
 | React Native | Tested on an Android phone and an iPhone simulator |
 |---|---|
-| 0.89.1, 0.81.6 | Updates and rollback |
+| 0.89.1 | Updates and rollback |
+| 0.81.6 | Updates and rollback, before the npm package was made. Android: only the old architecture |
 | 0.79.7 | The change from 9.0.1 and one update |
 | Other versions from 0.75.5 to 0.85.3 | No app ran. The Android code compiles |
 
-Not tested: a real iPhone, a build from a store, an Expo app. We know of no app that uses it in production yet. On iOS, a good update can be lost when the app is killed right at its start. See [all tests and limits](https://docs.updatetheapp.com/guides/library-limits).
+Not tested: a real iPhone, a build from a store, an Expo app. We know of no app that uses it in production yet. A good update can be lost when the app is closed right at its start, on iOS more easily than on Android. See [all tests and limits](https://docs.updatetheapp.com/guides/library-limits).
 
 ## Install
 
@@ -26,11 +27,11 @@ npm install react-native-code-push@npm:@updatetheapp/react-native-code-push
 
 Type the whole name: your imports and the Android build look for `react-native-code-push`.
 
-**An app with 9.0.1** needs only this, `pod install` in `ios` and a new build. With React Native 0.79 or older it can also keep 9.0.1. See [Change from 9.0.1](https://docs.updatetheapp.com/guides/library-upgrade).
+**An app with 9.0.1** needs only this, `pod install` in `ios` and a new build. It needs the fork from React Native 0.80 on, where 9.0.1 does not build. See [Change from 9.0.1](https://docs.updatetheapp.com/guides/library-upgrade).
 
 ## Set up a new app
 
-1. **Native setup.** Let the library choose the JavaScript: `CodePush.getJSBundleFile()` in `MainApplication.kt`, `CodePush.bundleURL()` in `SceneDelegate.swift`. Follow the steps for [Android](https://docs.updatetheapp.com/guides/library-setup#2-android) and [iOS](https://docs.updatetheapp.com/guides/library-setup#3-ios).
+1. **Native setup.** Android: two Gradle files and `MainApplication.kt`. iOS: version 15.5, `pod install`, a bridging header and `SceneDelegate.swift`. Follow the steps for [Android](https://docs.updatetheapp.com/guides/library-setup#2-android) and [iOS](https://docs.updatetheapp.com/guides/library-setup#3-ios).
 
 2. **Address and key of your update server.** The key says which updates the app gets. Android and iOS need different ones.
 
@@ -70,7 +71,7 @@ Test with a release build. A debug build never shows an update.
 | choose when updates show, ask the user, sign updates | [Use the library](https://docs.updatetheapp.com/guides/library-usage) |
 | look up a function or an option | [API](https://docs.updatetheapp.com/guides/library-api) |
 | find out why an update does not arrive | [A phone does not get the update](https://docs.updatetheapp.com/guides/phone-has-no-update) |
-| repair a build that stops | [The build stops](https://docs.updatetheapp.com/guides/library-setup#the-build-stops) |
+| repair a build that stops | [The build or a test stops](https://docs.updatetheapp.com/guides/library-setup#the-build-or-a-test-stops) |
 | read the old text, or use Windows (not maintained here) | [Documentation of 9.0.1](https://github.com/updatetheapp/react-native-code-push/tree/v9.0.1#readme) |
 
 ## Help
