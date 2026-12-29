@@ -20,13 +20,14 @@ public class NotifyReadyTest {
     public final TemporaryFolder files = new TemporaryFolder();
 
     private final FakePromise promise = new FakePromise();
+    private FakeAppContext context;
     private SettingsManager settings;
     private CodePush codePush;
     private CodePushNativeModule module;
 
     @Before
     public void startTheApp() {
-        FakeAppContext context = new FakeAppContext(files.getRoot());
+        context = new FakeAppContext(files.getRoot());
         settings = new SettingsManager(context);
         CodePush.overrideAppVersion("1.0.0");
         codePush = new CodePush("key", context);
@@ -73,6 +74,31 @@ public class NotifyReadyTest {
         assertEquals(0, settings.getFailedUpdates().length());
     }
 
+    // For example a start by a push message. No activity event comes, but the update runs.
+    @Test
+    public void anUpdateThatStartsWithoutAScreenIsConfirmed() throws IOException {
+        installUpdate();
+        startTheProcessAgain();
+
+        module.notifyApplicationReady(promise.create());
+        startTheProcessAgain();
+
+        assertNull(settings.getPendingUpdate());
+        assertEquals(0, settings.getFailedUpdates().length());
+    }
+
+    @Test
+    public void anUpdateIsConfirmedInTheStartAfterOneWithoutAScreen() throws IOException {
+        installUpdate();
+        startTheProcessAgain();
+        // Android ended the process before the update was confirmed. It did not crash.
+        assertTrue(settings.retryInterruptedUpdate(false));
+
+        module.notifyApplicationReady(promise.create());
+
+        assertNull(settings.getPendingUpdate());
+    }
+
     // Otherwise an app that calls restartApp(true) at each start would restart for ever.
     @Test
     public void anUpdateWithoutItsFilesDoesNotStayPending() throws IOException {
@@ -83,6 +109,11 @@ public class NotifyReadyTest {
         module.notifyApplicationReady(promise.create());
 
         assertFalse(settings.isPendingUpdate(null));
+    }
+
+    private void startTheProcessAgain() {
+        codePush.invalidateCurrentInstance();
+        codePush = new CodePush("key", context);
     }
 
     private void installUpdate() throws IOException {
