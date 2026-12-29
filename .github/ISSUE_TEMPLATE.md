@@ -1,30 +1,37 @@
-Thanks so much for filing an issue or feature request! Please fill out the following (wherever relevant):
+<!--
+This is the place for bugs in the library react-native-code-push, the fork of updatetheapp.
 
-### Steps to Reproduce
+- Security problem: do not write it here. See SECURITY.md in this repository.
+- Question about the UTA server, the dashboard or the CLI: https://github.com/updatetheapp/feedback/issues
+
+Do not paste deployment keys, signing keys or tokens. Issues are public. Check the log lines too.
+-->
+
+### What happens
+
+
+### What you expected
+
+
+### Steps to repeat it
+
 1.
-2. 
+2.
 3.
 
-### Expected Behavior
-What you expected to happen?
+### Versions
 
-### Actual Behavior
-What actually happens?
+* Output of `npm ls react-native-code-push` (with pnpm: `pnpm ls react-native-code-push`):
+* React Native version:
+* Architecture (New or old):
+* Platform and OS version (for example Android 15, iOS 26.5):
+* Debug or release build:
+* Simulator, emulator or phone (which model):
+
+### Log lines with `[CodePush]`
+
+<!-- Android: adb logcat -s ReactNative ReactNativeJS. iOS: the Xcode console or the Console app. Remove keys first. -->
+
 ```
-  STACK TRACE AND/OR SCREENSHOTS
+
 ```
-
-### Reproducible Demo
-
-* Download https://github.com/microsoft/react-native-code-push/archive/master.zip and unzip. From `Examples` folder run `node create-app.js appName react-native@0.71.19 react-native-code-push@9.0.1` command to generate plain CodePushified React Native app. Please see description on top of `create-app.js` file content if needed
-* If you can't reproduce the bug on it, provide us as much info as possible about your project
-
-### Environment
-
-* react-native-code-push version:
-* react-native version:
-* iOS/Android/Windows version:
-* Does this reproduce on a debug build or release build?
-* Does this reproduce on a simulator, or only on a physical device?
-
-(The more info the faster we will be able to address it!)
