@@ -1,4 +1,5 @@
 #import "CodePush.h"
+#import <crt_externs.h>
 #import <objc/runtime.h>
 
 #define CHECK(condition, ...) do { if (!(condition)) { printf("%s:%d: %s\n", __FILE_NAME__, __LINE__, [NSString stringWithFormat:__VA_ARGS__].UTF8String); failures++; } } while (0)
@@ -159,6 +160,28 @@ static NSDictionary *pendingUpdate(void)
     return [NSUserDefaults.standardUserDefaults dictionaryForKey:@"CODE_PUSH_PENDING_UPDATE"];
 }
 
+static NSString *runningBundle(void)
+{
+    return [NSString stringWithContentsOfURL:[CodePush bundleURL] encoding:NSUTF8StringEncoding error:nil];
+}
+
+static int launchNumber(void)
+{
+    return [NSProcessInfo.processInfo.environment[@"CODEPUSH_TEST_LAUNCH"] intValue];
+}
+
+// Ends the app and starts it again. The test runs from its beginning, with the next launch number.
+static void launchAgain(UIApplicationState state)
+{
+    if (failures > 0) {
+        exit(1);
+    }
+    setenv("CODEPUSH_TEST_LAUNCH", @(launchNumber() + 1).stringValue.UTF8String, 1);
+    setenv("CODEPUSH_TEST_STATE", @(state).stringValue.UTF8String, 1);
+    execv(NSBundle.mainBundle.executablePath.UTF8String, *_NSGetArgv());
+    abort();
+}
+
 static NSData *bytes(NSUInteger length)
 {
     return [NSMutableData dataWithLength:length];
@@ -280,6 +303,55 @@ TEST(secondQueuedRestartIsDoneWhenTheFirstHasNothingToDo)
     CHECK(reloads == 1, @"%d restarts", reloads);
 }
 
+#pragma mark - Rollback protection
+
+static void confirm(void)
+{
+    call(^{ [module notifyApplicationReady:ignoreResult rejecter:ignoreError]; });
+}
+
+TEST(waitingUpdateKeepsItsRollbackProtection)
+{
+    if (launchNumber() == 0) {
+        install(@"broken", CodePushInstallModeOnNextRestart);
+        confirm(); // By the bundle that still runs.
+        CHECK([CodePush isPendingUpdate:@"broken"], @"The update that never ran was confirmed");
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        CHECK([runningBundle() isEqualToString:@"broken"], @"Runs %@", runningBundle());
+        launchAgain(UIApplicationStateActive); // It crashed before it could confirm.
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"The broken update was not rolled back");
+    CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
+}
+
+TEST(updateThatRunsIsConfirmed)
+{
+    if (launchNumber() == 0) {
+        install(@"good", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    confirm();
+    CHECK(!pendingUpdate(), @"The update is not confirmed");
+}
+
+// The start of an update without a screen is not registered, but the update runs and can confirm.
+TEST(updateThatRunsWithoutAScreenIsConfirmed)
+{
+    if (launchNumber() == 0) {
+        install(@"good", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateBackground);
+    }
+    if (launchNumber() == 1) {
+        confirm();
+        CHECK(!pendingUpdate(), @"The update is not confirmed");
+        [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() isEqualToString:@"good"], @"Runs %@", runningBundle());
+}
+
 #pragma mark - Program
 
 int main(int argc, char **argv)
@@ -296,12 +368,12 @@ int main(int argc, char **argv)
             return 1;
         }
 
-        [NSUserDefaults.standardUserDefaults removePersistentDomainForName:NSBundle.mainBundle.bundleIdentifier];
         method_setImplementation(class_getClassMethod(CodePush.class, @selector(getApplicationSupportDirectory)), (IMP)supportDirectory);
         [NSURLProtocol registerClass:FakeServer.class];
         methodQueue = dispatch_queue_create("CodePush", DISPATCH_QUEUE_SERIAL);
         progressEvents = [NSMutableArray new];
 
+        RCTSharedApplication().applicationState = [NSProcessInfo.processInfo.environment[@"CODEPUSH_TEST_STATE"] integerValue];
         [CodePush bundleURL];
         startModule();
         tests[name]();

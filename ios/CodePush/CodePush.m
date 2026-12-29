@@ -1182,7 +1182,11 @@ RCT_EXPORT_METHOD(isFirstRun:(NSString *)packageHash
 RCT_EXPORT_METHOD(notifyApplicationReady:(RCTPromiseResolveBlock)resolve
                                 rejecter:(RCTPromiseRejectBlock)reject)
 {
-    [CodePush removePendingUpdate];
+    // If the installed update waits for the next restart, the bundle before it calls this. It cannot
+    // confirm an update that did not run yet, because that would switch off the rollback for it.
+    if (![CodePush isPendingUpdate:nil]) {
+        [CodePush removePendingUpdate];
+    }
     resolve(nil);
 }
 
