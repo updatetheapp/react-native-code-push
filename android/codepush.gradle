@@ -110,6 +110,9 @@ afterEvaluate {
 
                 // Without this Gradle does not see the new file, and the APK keeps the hash of the build before.
                 outputs.file("$jsBundleDir/CodePushHash")
+                // The bundle is not an input of this task. With a reused configuration cache Gradle would skip the task
+                // and keep the old hash, so it must always run.
+                outputs.upToDateWhen { false }
             }
 
             // The saved state of an incremental merge can have a CodePushHash that Gradle does not know, from a build
