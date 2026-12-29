@@ -58,6 +58,32 @@ android.buildTypes.each { buildType ->
     buildType.resValue 'string', "CODE_PUSH_APK_BUILD_TIME", String.format("\"%d\"", System.currentTimeMillis())
 }
 
+// Gradle asks for this value when a build runs, also when it reuses the configuration cache.
+abstract class CodePushBuildTime implements org.gradle.api.provider.ValueSource<String, org.gradle.api.provider.ValueSourceParameters.None> {
+    String obtain() {
+        return String.format("\"%d\"", System.currentTimeMillis())
+    }
+}
+
+// The value above belongs to the configuration, so a reused configuration cache would keep the time of an old build.
+// Then the app does not see that it is a new build, and runs an old update instead of its own bundle.
+// Debuggable variants keep the value above: they have no CodePush, and their resources stay up to date.
+def resValueClass = androidComponents.getClass().classLoader.loadClass("com.android.build.api.variant.ResValue")
+try {
+    androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+        def debuggableVariants = config.debuggableVariants ? config.debuggableVariants.get() : ['debug']
+        if (!debuggableVariants.contains(variant.name)) {
+            variant.resValues.put(variant.makeResValueKey("string", "CODE_PUSH_APK_BUILD_TIME"),
+                    // The class is loaded by name, because an applied script does not always see the Android plugin.
+                    providers.of(CodePushBuildTime) {}.map { resValueClass.getConstructor(String, String).newInstance(it, null) })
+        }
+    }
+} catch (RuntimeException e) {
+    // The Android plugin refuses this when the app applies this file inside its own afterEvaluate.
+    logger.warn("CodePush: apply codepush.gradle outside of afterEvaluate. " +
+            "Otherwise a build that reuses the configuration cache keeps the build time of an old build.")
+}
+
 afterEvaluate {
     def debuggableVariants = config.debuggableVariants ? config.debuggableVariants.get() : ['debug']
 
