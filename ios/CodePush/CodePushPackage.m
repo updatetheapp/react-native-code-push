@@ -527,9 +527,7 @@ static NSString *const UnzippedFolderName = @"unzipped";
     }
     
     NSData *data = [content dataUsingEncoding:NSUTF8StringEncoding];
-    NSDictionary* json = [NSJSONSerialization JSONObjectWithData:data
-                                                         options:kNilOptions
-                                                           error:error];
+    NSDictionary* json = [self parseJsonObject:data error:error];
     if (!json) {
         return nil;
     }
@@ -560,10 +558,28 @@ static NSString *const UnzippedFolderName = @"unzipped";
     }
     
     NSData *updateMetadata = [updateMetadataString dataUsingEncoding:NSUTF8StringEncoding];
-    NSDictionary *package = [NSJSONSerialization JSONObjectWithData:updateMetadata
-                                                            options:kNilOptions
-                                                              error:error];
+    NSDictionary *package = [self parseJsonObject:updateMetadata error:error];
     return [self removeNullFields:package];
+}
+
+/*
+ * Valid JSON that is not an object, for example [], is a broken file too.
+ */
++ (NSDictionary *)parseJsonObject:(NSData *)data
+                            error:(NSError **)error
+{
+    id json = [NSJSONSerialization JSONObjectWithData:data
+                                              options:kNilOptions
+                                                error:error];
+    if (json && ![json isKindOfClass:[NSDictionary class]]) {
+        if (error) {
+            *error = [NSError errorWithDomain:NSCocoaErrorDomain
+                                         code:NSFileReadCorruptFileError
+                                     userInfo:nil];
+        }
+        return nil;
+    }
+    return json;
 }
 
 /*
