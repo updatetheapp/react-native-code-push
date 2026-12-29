@@ -49,6 +49,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
     private CodePushTelemetryManager mTelemetryManager;
     private CodePushUpdateManager mUpdateManager;
 
+    private volatile boolean mIsInvalidated = false;
+
     private  boolean _allowed = true;
     private  boolean _restartInProgress = false;
     private  ArrayList<Boolean> _restartQueue = new ArrayList<>();
@@ -86,6 +88,13 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         constants.put("codePushUpdateStateLatest", CodePushUpdateState.LATEST.getValue());
 
         return constants;
+    }
+
+    // The React instance of this module is gone, for example after a reload.
+    @Override
+    public void invalidate() {
+        mIsInvalidated = true;
+        super.invalidate();
     }
 
     @Override
@@ -345,6 +354,16 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         }
     }
 
+    private void emitDownloadProgress(DownloadProgress downloadProgress) {
+        // The download goes on without its React instance, but nobody listens.
+        if (mIsInvalidated) {
+            return;
+        }
+        getReactApplicationContext()
+                .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
+                .emit(CodePushConstants.DOWNLOAD_PROGRESS_EVENT_NAME, downloadProgress.createWritableMap());
+    }
+
     @ReactMethod
     public void downloadUpdate(final ReadableMap updatePackage, final boolean notifyProgress, final Promise promise) {
         AsyncTask<Void, Void, Void> asyncTask = new AsyncTask<Void, Void, Void>() {
@@ -355,7 +374,9 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                     CodePushUtils.setJSONValueForKey(mutableUpdatePackage, CodePushConstants.BINARY_MODIFIED_TIME_KEY, "" + mCodePush.getBinaryResourcesModifiedTime());
                     mUpdateManager.downloadPackage(mutableUpdatePackage, mCodePush.getAssetsBundleFileName(), new DownloadProgressCallback() {
                         private boolean hasScheduledNextFrame = false;
-                        private DownloadProgress latestDownloadProgress = null;
+                        private volatile DownloadProgress latestDownloadProgress = null;
+                        private final DownloadProgressEventDispatcher dispatcher =
+                                new DownloadProgressEventDispatcher(CodePushNativeModule.this::emitDownloadProgress);
 
                         @Override
                         public void call(DownloadProgress downloadProgress) {
@@ -365,8 +386,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
 
                             latestDownloadProgress = downloadProgress;
                             // If the download is completed, synchronously send the last event.
-                            if (latestDownloadProgress.isCompleted()) {
-                                dispatchDownloadProgressEvent();
+                            if (downloadProgress.isCompleted()) {
+                                dispatcher.dispatch(downloadProgress);
                                 return;
                             }
 
@@ -381,21 +402,12 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                                     ReactChoreographer.getInstance().postFrameCallback(ReactChoreographer.CallbackType.TIMERS_EVENTS, new Choreographer.FrameCallback() {
                                         @Override
                                         public void doFrame(long frameTimeNanos) {
-                                            if (!latestDownloadProgress.isCompleted()) {
-                                                dispatchDownloadProgressEvent();
-                                            }
-
+                                            dispatcher.dispatch(latestDownloadProgress);
                                             hasScheduledNextFrame = false;
                                         }
                                     });
                                 }
                             });
-                        }
-
-                        public void dispatchDownloadProgressEvent() {
-                            getReactApplicationContext()
-                                    .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
-                                    .emit(CodePushConstants.DOWNLOAD_PROGRESS_EVENT_NAME, latestDownloadProgress.createWritableMap());
                         }
                     }, mCodePush.getPublicKey());
 
