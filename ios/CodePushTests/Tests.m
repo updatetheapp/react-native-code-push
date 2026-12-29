@@ -575,6 +575,40 @@ TEST(reloadBySomeoneElseStopsTheSuspendTimer)
     CHECK([runningBundle() isEqualToString:@"new"], @"Runs %@", runningBundle());
 }
 
+static void installAndLeaveApp(void)
+{
+    install(@"new", CodePushInstallModeOnNextRestart);
+    call(^{ [module installUpdate:package(@"new") installMode:CodePushInstallModeOnNextSuspend minimumBackgroundDuration:1 resolver:ignoreResult rejecter:ignoreError]; });
+    settle();
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationWillResignActiveNotification object:RCTSharedApplication()];
+}
+
+TEST(suspendTimerOfAModuleThatIsInvalidatedLateDoesNotRestart)
+{
+    installAndLeaveApp();
+    invalidateIsLate = YES;
+    [CodePush bundleURL];
+    RCTTriggerReloadCommandListeners(@"not by CodePush");
+    showContent();
+    waitUntil(^{ return NO; }, 1.5);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK(![CodePush isFailedHash:@"new"], @"The update was rolled back");
+}
+
+// An app can have two React Native hosts, each with a module of its own.
+TEST(suspendTimerOfTheFirstOfTwoHostsRestarts)
+{
+    CodePush *first = module;
+    startModule();
+    CodePush *second = module;
+    module = first;
+    installAndLeaveApp();
+    waitUntil(^{ return NO; }, 1.5);
+    CHECK(second, @"There is no second module");
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"new"], @"Runs %@", runningBundle());
+}
+
 TEST(appThatEndsDuringTheWaitStartsTheUpdate)
 {
     if (launchNumber() == 0) {

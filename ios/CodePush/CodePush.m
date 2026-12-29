@@ -1006,7 +1006,9 @@ static NSString *const LatestRollbackCountKey = @"count";
 }
 
 -(void)loadBundleOnTick:(NSTimer *)timer {
-    [self restartAppInternal:NO];
+    // Something else can reload the app before the timer fires. Then the update is already loading, and a
+    // second restart would roll it back.
+    [self restartAppInternal:YES];
 }
 
 #pragma mark - JavaScript-exported module methods (Public)
