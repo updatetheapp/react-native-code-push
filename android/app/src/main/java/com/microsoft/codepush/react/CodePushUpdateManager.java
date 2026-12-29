@@ -18,6 +18,9 @@ import javax.net.ssl.HttpsURLConnection;
 
 public class CodePushUpdateManager {
 
+    // Held while the record of the pending update and the current package do not fit together.
+    static final Object sInstallLock = new Object();
+
     private String mDocumentsDirectory;
 
     // Not private, so that a test does not wait a minute.

@@ -301,6 +301,12 @@ public class CodePush implements ReactPackage {
     }
 
     void initializeUpdateAfterRestart() {
+        synchronized (CodePushUpdateManager.sInstallLock) {
+            registerStart();
+        }
+    }
+
+    private void registerStart() {
         mIsStartRegistered = true;
 
         // Reset the state which indicates that
@@ -312,6 +318,18 @@ public class CodePush implements ReactPackage {
             JSONObject packageMetadata = null;
 
             try {
+                String currentHash = mUpdateManager.getCurrentPackageHash();
+                if (!pendingUpdate.optString(CodePushConstants.PENDING_UPDATE_HASH_KEY).equals(currentHash)) {
+                    CodePushUtils.log("The process ended before the pending update was installed.");
+                    mSettingsManager.restoreReplacedUpdate();
+                    pendingUpdate = mSettingsManager.getPendingUpdate();
+                    if (pendingUpdate == null
+                            || !pendingUpdate.optString(CodePushConstants.PENDING_UPDATE_HASH_KEY).equals(currentHash)) {
+                        mSettingsManager.removePendingUpdate();
+                        return;
+                    }
+                }
+
                 packageMetadata = this.mUpdateManager.getCurrentPackage();
             } catch (CodePushMalformedDataException e) {
                 // We need to recover the app in case 'codepush.json' is corrupted

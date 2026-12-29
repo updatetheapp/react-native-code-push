@@ -193,6 +193,41 @@ public class SettingsManager {
         }
     }
 
+    // Before the package is switched, so that an update never runs without a record. The record of the update
+    // that waited or was loading until now goes along, for the case that the switch does not happen.
+    public void savePendingUpdateBeforeInstall(String packageHash) {
+        synchronized (sPendingUpdateLock) {
+            JSONObject replaced = getPendingUpdate();
+            savePendingUpdate(packageHash, /* isLoading */false);
+            if (replaced == null) {
+                return;
+            }
+
+            replaced.remove(CodePushConstants.PENDING_UPDATE_REPLACES_KEY);
+            JSONObject pendingUpdate = getPendingUpdate();
+            try {
+                pendingUpdate.put(CodePushConstants.PENDING_UPDATE_REPLACES_KEY, replaced);
+                mSettings.edit().putString(CodePushConstants.PENDING_UPDATE_KEY, pendingUpdate.toString()).commit();
+            } catch (JSONException e) {
+                // Should not happen.
+                throw new CodePushUnknownException("Unable to save pending update.", e);
+            }
+        }
+    }
+
+    // The package was not switched: the record from before the install comes back as it was.
+    public void restoreReplacedUpdate() {
+        synchronized (sPendingUpdateLock) {
+            JSONObject pendingUpdate = getPendingUpdate();
+            JSONObject replaced = pendingUpdate == null ? null : pendingUpdate.optJSONObject(CodePushConstants.PENDING_UPDATE_REPLACES_KEY);
+            if (replaced == null) {
+                removePendingUpdate();
+            } else {
+                mSettings.edit().putString(CodePushConstants.PENDING_UPDATE_KEY, replaced.toString()).commit();
+            }
+        }
+    }
+
     // Remembers if the user left the app while a new update was loading. No-op when none is loading.
     public void setLoadingUpdateInterrupted(boolean isInterrupted) {
         setLoadingUpdateFlag(CodePushConstants.PENDING_UPDATE_IS_INTERRUPTED_KEY, isInterrupted);

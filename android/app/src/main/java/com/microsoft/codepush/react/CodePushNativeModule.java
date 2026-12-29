@@ -574,13 +574,20 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
             @Override
             protected Void doInBackground(Void... params) {
                 try {
-                    mUpdateManager.installPackage(CodePushUtils.convertReadableToJsonObject(updatePackage), mSettingsManager.isPendingUpdate(null));
-
                     String pendingHash = CodePushUtils.tryGetString(updatePackage, CodePushConstants.PACKAGE_HASH_KEY);
                     if (pendingHash == null) {
                         throw new CodePushUnknownException("Update package to be installed has no hash.");
-                    } else {
-                        mSettingsManager.savePendingUpdate(pendingHash, /* isLoading */false);
+                    }
+
+                    synchronized (CodePushUpdateManager.sInstallLock) {
+                        boolean removePendingUpdate = mSettingsManager.isPendingUpdate(null);
+                        mSettingsManager.savePendingUpdateBeforeInstall(pendingHash);
+                        try {
+                            mUpdateManager.installPackage(CodePushUtils.convertReadableToJsonObject(updatePackage), removePendingUpdate);
+                        } catch (RuntimeException e) {
+                            mSettingsManager.restoreReplacedUpdate();
+                            throw e;
+                        }
                     }
 
                     // Stored on the native module instead of relying on a closure below, because the
