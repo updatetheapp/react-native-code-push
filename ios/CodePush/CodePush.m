@@ -57,6 +57,7 @@ static NSString *const PendingUpdateHashKey = @"hash";
 static NSString *const PendingUpdateIsLoadingKey = @"isLoading";
 static NSString *const PendingUpdateIsInterruptedKey = @"isInterrupted";
 static NSString *const PendingUpdateIsRetriedKey = @"isRetried";
+static NSString *const PendingUpdateConfirmedBeforeLoadingKey = @"confirmedBeforeLoading";
 static NSString *const PendingUpdateStartsWithoutScreenKey = @"startsWithoutScreen";
 
 // So many starts of an update may end without a screen before they count like a start with one.
@@ -808,6 +809,25 @@ static NSString *const LatestRollbackCountKey = @"count";
 }
 
 /*
+ * After notifyAppReady, JS does not see the waiting update as pending any more. Otherwise the next sync would
+ * return UPDATE_INSTALLED again, and an app can reload on that. A restart and the rollback still use the record.
+ */
++ (void)hidePendingUpdate
+{
+    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+    NSMutableDictionary *pendingUpdate = [[preferences objectForKey:PendingUpdateKey] mutableCopy];
+    pendingUpdate[PendingUpdateConfirmedBeforeLoadingKey] = @YES;
+    [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
+    [preferences synchronize];
+}
+
++ (BOOL)isPendingUpdateHidden
+{
+    NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+    return [pendingUpdate[PendingUpdateConfirmedBeforeLoadingKey] boolValue];
+}
+
+/*
  * This method is used to register the fact that a pending
  * update succeeded and therefore can be removed.
  */
@@ -1055,7 +1075,8 @@ RCT_EXPORT_METHOD(getUpdateMetadata:(CodePushUpdateState)updateState
     }
 
     // We have a CodePush update, so let's see if it's currently in a pending state.
-    BOOL currentUpdateIsPending = [[self class] isPendingUpdate:[package objectForKey:PackageHashKey]];
+    BOOL currentUpdateIsPending = [[self class] isPendingUpdate:[package objectForKey:PackageHashKey]] &&
+                                  ![[self class] isPendingUpdateHidden];
 
     if (updateState == CodePushUpdateStatePending && !currentUpdateIsPending) {
         // The caller wanted a pending update
@@ -1188,7 +1209,9 @@ RCT_EXPORT_METHOD(notifyApplicationReady:(RCTPromiseResolveBlock)resolve
 {
     // If the installed update waits for the next restart, the bundle before it calls this. It cannot
     // confirm an update that did not run yet, because that would switch off the rollback for it.
-    if (![CodePush isPendingUpdate:nil]) {
+    if ([CodePush isPendingUpdate:nil]) {
+        [CodePush hidePendingUpdate];
+    } else {
         [CodePush removePendingUpdate];
     }
     resolve(nil);

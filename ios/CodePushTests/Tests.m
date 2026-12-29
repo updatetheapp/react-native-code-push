@@ -379,6 +379,31 @@ TEST(waitingUpdateKeepsItsRollbackProtection)
     CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
 }
 
+static NSDictionary *metadata(CodePushUpdateState state)
+{
+    __block NSDictionary *result;
+    call(^{ [module getUpdateMetadata:state resolver:^(id package) { result = package; } rejecter:ignoreError]; });
+    return result;
+}
+
+// sync() returns UPDATE_INSTALLED as long as the update is shown as pending, and an app can reload on that.
+TEST(waitingUpdateIsNotShownAsPendingAfterTheConfirmation)
+{
+    install(@"new", CodePushInstallModeOnNextRestart);
+    CHECK([metadata(CodePushUpdateStateLatest)[@"isPending"] boolValue], @"The installed update is not pending");
+    confirm();
+    CHECK(![metadata(CodePushUpdateStateLatest)[@"isPending"] boolValue], @"The update is still shown as pending");
+    CHECK(!metadata(CodePushUpdateStatePending), @"There is still a pending update");
+
+    install(@"newer", CodePushInstallModeOnNextRestart);
+    CHECK([metadata(CodePushUpdateStateLatest)[@"isPending"] boolValue], @"The next update is not pending");
+    confirm();
+    call(^{ [module restartApp:YES resolve:ignoreResult rejecter:ignoreError]; });
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"newer"], @"Runs %@", runningBundle());
+}
+
 TEST(updateThatRunsIsConfirmed)
 {
     if (launchNumber() == 0) {
