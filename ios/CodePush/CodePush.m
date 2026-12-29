@@ -17,7 +17,7 @@
 
 #import "CodePush.h"
 
-@interface CodePush () <RCTBridgeModule, RCTFrameUpdateObserver>
+@interface CodePush () <RCTBridgeModule>
 @end
 
 @implementation CodePush {
@@ -28,11 +28,6 @@
     CodePushInstallMode _installMode;
     NSTimer *_appSuspendTimer;
 
-    // Used to coordinate the dispatching of download progress events to JS.
-    long long _latestExpectedContentLength;
-    long long _latestReceivedConentLength;
-    BOOL _didUpdateProgress;
-    
     BOOL _allowed;
     BOOL _restartInProgress;
     NSMutableArray *_restartQueue;
@@ -44,6 +39,9 @@ RCT_EXPORT_MODULE()
 
 // These constants represent emitted events
 static NSString *const DownloadProgressEvent = @"CodePushDownloadProgress";
+
+// The network can report progress hundreds of times per second. JS gets at most one event per frame.
+static const NSTimeInterval DownloadProgressInterval = 1.0 / 60;
 
 // These constants represent valid deployment statuses
 static NSString *const DeploymentFailed = @"DeploymentFailed";
@@ -311,18 +309,6 @@ static NSString *const LatestRollbackCountKey = @"count";
 
 @synthesize bundleManager = _bundleManager;
 @synthesize methodQueue = _methodQueue;
-@synthesize pauseCallback = _pauseCallback;
-@synthesize paused = _paused;
-
-- (void)setPaused:(BOOL)paused
-{
-    if (_paused != paused) {
-        _paused = paused;
-        if (_pauseCallback) {
-            _pauseCallback();
-        }
-    }
-}
 
 /*
  * This method is used to clear updates that are installed
@@ -381,14 +367,15 @@ static NSString *const LatestRollbackCountKey = @"count";
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
-- (void)dispatchDownloadProgressEvent {
+- (void)dispatchDownloadProgressEvent:(long long)expectedContentLength
+                        receivedBytes:(long long)receivedContentLength {
   // Notify the script-side about the progress
   [self sendEventWithName:DownloadProgressEvent
                      body:@{
                        @"totalBytes" : [NSNumber
-                           numberWithLongLong:_latestExpectedContentLength],
+                           numberWithLongLong:expectedContentLength],
                        @"receivedBytes" : [NSNumber
-                           numberWithLongLong:_latestReceivedConentLength]
+                           numberWithLongLong:receivedContentLength]
                      }];
 }
 
@@ -462,7 +449,6 @@ static NSString *const LatestRollbackCountKey = @"count";
 #ifdef DEBUG
     [self clearDebugUpdates];
 #endif
-    self.paused = YES;
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
     NSDictionary *pendingUpdate = [preferences objectForKey:PendingUpdateKey];
     if (pendingUpdate) {
@@ -932,12 +918,10 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
                                 forKey:BinaryBundleDateKey];
     }
 
-    if (notifyProgress) {
-        // Set up and unpause the frame observer so that it can emit
-        // progress events every frame if the progress is updated.
-        _didUpdateProgress = NO;
-        self.paused = NO;
-    }
+    // The time is measured here, because in the New Architecture React Native does not call a frame observer.
+    // All callbacks run on the method queue.
+    __block CFAbsoluteTime lastProgressTime = 0;
+    __block dispatch_block_t waitingProgressEvent = nil;
 
     NSString * publicKey = [[CodePushConfig current] publicKey];
 
@@ -948,21 +932,28 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
         operationQueue:_methodQueue
         // The download is progressing forward
         progressCallback:^(long long expectedContentLength, long long receivedContentLength) {
-            // Update the download progress so that the frame observer can notify the JS side
-            _latestExpectedContentLength = expectedContentLength;
-            _latestReceivedConentLength = receivedContentLength;
-            _didUpdateProgress = YES;
-
-            // If the download is completed, stop observing frame
-            // updates and synchronously send the last event.
-            if (expectedContentLength == receivedContentLength) {
-                _didUpdateProgress = NO;
-                self.paused = YES;
-                [self dispatchDownloadProgressEvent];
+            dispatch_block_t progressEvent = ^{
+                [self dispatchDownloadProgressEvent:expectedContentLength receivedBytes:receivedContentLength];
+            };
+            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+            BOOL isCompleted = expectedContentLength == receivedContentLength;
+            // The clock of the device can be set back during a download.
+            BOOL isNextFrame = fabs(now - lastProgressTime) >= DownloadProgressInterval;
+            if (isCompleted || (notifyProgress && isNextFrame)) {
+                lastProgressTime = now;
+                waitingProgressEvent = nil;
+                progressEvent();
+            } else if (notifyProgress) {
+                waitingProgressEvent = progressEvent;
             }
         }
         // The download completed
         doneCallback:^{
+            // Without a known length no event is the completed one, so the last one can still wait.
+            if (waitingProgressEvent) {
+                waitingProgressEvent();
+            }
+
             NSError *err;
             NSDictionary *newPackage = [CodePushPackage getPackage:mutableUpdatePackage[PackageHashKey] error:&err];
 
@@ -976,10 +967,6 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
             if ([CodePushErrorUtils isCodePushError:err]) {
                 [CodePush saveFailedUpdate:mutableUpdatePackage];
             }
-
-            // Stop observing frame updates if the download fails.
-            _didUpdateProgress = NO;
-            self.paused = YES;
             reject([NSString stringWithFormat: @"%lu", (long)err.code], err.localizedDescription, err);
         }];
 }
@@ -1323,18 +1310,6 @@ RCT_EXPORT_METHOD(recordStatusReported:(NSDictionary *)statusReport)
 RCT_EXPORT_METHOD(saveStatusReportForRetry:(NSDictionary *)statusReport)
 {
     [CodePushTelemetryManager saveStatusReportForRetry:statusReport];
-}
-
-#pragma mark - RCTFrameUpdateObserver Methods
-
-- (void)didUpdateFrame:(RCTFrameUpdate *)update
-{
-    if (!_didUpdateProgress) {
-        return;
-    }
-
-    [self dispatchDownloadProgressEvent];
-    _didUpdateProgress = NO;
 }
 
 @end

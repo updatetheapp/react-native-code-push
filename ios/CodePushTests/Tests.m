@@ -265,6 +265,58 @@ TEST(otherLengthDoesNotStopTheApp)
     CHECK(isDone, @"The download was not accepted");
 }
 
+#pragma mark - Download progress
+
+static void serve(int count, NSTimeInterval delay, BOOL hasLength)
+{
+    NSMutableArray *chunks = [NSMutableArray new];
+    for (int i = 0; i < count; i++) {
+        [chunks addObject:bytes(100)];
+    }
+    serverChunks = chunks;
+    serverDelay = delay;
+    serverHeaders = hasLength ? @{ @"Content-Length": @(count * 100).stringValue } : nil;
+}
+
+// In the New Architecture React Native does not call didUpdateFrame. Nothing calls it here either.
+TEST(progressArrivesDuringTheDownload)
+{
+    serve(10, 0.03, YES);
+    download(@"hash", YES);
+    CHECK(progressEvents.count >= 5, @"%lu events", progressEvents.count);
+    long long last = 0;
+    for (NSDictionary *event in progressEvents) {
+        CHECK([event[@"totalBytes"] longLongValue] == 1000, @"%@", event);
+        CHECK([event[@"receivedBytes"] longLongValue] > last, @"%@ after %lld", event, last);
+        last = [event[@"receivedBytes"] longLongValue];
+    }
+    CHECK(last == 1000, @"The last event has %lld bytes", last);
+}
+
+TEST(manyChunksDoNotMakeManyEvents)
+{
+    serve(1000, 0, YES);
+    NSDate *start = [NSDate date];
+    download(@"hash", YES);
+    NSUInteger frames = -start.timeIntervalSinceNow * 60;
+    CHECK(progressEvents.count <= frames + 2, @"%lu events in %lu frames", progressEvents.count, frames);
+    CHECK([progressEvents.lastObject[@"receivedBytes"] longLongValue] == 100000, @"%@", progressEvents.lastObject);
+}
+
+TEST(lastProgressArrivesWithoutAKnownLength)
+{
+    serve(1000, 0, NO);
+    download(@"hash", YES);
+    CHECK([progressEvents.lastObject[@"receivedBytes"] longLongValue] == 100000, @"%@", progressEvents.lastObject);
+}
+
+TEST(noProgressWhenNobodyAsksForIt)
+{
+    serve(5, 0.03, YES);
+    download(@"hash", NO);
+    CHECK(progressEvents.count <= 1, @"%lu events", progressEvents.count);
+}
+
 #pragma mark - Restart
 
 TEST(queuedRestartWithoutAnUpdateIsDone)
