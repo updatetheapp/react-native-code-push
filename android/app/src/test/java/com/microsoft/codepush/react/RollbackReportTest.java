@@ -15,6 +15,9 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 
 public class RollbackReportTest {
     @Rule
@@ -123,6 +126,50 @@ public class RollbackReportTest {
         assertEquals("1.1.0", report.getString("appVersion"));
         app.module.recordStatusReported(report);
         assertBroken(statusReport());
+    }
+
+    @Test
+    public void twoRefusedReportsTakeTurns() throws IOException {
+        rollBack("second");
+
+        List<String> sent = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            ReadableMap report = statusReport();
+            sent.add(report.getMap("package").getString("packageHash"));
+            app.module.saveStatusReportForRetry(report);
+            startTheAppAgain();
+        }
+
+        assertEquals(Arrays.asList("broken", "second", "broken", "second"), sent);
+    }
+
+    // For example an app without a deployment key: the report of its version fails each time.
+    @Test
+    public void aRefusedReportOfTheAppVersionDoesNotBlockARollback() {
+        CodePush.overrideAppVersion("1.1.0");
+        List<Boolean> isRollback = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            ReadableMap report = statusReport();
+            isRollback.add(report.hasKey("package"));
+            app.module.saveStatusReportForRetry(report);
+            startTheAppAgain();
+        }
+
+        assertEquals(Arrays.asList(true, false, true, false), isRollback);
+    }
+
+    private void rollBack(String hash) throws IOException {
+        app.download(hash);
+        app.install(hash, CodePushInstallMode.ON_NEXT_RESTART, 0);
+        app.codePush.initializeUpdateAfterRestart();
+        app.settings.setLoadingUpdateHadScreen();
+        startTheAppAgain();
+        assertTrue(app.settings.isFailedHash(hash));
+    }
+
+    private void startTheAppAgain() {
+        app.startAgain();
+        CodePush.getJSBundleFile();
     }
 
     private void assertBroken(ReadableMap report) {

@@ -565,60 +565,39 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         asyncTask.executeOnExecutor(AsyncTask.THREAD_POOL_EXECUTOR);
     }
 
+    // Null when there is nothing to report.
+    private WritableMap getReportOfRunningVersion() {
+        if (mCodePush.didUpdate()) {
+            JSONObject currentPackage = mUpdateManager.getCurrentPackage();
+            return currentPackage == null
+                    ? null
+                    : mTelemetryManager.getUpdateReport(CodePushUtils.convertJsonObjectToWritable(currentPackage));
+        }
+        if (mCodePush.isRunningBinaryVersion()) {
+            return mTelemetryManager.getBinaryUpdateReport(mCodePush.getAppVersion());
+        }
+        return mTelemetryManager.getRetryStatusReport();
+    }
+
     @ReactMethod
     public void getNewStatusReport(final Promise promise) {
         AsyncTask<Void, Void, Void> asyncTask = new AsyncTask<Void, Void, Void>() {
             @Override
             protected Void doInBackground(Void... params) {
                 try {
-                    if (mCodePush.needToReportRollback()) {
-                        mCodePush.setNeedToReportRollback(false);
-                        WritableMap failedStatusReport = mTelemetryManager.getNewestRollbackReport();
-                        if (failedStatusReport != null) {
-                            promise.resolve(failedStatusReport);
-                            return null;
-                        }
-                    } else if (mCodePush.didUpdate()) {
-                        JSONObject currentPackage = mUpdateManager.getCurrentPackage();
-                        if (currentPackage != null) {
-                            WritableMap newPackageStatusReport = mTelemetryManager.getUpdateReport(CodePushUtils.convertJsonObjectToWritable(currentPackage));
-                            if (newPackageStatusReport != null) {
-                                promise.resolve(newPackageStatusReport);
-                                return null;
-                            }
-                        }
-                    }
+                    // The report of a first run exists only in this process, so it comes before an older rollback.
+                    boolean isRollbackFirst = mCodePush.needToReportRollback()
+                            || (!mCodePush.didUpdate() && !mTelemetryManager.didLastRollbackReportFail());
+                    mCodePush.setNeedToReportRollback(false);
 
-                    // After the report of a first run, which exists only in this process.
-                    WritableMap olderRollbackReport = mTelemetryManager.getNextRollbackReport(false);
-                    if (olderRollbackReport != null) {
-                        promise.resolve(olderRollbackReport);
-                        return null;
+                    WritableMap statusReport = isRollbackFirst ? mTelemetryManager.getNextRollbackReport() : null;
+                    if (statusReport == null) {
+                        statusReport = getReportOfRunningVersion();
                     }
-
-                    if (mCodePush.didUpdate()) {
-                        // Reported already.
-                    } else if (mCodePush.isRunningBinaryVersion()) {
-                        WritableMap newAppVersionStatusReport = mTelemetryManager.getBinaryUpdateReport(mCodePush.getAppVersion());
-                        if (newAppVersionStatusReport != null) {
-                            promise.resolve(newAppVersionStatusReport);
-                            return null;
-                        }
-                    } else {
-                        WritableMap retryStatusReport = mTelemetryManager.getRetryStatusReport();
-                        if (retryStatusReport != null) {
-                            promise.resolve(retryStatusReport);
-                            return null;
-                        }
+                    if (statusReport == null) {
+                        statusReport = mTelemetryManager.getNextRollbackReport();
                     }
-
-                    WritableMap failedRollbackReport = mTelemetryManager.getNextRollbackReport(true);
-                    if (failedRollbackReport != null) {
-                        promise.resolve(failedRollbackReport);
-                        return null;
-                    }
-                    
-                    promise.resolve("");
+                    promise.resolve(statusReport == null ? "" : statusReport);
                 } catch (Exception e) {
                     // Not only the known types: an exception that leaves this task stops the app.
                     CodePushUtils.log(e);
