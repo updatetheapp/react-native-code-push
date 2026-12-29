@@ -438,6 +438,15 @@ static NSString *const LatestRollbackCountKey = @"count";
                                selector:@selector(loadingUpdateWasResumed)
                                    name:UIApplicationDidBecomeActiveNotification
                                  object:nil];
+
+        // An update can be installed when the app is already in the background, so the time is needed before.
+        [notificationCenter addObserver:self
+                               selector:@selector(rememberResignTime)
+                                   name:UIApplicationWillResignActiveNotification
+                                 object:nil];
+        if (RCTSharedApplication().applicationState == UIApplicationStateBackground) {
+            [self rememberResignTime];
+        }
     }
 
     return self;
@@ -888,9 +897,9 @@ static NSString *const LatestRollbackCountKey = @"count";
 }
 
 // Determine how long the app was in the background
-- (int)getDurationInBackground
+- (NSTimeInterval)getDurationInBackground
 {
-    int duration = 0;
+    NSTimeInterval duration = 0;
     if (_lastResignedDate) {
         duration = [[NSDate date] timeIntervalSinceDate:_lastResignedDate];
     }
@@ -900,12 +909,19 @@ static NSString *const LatestRollbackCountKey = @"count";
 
 #pragma mark - Application lifecycle event handlers
 
+- (void)rememberResignTime
+{
+    // Save the current time so that when the app is later
+    // resumed, we can detect how long it was in the background.
+    _lastResignedDate = [NSDate date];
+}
+
 // These three handlers will only be registered when there is
 // a resume-based update still pending installation.
 - (void)applicationDidBecomeActive
 {
     if (_installMode == CodePushInstallModeOnNextSuspend) {
-        int durationInBackground = [self getDurationInBackground];
+        NSTimeInterval durationInBackground = [self getDurationInBackground];
         // We shouldn't use loadBundle in this case, because _appSuspendTimer will call loadBundleOnTick.
         // We should cancel timer for _appSuspendTimer because otherwise, we would call loadBundle two times.
         if (durationInBackground < _minimumBackgroundDuration) {
@@ -918,7 +934,7 @@ static NSString *const LatestRollbackCountKey = @"count";
 - (void)applicationWillEnterForeground
 {
     if (_installMode == CodePushInstallModeOnNextResume) {
-        int durationInBackground = [self getDurationInBackground];
+        NSTimeInterval durationInBackground = [self getDurationInBackground];
         if (durationInBackground >= _minimumBackgroundDuration) {
             [self restartAppInternal:NO];
         }
@@ -927,16 +943,28 @@ static NSString *const LatestRollbackCountKey = @"count";
 
 - (void)applicationWillResignActive
 {
-    // Save the current time so that when the app is later
-    // resumed, we can detect how long it was in the background.
-    _lastResignedDate = [NSDate date];
+    [self startSuspendTimerWithDelay:_minimumBackgroundDuration];
+}
 
+- (void)startSuspendTimerWithDelay:(NSTimeInterval)delay
+{
     if (_installMode == CodePushInstallModeOnNextSuspend && [[self class] isPendingUpdate:nil]) {
-        _appSuspendTimer = [NSTimer scheduledTimerWithTimeInterval:_minimumBackgroundDuration
+        [_appSuspendTimer invalidate];
+        _appSuspendTimer = [NSTimer scheduledTimerWithTimeInterval:delay
                                                          target:self
                                                        selector:@selector(loadBundleOnTick:)
                                                        userInfo:nil
                                                         repeats:NO];
+    }
+}
+
+/*
+ * The app can already be in the background when the update is installed. Then only the rest of the time is left.
+ */
+- (void)startSuspendTimerInBackground
+{
+    if (RCTSharedApplication().applicationState == UIApplicationStateBackground) {
+        [self startSuspendTimerWithDelay:MAX(0, _minimumBackgroundDuration - [self getDurationInBackground])];
     }
 }
 
@@ -1184,6 +1212,10 @@ RCT_EXPORT_METHOD(installUpdate:(NSDictionary*)updatePackage
 
                 _hasResumeListener = YES;
             }
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self startSuspendTimerInBackground];
+            });
         }
 
         // Signal to JS that the update has been applied.

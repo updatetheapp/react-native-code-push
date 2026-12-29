@@ -406,6 +406,102 @@ TEST(noProgressWhenNobodyAsksForIt)
     CHECK(progressEvents.count <= 1, @"%lu events", progressEvents.count);
 }
 
+#pragma mark - Time in the background
+
+static void leaveApp(void)
+{
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationWillResignActiveNotification object:RCTSharedApplication()];
+    RCTSharedApplication().applicationState = UIApplicationStateBackground;
+}
+
+static void openApp(void)
+{
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationWillEnterForegroundNotification object:RCTSharedApplication()];
+    RCTSharedApplication().applicationState = UIApplicationStateActive;
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidBecomeActiveNotification object:RCTSharedApplication()];
+    settle();
+}
+
+static void installAfter(NSString *hash, CodePushInstallMode mode, int seconds)
+{
+    install(hash, CodePushInstallModeOnNextRestart); // Puts the files on the disk.
+    call(^{ [module installUpdate:package(hash) installMode:mode minimumBackgroundDuration:seconds resolver:ignoreResult rejecter:ignoreError]; });
+    settle();
+}
+
+static void pass(NSTimeInterval seconds)
+{
+    waitUntil(^{ return NO; }, seconds);
+}
+
+TEST(timeBeforeTheInstallCountsOnResume)
+{
+    leaveApp();
+    pass(1.1);
+    installAfter(@"new", CodePushInstallModeOnNextResume, 1);
+    CHECK(reloads == 0, @"Restarted in the background");
+    openApp();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+TEST(shortTimeInTheBackgroundDoesNotRestart)
+{
+    leaveApp();
+    installAfter(@"new", CodePushInstallModeOnNextResume, 5);
+    openApp();
+    CHECK(reloads == 0, @"%d restarts", reloads);
+}
+
+TEST(earlierTimeInTheBackgroundDoesNotCount)
+{
+    leaveApp();
+    pass(1.1);
+    openApp();
+    installAfter(@"new", CodePushInstallModeOnNextResume, 1);
+    leaveApp();
+    openApp();
+    CHECK(reloads == 0, @"%d restarts", reloads);
+}
+
+TEST(installInTheBackgroundRestartsThereAfterTheRestOfTheTime)
+{
+    leaveApp();
+    pass(0.7);
+    installAfter(@"new", CodePushInstallModeOnNextSuspend, 1);
+    CHECK(reloads == 0, @"Restarted too early");
+    pass(0.5);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+TEST(openingTheAppStopsTheRestartInTheBackground)
+{
+    leaveApp();
+    installAfter(@"new", CodePushInstallModeOnNextSuspend, 1);
+    openApp();
+    pass(1.2);
+    CHECK(reloads == 0, @"%d restarts", reloads);
+}
+
+TEST(installInTheForegroundDoesNotRestart)
+{
+    leaveApp();
+    openApp();
+    installAfter(@"new", CodePushInstallModeOnNextSuspend, 0);
+    pass(0.3);
+    CHECK(reloads == 0, @"%d restarts", reloads);
+}
+
+TEST(startInTheBackgroundCountsAsTimeInTheBackground)
+{
+    if (launchNumber() == 0) {
+        launchAgain(UIApplicationStateBackground);
+    }
+    pass(1.1);
+    installAfter(@"new", CodePushInstallModeOnNextResume, 1);
+    openApp();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
 #pragma mark - Restart
 
 TEST(queuedRestartWithoutAnUpdateIsDone)
