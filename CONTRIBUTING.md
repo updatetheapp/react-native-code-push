@@ -39,10 +39,6 @@ The tests are in `android/app/src/test`. They need a React Native app around the
 
 There are no unit tests for iOS or for the JavaScript code.
 
-## Old end-to-end tests
-
-The folders `test` and `code-push-plugin-testing-framework` and the `npm run test` commands come from Microsoft's 9.0.1. They make an app with React Native 0.71.3 and start emulators. They were not changed for this fork, so a pull request does not need them.
-
 ## Pull requests
 
 * Make the pull request against `master`, with one topic.
