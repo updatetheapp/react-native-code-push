@@ -16,13 +16,14 @@ function toCommonJs(source) {
 // fakes: the modules by name, globals: for example fetch.
 function load(file, fakes = {}, globals = {}) {
   const cache = {};
+  const modules = { "react-native": { Platform: { OS: "android" } }, ...fakes };
   const context = vm.createContext({ console: { log() {} }, setTimeout, clearTimeout, AbortController, ...globals });
 
   const loadFile = (fullPath) => {
     if (!cache[fullPath]) {
       const module = cache[fullPath] = { exports: {} };
       const requireFrom = (name) => {
-        if (name in fakes) return fakes[name];
+        if (name in modules) return modules[name];
         const target = path.resolve(path.dirname(fullPath), name);
         return name.endsWith(".json") ? require(target) : loadFile(target + ".js");
       };

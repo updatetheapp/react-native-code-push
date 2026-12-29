@@ -1,3 +1,4 @@
+const { Platform } = require("react-native");
 const packageJson = require("./package.json");
 
 // On Android fetch has no limit of its own. A dead connection would keep sync() busy until the process ends.
@@ -31,7 +32,7 @@ module.exports = {
         signal: abortController ? abortController.signal : undefined
       });
 
-      return { statusCode: response.status, body: await response.text() };
+      return { statusCode: response.status, body: needsBody(verb) ? await response.text() : "" };
     };
 
     let timeout;
@@ -52,6 +53,13 @@ module.exports = {
     }
   }
 };
+
+// Only the update check (GET) uses the answer, a report (POST) needs the status.
+// On iOS text() calls a native module of React Native, and this call crashes the app when it runs
+// while the app restarts for an update. The download report is often answered at that moment.
+function needsBody(verb) {
+  return Platform.OS !== "ios" || getHttpMethodName(verb) === "GET";
+}
 
 // Null when it does not work in this app. The time limit does not need it.
 function createAbortController() {
