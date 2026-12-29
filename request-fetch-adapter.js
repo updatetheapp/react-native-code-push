@@ -1,5 +1,8 @@
 const packageJson = require("./package.json");
 
+// On Android fetch has no limit of its own. A dead connection would keep sync() busy until the process ends.
+const REQUEST_TIMEOUT_MILLIS = 60 * 1000;
+
 module.exports = {
   async request(verb, url, requestBody, callback) {
     if (typeof requestBody === "function") {
@@ -19,21 +22,45 @@ module.exports = {
       requestBody = JSON.stringify(requestBody);
     }
 
-    try {
+    const abortController = createAbortController();
+    const send = async () => {
       const response = await fetch(url, {
         method: getHttpMethodName(verb),
         headers: headers,
-        body: requestBody
+        body: requestBody,
+        signal: abortController ? abortController.signal : undefined
       });
 
-      const statusCode = response.status;
-      const body = await response.text();
-      callback(null, { statusCode, body });
+      return { statusCode: response.status, body: await response.text() };
+    };
+
+    let timeout;
+    // Not only the signal, because an app can have its own fetch that ignores it.
+    const timeLimit = new Promise((resolve, reject) => {
+      timeout = setTimeout(() => {
+        reject(new Error(`The server did not answer within ${REQUEST_TIMEOUT_MILLIS / 1000} seconds.`));
+        abortController && abortController.abort();
+      }, REQUEST_TIMEOUT_MILLIS);
+    });
+
+    try {
+      callback(null, await Promise.race([send(), timeLimit]));
     } catch (err) {
       callback(err);
+    } finally {
+      clearTimeout(timeout);
     }
   }
 };
+
+// Null when it does not work in this app. The time limit does not need it.
+function createAbortController() {
+  try {
+    return new AbortController();
+  } catch (e) {
+    return null;
+  }
+}
 
 function getHttpMethodName(verb) {
   // Note: This should stay in sync with the enum definition in

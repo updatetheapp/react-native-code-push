@@ -103,6 +103,7 @@
 @property (copy) NSString *deploymentKey;
 @property (copy) NSString *serverURL;
 @property (copy) NSString *publicKey;
+@property (readonly) BOOL verifiesUpdateHash;
 
 + (instancetype)current;
 
@@ -177,6 +178,10 @@ failCallback:(void (^)(NSError *err))failCallback;
 + (NSDictionary *)getRollbackReport:(NSDictionary *)lastFailedPackage;
 + (NSDictionary *)getUpdateReport:(NSDictionary *)currentPackage;
 + (void)recordStatusReported:(NSDictionary *)statusReport;
++ (void)saveRollbackReport:(NSDictionary *)failedPackage;
++ (NSDictionary *)getSavedRollbackReport;
++ (BOOL)didLastRollbackReportFail;
++ (BOOL)hasSavedRollbackReport:(NSString *)packageHash;
 + (void)saveStatusReportForRetry:(NSDictionary *)statusReport;
 
 @end
@@ -203,6 +208,12 @@ failCallback:(void (^)(NSError *err))failCallback;
 + (BOOL)verifyFolderHash:(NSString *)finalUpdateFolder
                    expectedHash:(NSString *)expectedHash
                           error:(NSError **)error;
+
+// The hash that the CLI and the server compute for a release with more than one file.
++ (NSString *)computeHashForFolder:(NSString *)folderPath
+                             error:(NSError **)error;
+
++ (NSString *)computeHashForData:(NSData *)inputData;
 
 // remove BEGIN / END tags and line breaks from public key string
 + (NSString *)getKeyValueFromPublicKeyString:(NSString *)publicKeyString;

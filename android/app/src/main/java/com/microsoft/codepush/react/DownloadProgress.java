@@ -1,7 +1,7 @@
 package com.microsoft.codepush.react;
 
+import com.facebook.react.bridge.Arguments;
 import com.facebook.react.bridge.WritableMap;
-import com.facebook.react.bridge.WritableNativeMap;
 
 class DownloadProgress {
     private long mTotalBytes;
@@ -13,7 +13,7 @@ class DownloadProgress {
     }
 
     public WritableMap createWritableMap() {
-        WritableMap map = new WritableNativeMap();
+        WritableMap map = Arguments.createMap();
         if (mTotalBytes < Integer.MAX_VALUE) {
             map.putInt("totalBytes", (int) mTotalBytes);
             map.putInt("receivedBytes", (int) mReceivedBytes);
@@ -22,6 +22,10 @@ class DownloadProgress {
             map.putDouble("receivedBytes", mReceivedBytes);
         }
         return map;
+    }
+
+    public long getReceivedBytes() {
+        return mReceivedBytes;
     }
 
     public boolean isCompleted() {

@@ -18,7 +18,14 @@ import javax.net.ssl.HttpsURLConnection;
 
 public class CodePushUpdateManager {
 
+    // Held while the record of the pending update and the current package do not fit together.
+    static final Object sInstallLock = new Object();
+
     private String mDocumentsDirectory;
+    private boolean mVerifyUpdateHash = false;
+
+    // Not private, so that a test does not wait a minute.
+    int mDownloadTimeoutMillis = CodePushConstants.DOWNLOAD_TIMEOUT_MILLIS;
 
     public CodePushUpdateManager(String documentsDirectory) {
         mDocumentsDirectory = documentsDirectory;
@@ -143,6 +150,23 @@ public class CodePushUpdateManager {
         }
     }
 
+    void setVerifyUpdateHash(boolean verifyUpdateHash) {
+        mVerifyUpdateHash = verifyUpdateHash;
+    }
+
+    // Some servers and older versions of the CLI send another hash, so by default the update is only logged.
+    private void checkHashOfFullUpdate(Runnable check) {
+        try {
+            check.run();
+        } catch (RuntimeException e) {
+            if (mVerifyUpdateHash) {
+                throw e;
+            }
+            CodePushUtils.log(e);
+            CodePushUtils.log("The hash of the update does not match its content. The update is installed, because CodePushVerifyUpdateHash is off.");
+        }
+    }
+
     public void downloadPackage(JSONObject updatePackage, String expectedBundleFileName,
                                 DownloadProgressCallback progressCallback,
                                 String stringPublicKey) throws IOException {
@@ -162,6 +186,7 @@ public class CodePushUpdateManager {
         BufferedOutputStream bout = null;
         File downloadFile = null;
         boolean isZip = false;
+        boolean isLengthUnknown = false;
 
         // Download the file while checking if it is a zip and notifying client of progress.
         try {
@@ -177,6 +202,9 @@ public class CodePushUpdateManager {
                 }
             }
 
+            // Without a limit a dead connection keeps sync() busy until the process ends.
+            connection.setConnectTimeout(mDownloadTimeoutMillis);
+            connection.setReadTimeout(mDownloadTimeoutMillis);
             connection.setRequestProperty("Accept-Encoding", "identity");
             bin = new BufferedInputStream(connection.getInputStream());
 
@@ -209,11 +237,16 @@ public class CodePushUpdateManager {
                 progressCallback.call(new DownloadProgress(totalBytes, receivedBytes));
             }
 
-            if (totalBytes != receivedBytes) {
+            // The length is -1 when the server or a proxy does not send it.
+            if (totalBytes >= 0 && totalBytes != receivedBytes) {
                 throw new CodePushUnknownException("Received " + receivedBytes + " bytes, expected " + totalBytes);
             }
 
             isZip = ByteBuffer.wrap(header).getInt() == 0x504b0304;
+            isLengthUnknown = totalBytes < 0;
+            if (isLengthUnknown && receivedBytes < header.length) {
+                throw new IOException("The download ended after " + receivedBytes + " bytes.");
+            }
         } catch (MalformedURLException e) {
             throw new CodePushMalformedDataException(downloadUrlString, e);
         } finally {
@@ -228,6 +261,10 @@ public class CodePushUpdateManager {
         }
 
         if (isZip) {
+            if (isLengthUnknown) {
+                FileUtils.checkZipIsWhole(downloadFile);
+            }
+
             // Unzip the downloaded file and then delete the zip
             String unzippedFolderPath = getUnzippedFolderPath();
             FileUtils.unzipFile(downloadFile, unzippedFolderPath);
@@ -292,6 +329,8 @@ public class CodePushUpdateManager {
                     } else {
                         if (isDiffUpdate) {
                             CodePushUpdateUtils.verifyFolderHash(newUpdateFolderPath, newUpdateHash);
+                        } else {
+                            checkHashOfFullUpdate(() -> CodePushUpdateUtils.verifyFolderHash(newUpdateFolderPath, newUpdateHash));
                         }
                     }
                 }
@@ -299,6 +338,9 @@ public class CodePushUpdateManager {
                 CodePushUtils.setJSONValueForKey(updatePackage, CodePushConstants.RELATIVE_BUNDLE_PATH_KEY, relativeBundlePath);
             }
         } else {
+            String downloadFilePath = downloadFile.getPath();
+            checkHashOfFullUpdate(() -> CodePushUpdateUtils.verifyFileHash(downloadFilePath, newUpdateHash));
+
             // File is a jsbundle, move it to a folder with the packageHash as its name
             FileUtils.moveFile(downloadFile, newUpdateFolderPath, expectedBundleFileName);
         }
