@@ -16,6 +16,7 @@
 #endif
 
 #import "CodePush.h"
+#import <objc/runtime.h>
 
 @interface CodePush () <RCTBridgeModule>
 @end
@@ -31,6 +32,9 @@
     BOOL _allowed;
     BOOL _restartInProgress;
     NSMutableArray *_restartQueue;
+
+    // Enough time has passed since the start, see isFirstScreenStarting.
+    BOOL _isStartOver;
 }
 
 RCT_EXPORT_MODULE()
@@ -90,6 +94,12 @@ static BOOL pendingUpdateWaitsForScreen = NO;
 // by a push message looks the same as a launch by the user, only the notifications after it are different.
 static BOOL sceneWasOnScreen = NO;
 
+// Whether React Native has shown content since the bundle was chosen the last time.
+static BOOL contentDidAppear = NO;
+
+// So long after the start of the JS, a restart does not wait for the first content any more.
+static const NSTimeInterval MaxWaitForFirstScreen = 2;
+
 // These values are used to save the NS bundle, name, extension and subdirectory
 // for the JS bundle in the binary.
 static NSBundle *bundleResourceBundle = nil;
@@ -109,6 +119,12 @@ static NSString *const LatestRollbackCountKey = @"count";
     if (self == [CodePush class]) {
         // Use the mainBundle by default.
         bundleResourceBundle = [NSBundle mainBundle];
+
+        // Not in init: JS can ask for the module when the content is already there.
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(contentDidAppear)
+                                                     name:RCTContentDidAppearNotification
+                                                   object:nil];
     }
 }
 
@@ -178,6 +194,7 @@ static NSString *const LatestRollbackCountKey = @"count";
 
     [self ensureBinaryBundleExists];
 
+    contentDidAppear = NO;
     BOOL isFirstBundleOfLaunch = isAppLaunch;
     isAppLaunch = NO;
     if (isFirstBundleOfLaunch && [self hasScenes]) {
@@ -434,9 +451,58 @@ static NSString *const LatestRollbackCountKey = @"count";
                                selector:@selector(loadingUpdateWasResumed)
                                    name:UIApplicationDidBecomeActiveNotification
                                  object:nil];
+        [notificationCenter addObserver:self
+                               selector:@selector(firstScreenDidStart)
+                                   name:RCTContentDidAppearNotification
+                                 object:nil];
+
+        __weak CodePush *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MaxWaitForFirstScreen * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf firstScreenDidStart];
+        });
     }
 
     return self;
+}
+
+- (void)invalidate
+{
+    // Another reload came first. The new module must not get a restart that waited in this one.
+    [_restartQueue removeAllObjects];
+    [super invalidate];
+}
+
++ (void)contentDidAppear
+{
+    contentDidAppear = YES;
+}
+
+/*
+ * In the New Architecture, React Native starts the first screen on other queues after the JS bundle ran.
+ * A reload at this moment takes away the instance that the start still uses, and the app crashes. React Native
+ * does not tell when the start is over. The first content comes after it, but an app can also show nothing
+ * for a long time, so there is a limit.
+ */
+- (BOOL)isFirstScreenStarting
+{
+    if (contentDidAppear || _isStartOver) {
+        return NO;
+    }
+
+    // By name, because newer versions of React Native do not have the bridge of the Old Architecture. The object
+    // that takes its place in the New Architecture is of another class.
+    Class bridgeClass = NSClassFromString(@"RCTBridge");
+    return !bridgeClass || ![object_getClass(super.bridge) isSubclassOfClass:bridgeClass];
+}
+
+- (void)firstScreenDidStart
+{
+    dispatch_async(_methodQueue ?: dispatch_get_main_queue(), ^{
+        self->_isStartOver = YES;
+        if (self->_allowed && !self->_restartInProgress) {
+            [self runNextQueuedRestart];
+        }
+    });
 }
 
 /*
@@ -981,6 +1047,10 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
         CPLog(@"Restart request queued until restarts are re-allowed.");
         [_restartQueue addObject:@(onlyIfUpdateIsPending)];
         return;
+    } else if ([self isFirstScreenStarting]) {
+        CPLog(@"Restart request queued until the first screen has started.");
+        [_restartQueue addObject:@(onlyIfUpdateIsPending)];
+        return;
     }
 
     _restartInProgress = YES;
@@ -991,6 +1061,11 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
     }
 
     _restartInProgress = NO;
+    [self runNextQueuedRestart];
+}
+
+- (void)runNextQueuedRestart
+{
     if ([_restartQueue count] > 0) {
         BOOL buf = [_restartQueue.firstObject boolValue];
         [_restartQueue removeObjectAtIndex:0];
@@ -1202,9 +1277,7 @@ RCT_EXPORT_METHOD(allow:(RCTPromiseResolveBlock)resolve
 
     if ([_restartQueue count] > 0) {
         CPLog(@"Executing pending restart.");
-        BOOL buf = [_restartQueue.firstObject boolValue];
-        [_restartQueue removeObjectAtIndex:0];
-        [self restartAppInternal:buf];
+        [self runNextQueuedRestart];
     }
 
     resolve(nil);

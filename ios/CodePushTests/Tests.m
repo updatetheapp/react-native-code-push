@@ -31,6 +31,7 @@ static const RCTPromiseRejectBlock ignoreError = ^(NSString *code, NSString *mes
 
 @implementation RCTEventEmitter
 @synthesize bundleManager = _bundleManager;
+- (void)invalidate {}
 - (void)sendEventWithName:(NSString *)name body:(id)body
 {
     @synchronized (progressEvents) { [progressEvents addObject:body]; }
@@ -48,7 +49,14 @@ static void startModule(void)
 void RCTTriggerReloadCommandListeners(NSString *reason)
 {
     reloads++;
+    CodePush *oldModule = module;
+    dispatch_async(methodQueue, ^{ [oldModule invalidate]; });
     startModule();
+}
+
+static void showContent(void)
+{
+    [NSNotificationCenter.defaultCenter postNotificationName:RCTContentDidAppearNotification object:nil];
 }
 
 #pragma mark - Network
@@ -355,6 +363,144 @@ TEST(secondQueuedRestartIsDoneWhenTheFirstHasNothingToDo)
     CHECK(reloads == 1, @"%d restarts", reloads);
 }
 
+#pragma mark - Restart during the start
+
+// The next launch, up to the moment when the JavaScript runs but the first screen is not there.
+static void startWithoutContent(RCTBridge *bridge)
+{
+    [CodePush bundleURL];
+    startModule();
+    module.bridge = bridge;
+}
+
+static void restart(BOOL onlyIfUpdateIsPending)
+{
+    call(^{ [module restartApp:onlyIfUpdateIsPending resolve:ignoreResult rejecter:ignoreError]; });
+    settle();
+}
+
+TEST(restartWaitsForTheFirstScreen)
+{
+    startWithoutContent(nil);
+    install(@"new", CodePushInstallModeImmediate);
+    restart(NO);
+    CHECK(reloads == 0, @"Restarted while the first screen was starting");
+    CHECK([CodePush isPendingUpdate:@"new"], @"The update counts as started");
+    showContent();
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK([pendingUpdate()[@"isLoading"] boolValue], @"The start of the update is not registered");
+}
+
+TEST(restartWithoutAScreenComesAfterTwoSeconds)
+{
+    startWithoutContent(nil);
+    NSDate *start = [NSDate date];
+    restart(NO);
+    waitUntil(^{ return (BOOL)(reloads > 0); }, 5);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK(-start.timeIntervalSinceNow < 2.5, @"Waited %f seconds", -start.timeIntervalSinceNow);
+}
+
+TEST(laterRestartWithoutAScreenDoesNotWait)
+{
+    startWithoutContent(nil);
+    waitUntil(^{ return NO; }, 2.2);
+    restart(NO);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+TEST(restartWithContentDoesNotWait)
+{
+    restart(NO);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+TEST(restartInTheOldArchitectureDoesNotWait)
+{
+    startWithoutContent([RCTBridge new]);
+    restart(NO);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+TEST(waitingRestartCanBeCleared)
+{
+    startWithoutContent(nil);
+    restart(NO);
+    call(^{ [module clearPendingRestart:ignoreResult rejecter:ignoreError]; });
+    showContent();
+    waitUntil(^{ return NO; }, 2.2);
+    CHECK(reloads == 0, @"%d restarts", reloads);
+    restart(NO);
+    CHECK(reloads == 1, @"A later restart is lost");
+}
+
+TEST(waitingRestartCanBeDisallowed)
+{
+    startWithoutContent(nil);
+    restart(NO);
+    call(^{ [module disallow:ignoreResult rejecter:ignoreError]; });
+    showContent();
+    settle();
+    CHECK(reloads == 0, @"Restarted although restarts are disallowed");
+    call(^{ [module allow:ignoreResult rejecter:ignoreError]; });
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+TEST(allowRestartDoesNotSkipTheWait)
+{
+    startWithoutContent(nil);
+    call(^{ [module disallow:ignoreResult rejecter:ignoreError]; });
+    restart(NO);
+    call(^{ [module allow:ignoreResult rejecter:ignoreError]; });
+    settle();
+    CHECK(reloads == 0, @"Restarted while the first screen was starting");
+    showContent();
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+TEST(manyWaitingRestartsMakeOne)
+{
+    startWithoutContent(nil);
+    restart(NO);
+    restart(NO);
+    restart(YES);
+    showContent();
+    settle();
+    showContent();
+    waitUntil(^{ return NO; }, 2.2);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+// A second restart would find the update not confirmed and roll it back.
+TEST(reloadBySomeoneElseEndsTheWait)
+{
+    startWithoutContent(nil);
+    install(@"new", CodePushInstallModeImmediate);
+    restart(NO);
+    [CodePush bundleURL];
+    RCTTriggerReloadCommandListeners(@"not by CodePush");
+    showContent();
+    waitUntil(^{ return NO; }, 2.2);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK(![CodePush isFailedHash:@"new"], @"The update was rolled back");
+}
+
+TEST(appThatEndsDuringTheWaitStartsTheUpdate)
+{
+    if (launchNumber() == 0) {
+        startWithoutContent(nil);
+        install(@"new", CodePushInstallModeImmediate);
+        restart(NO);
+        [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationWillResignActiveNotification object:nil];
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() isEqualToString:@"new"], @"Runs %@", runningBundle());
+    CHECK(![pendingUpdate()[@"isRetried"] boolValue], @"The first start of the update counts as the second");
+}
+
 #pragma mark - Rollback protection
 
 static void confirm(void)
@@ -477,6 +623,7 @@ int main(int argc, char **argv)
         RCTSharedApplication().applicationState = [NSProcessInfo.processInfo.environment[@"CODEPUSH_TEST_STATE"] integerValue];
         [CodePush bundleURL];
         startModule();
+        showContent();
         tests[name]();
         return failures > 0;
     }
