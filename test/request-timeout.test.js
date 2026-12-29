@@ -25,7 +25,32 @@ test("a request without an answer ends after 60 seconds", async () => {
   timers.get(60000)();
   await request;
 
-  assert.strictEqual(error.message, "aborted");
+  assert.strictEqual(error.message, "The server did not answer within 60 seconds.");
+});
+
+test("a fetch that ignores the signal has the limit too", async () => {
+  const { timers, ...globals } = fakeTimers();
+  const adapter = load("request-fetch-adapter.js", {}, { ...globals, fetch: () => new Promise(() => {}) });
+
+  let error;
+  const request = adapter.request(0, "http://localhost/", (err) => { error = err; });
+  timers.get(60000)();
+  await request;
+
+  assert.strictEqual(error.message, "The server did not answer within 60 seconds.");
+});
+
+test("an app without a working AbortController still gets its answer", async () => {
+  const { timers, ...globals } = fakeTimers();
+  const fetch = async () => ({ status: 200, text: async () => "body" });
+  const AbortController = function () { throw new Error("not supported"); };
+  const adapter = load("request-fetch-adapter.js", {}, { ...globals, fetch, AbortController });
+
+  let response;
+  await adapter.request(0, "http://localhost/", (err, result) => { response = result; });
+
+  assert.deepStrictEqual({ ...response }, { statusCode: 200, body: "body" });
+  assert.strictEqual(timers.size, 0);
 });
 
 test("an answered request leaves no timer behind", async () => {
