@@ -38,7 +38,7 @@ The podspec needs iOS 15.5 or tvOS 15.5. On Android the library takes `minSdkVer
 
 ## Install
 
-This fork is on npm as `@updatetheapp/react-native-code-push`. **The version is a beta, 9.1.0-beta.1.** Three things are missing for 9.1.0: a try on a real iPhone, a try with a build from a store, and an app of a customer that uses it.
+This fork is on npm as `@updatetheapp/react-native-code-push`. **The version is a beta, 9.1.0-beta.1.** Three things are missing for 9.1.0: a try on a real iPhone, a try with a build from a store, and an app that uses it in production.
 
 Install it under the old name:
 
