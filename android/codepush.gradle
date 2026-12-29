@@ -126,7 +126,17 @@ afterEvaluate {
                 commandLine (*nodeExecutableAndArgs, "${codePushPath}/scripts/generateBundledResourcesHash.js", resourcesDir, jsBundleFile, jsBundleDir)
 
                 enabled !debuggableVariants.contains(variant.name) ?: targetName.toLowerCase().contains("release")
+
+                // Without this Gradle does not see the new file, and the APK keeps the hash of the build before.
+                outputs.file("$jsBundleDir/CodePushHash")
+                // The bundle is not an input of this task. With a reused configuration cache Gradle would skip the task
+                // and keep the old hash, so it must always run.
+                outputs.upToDateWhen { false }
             }
+
+            // The saved state of an incremental merge can have a CodePushHash that Gradle does not know, from a build
+            // with an older version of this file. A new input makes Gradle merge once from the start.
+            tasks.findByName("merge${targetName}Assets")?.inputs?.property("codePushHashIsAnOutput", true)
 
             runBefore("merge${targetName}Resources", generateBundledResourcesHash)
             runBefore("merge${targetName}Assets", generateBundledResourcesHash)
