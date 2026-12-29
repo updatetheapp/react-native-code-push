@@ -12,10 +12,14 @@ static NSString *const PreviousLabelOrAppVersionKey = @"previousLabelOrAppVersio
 static NSString *const RetryDeploymentReportKey = @"CODE_PUSH_RETRY_DEPLOYMENT_REPORT";
 static NSString *const StatusKey = @"status";
 
-// The packages whose rollback the server does not know yet, the oldest first. A list, because a second update can
+// The packages whose rollback the server does not know yet, in the order of the reports. A list, because a second update can
 // be rolled back before the first report arrives.
 static NSString *const UnreportedRollbacksKey = @"CODE_PUSH_UNREPORTED_ROLLBACKS";
 static NSString *const PackageHashKey = @"packageHash";
+
+// The server can refuse the report of a rollback for ever. After a failed attempt the other reports go first,
+// and after one of those failed, the rollback goes first again.
+static NSString *const LastRollbackReportFailedKey = @"CODE_PUSH_LAST_ROLLBACK_REPORT_FAILED";
 
 // The hashes of the rollbacks whose report JS sends at the moment. It is not saved: if the app ends
 // before the server answers, the next launch sends the report again.
@@ -83,8 +87,21 @@ static NSMutableSet<NSString *> *rollbackReportsOnTheWay;
         NSMutableArray *packages = [self unreportedRollbacksWithout:packageHash];
         [packages addObject:[CodePushPackage removeNullFields:failedPackage]];
         [self saveUnreportedRollbacks:packages];
+        [self setLastRollbackReportFailed:NO];
         [rollbackReportsOnTheWay removeObject:packageHash];
     }
+}
+
++ (BOOL)didLastRollbackReportFail
+{
+    return [[NSUserDefaults standardUserDefaults] boolForKey:LastRollbackReportFailedKey];
+}
+
++ (void)setLastRollbackReportFailed:(BOOL)didFail
+{
+    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+    [preferences setObject:didFail ? @YES : nil forKey:LastRollbackReportFailedKey];
+    [preferences synchronize];
 }
 
 /*
@@ -180,12 +197,15 @@ static NSMutableSet<NSString *> *rollbackReportsOnTheWay;
     if (packageHash && [DeploymentFailed isEqualToString:statusReport[StatusKey]]) {
         @synchronized (self) {
             if ([rollbackReportsOnTheWay containsObject:packageHash]) {
-                // It is still saved, so it only has to be sent again.
+                // It is still saved, so it only has to be sent again, after the other rollbacks.
+                [self moveUnreportedRollbackToTheEnd:packageHash];
+                [self setLastRollbackReportFailed:YES];
                 [rollbackReportsOnTheWay removeObject:packageHash];
                 return;
             }
         }
     }
+    [self setLastRollbackReportFailed:NO];
 
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
     [preferences setValue:statusReport forKey:RetryDeploymentReportKey];
@@ -203,6 +223,17 @@ static NSMutableSet<NSString *> *rollbackReportsOnTheWay;
         }
     }
     return packages;
+}
+
++ (void)moveUnreportedRollbackToTheEnd:(NSString *)packageHash
+{
+    NSMutableArray *packages = [self unreportedRollbacksWithout:packageHash];
+    for (NSDictionary *package in [self unreportedRollbacksWithout:nil]) {
+        if ([package[PackageHashKey] isEqualToString:packageHash]) {
+            [packages addObject:package];
+        }
+    }
+    [self saveUnreportedRollbacks:packages];
 }
 
 + (void)saveUnreportedRollbacks:(NSArray<NSDictionary *> *)packages

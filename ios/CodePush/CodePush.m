@@ -1390,42 +1390,30 @@ RCT_EXPORT_METHOD(downloadAndReplaceCurrentBundle:(NSString *)remoteBundleUrl)
 RCT_EXPORT_METHOD(getNewStatusReport:(RCTPromiseResolveBlock)resolve
                             rejecter:(RCTPromiseRejectBlock)reject)
 {
-    if (needToReportRollback) {
-        needToReportRollback = NO;
-        NSDictionary *rollbackReport = [CodePushTelemetryManager getSavedRollbackReport];
-        if (rollbackReport) {
-            resolve(rollbackReport);
-            return;
-        }
-    }
-
     // The first run of an update is known only in this launch, so it comes before a rollback of an earlier launch.
-    NSDictionary *savedRollbackReport = _isFirstRunAfterUpdate ? nil : [CodePushTelemetryManager getSavedRollbackReport];
-    if (savedRollbackReport) {
-        resolve(savedRollbackReport);
-        return;
-    }
+    BOOL isRollbackFirst = needToReportRollback ||
+                           (!_isFirstRunAfterUpdate && ![CodePushTelemetryManager didLastRollbackReportFail]);
+    needToReportRollback = NO;
 
+    NSDictionary *report = isRollbackFirst ? [CodePushTelemetryManager getSavedRollbackReport] : nil;
+    report = report ?: [self getReportOfRunningVersion];
+    if (!report && !_isFirstRunAfterUpdate) {
+        report = [CodePushTelemetryManager getSavedRollbackReport];
+    }
+    resolve(report);
+}
+
+- (NSDictionary *)getReportOfRunningVersion
+{
     if (_isFirstRunAfterUpdate) {
         NSError *error;
         NSDictionary *currentPackage = [CodePushPackage getCurrentPackage:&error];
-        if (!error && currentPackage) {
-            resolve([CodePushTelemetryManager getUpdateReport:currentPackage]);
-            return;
-        }
-    } else if (isRunningBinaryVersion) {
-        NSString *appVersion = [[CodePushConfig current] appVersion];
-        resolve([CodePushTelemetryManager getBinaryUpdateReport:appVersion]);
-        return;
-    } else {
-        NSDictionary *retryStatusReport = [CodePushTelemetryManager getRetryStatusReport];
-        if (retryStatusReport) {
-            resolve(retryStatusReport);
-            return;
-        }
+        return !error && currentPackage ? [CodePushTelemetryManager getUpdateReport:currentPackage] : nil;
     }
-
-    resolve(nil);
+    if (isRunningBinaryVersion) {
+        return [CodePushTelemetryManager getBinaryUpdateReport:[[CodePushConfig current] appVersion]];
+    }
+    return [CodePushTelemetryManager getRetryStatusReport];
 }
 
 RCT_EXPORT_METHOD(recordStatusReported:(NSDictionary *)statusReport)

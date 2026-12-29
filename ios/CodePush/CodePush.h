@@ -180,6 +180,7 @@ failCallback:(void (^)(NSError *err))failCallback;
 + (void)recordStatusReported:(NSDictionary *)statusReport;
 + (void)saveRollbackReport:(NSDictionary *)failedPackage;
 + (NSDictionary *)getSavedRollbackReport;
++ (BOOL)didLastRollbackReportFail;
 + (BOOL)hasSavedRollbackReport:(NSString *)packageHash;
 + (void)saveStatusReportForRetry:(NSDictionary *)statusReport;
 

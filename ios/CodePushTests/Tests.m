@@ -781,6 +781,9 @@ TEST(rollbackIsReportedWhenTheAppEndedDuringTheReport)
 
 TEST(rollbackIsReportedAgainAfterAnErrorWhileTheBinaryRuns)
 {
+    if (launchNumber() == 0) {
+        reportArrives(nextReport()); // The report of the binary.
+    }
     rollBackInLaunch2(@"broken");
     if (launchNumber() == 2) {
         reportFails(nextReport());
@@ -833,6 +836,64 @@ TEST(everyRollbackIsReported)
     NSDictionary *info = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"LATEST_ROLLBACK_INFO"];
     CHECK([info[@"packageHash"] isEqualToString:@"second"], @"The older report replaced the latest rollback: %@", info);
     CHECK(!failedHash(nextReport()), @"Reported again");
+}
+
+// For example because the deployment was deleted.
+TEST(refusedRollbackReportDoesNotBlockTheReportOfTheBinary)
+{
+    rollBackInLaunch2(@"broken");
+    if (launchNumber() == 2) {
+        reportFails(nextReport());
+        NSDictionary *report = nextReport();
+        CHECK([report[@"appVersion"] isEqualToString:@"1.0.0"], @"%@", report);
+        reportArrives(report);
+        launchAgain(UIApplicationStateActive);
+    }
+    for (int i = 0; i < 3; i++) {
+        NSDictionary *report = nextReport();
+        CHECK([failedHash(report) isEqualToString:@"broken"], @"Not tried again: %@", report);
+        reportFails(report);
+    }
+}
+
+TEST(refusedRollbackReportDoesNotBlockTheReportOfTheUpdate)
+{
+    if (launchNumber() == 0) {
+        install(@"good", CodePushInstallModeOnNextRestart);
+    }
+    if (launchNumber() == 1) {
+        confirm();
+        reportFails(nextReport());
+        install(@"broken", CodePushInstallModeOnNextRestart);
+    }
+    if (launchNumber() < 3) {
+        launchAgain(UIApplicationStateActive);
+    }
+    NSDictionary *rollback = nextReport();
+    CHECK([failedHash(rollback) isEqualToString:@"broken"], @"%@", rollback);
+    reportFails(rollback);
+    NSDictionary *report = nextReport();
+    CHECK([report[@"status"] isEqualToString:@"DeploymentSucceeded"], @"%@", report);
+    reportArrives(report);
+    CHECK([failedHash(nextReport()) isEqualToString:@"broken"], @"The rollback is not tried again");
+}
+
+TEST(refusedReportsTakeTurns)
+{
+    rollBackInLaunch2(@"first");
+    if (launchNumber() == 2) {
+        install(@"second", CodePushInstallModeOnNextRestart);
+    }
+    if (launchNumber() < 4) {
+        launchAgain(UIApplicationStateActive);
+    }
+    NSMutableArray *order = [NSMutableArray new];
+    for (int i = 0; i < 4; i++) {
+        NSDictionary *report = nextReport();
+        [order addObject:failedHash(report) ?: report[@"appVersion"] ?: @"none"];
+        reportFails(report);
+    }
+    CHECK([order isEqualToArray:(@[@"first", @"1.0.0", @"second", @"1.0.0"])], @"%@", order);
 }
 
 TEST(reportOfTheBinaryStillArrives)
