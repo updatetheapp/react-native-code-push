@@ -158,6 +158,17 @@ public class RollbackReportTest {
         assertEquals(Arrays.asList(true, false, true, false), isRollback);
     }
 
+    // The process ends before the new rollback is reported.
+    @Test
+    public void aNewRollbackGoesFirstAfterARefusedReport() throws IOException {
+        app.module.saveStatusReportForRetry(statusReport());
+        rollBack("second");
+        CodePush.overrideAppVersion("1.1.0");
+        startTheAppAgain();
+
+        assertTrue(statusReport().hasKey("package"));
+    }
+
     private void rollBack(String hash) throws IOException {
         app.download(hash);
         app.install(hash, CodePushInstallMode.ON_NEXT_RESTART, 0);

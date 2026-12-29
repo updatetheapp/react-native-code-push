@@ -133,6 +133,18 @@ public class InterruptedInstallTest {
         assertFalse(app.settings.isFailedHash("good"));
     }
 
+    // The confirmation is for the running bundle, not for the update that waits.
+    @Test
+    public void anUpdateThatWaitsKeepsItsRecordAfterAConfirmationInAFailedInstall() throws IOException {
+        app.download("waiting");
+        app.install("waiting", CodePushInstallMode.ON_NEXT_RESTART, 0);
+        confirmDuringAnInstall(new CodePushUnknownException("no space"));
+
+        assertFalse(app.install("next", CodePushInstallMode.ON_NEXT_RESTART, 0).isResolved);
+
+        assertEquals("waiting", app.settings.getPendingUpdate().optString("hash"));
+    }
+
     private void startAnUpdate(String hash) throws IOException {
         app.download(hash);
         app.install(hash, CodePushInstallMode.ON_NEXT_RESTART, 0);
