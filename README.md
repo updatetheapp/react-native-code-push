@@ -27,7 +27,7 @@ npm install react-native-code-push@npm:@updatetheapp/react-native-code-push
 
 The part before `@npm:` is the folder name, so imports, Gradle paths and other packages keep working.
 
-**An app with 9.0.1** needs this, `pod install` in `ios` and a new build. It needs the fork from React Native 0.80 on, where 9.0.1 does not build, and better also on older versions with the New Architecture. New native files from a React Native upgrade need the CodePush lines again. See [Change from 9.0.1](https://docs.updatetheapp.com/guides/library-upgrade).
+**An app with 9.0.1** needs this, `pod install` in `ios` and a new build. It needs the fork from React Native 0.80 on, where 9.0.1 does not build, and better also on 0.75 to 0.79 with the New Architecture. New native files from a React Native upgrade need the CodePush lines again. See [Change from 9.0.1](https://docs.updatetheapp.com/guides/library-upgrade).
 
 ## Set up a new app
 
