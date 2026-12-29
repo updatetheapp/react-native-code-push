@@ -9,8 +9,9 @@
 set -euo pipefail
 tests="$(cd "$(dirname "$0")" && pwd)"
 sources="${CODEPUSH_SOURCES:-$tests/../CodePush}"
-# In the temporary folder of the user, which macOS cleans.
+# In the temporary folder of the user. Only the folder of this run is removed at the end.
 work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
 id="codepush.tests.$$"
 
 mkdir -p "$work/include" "$work/objects"
