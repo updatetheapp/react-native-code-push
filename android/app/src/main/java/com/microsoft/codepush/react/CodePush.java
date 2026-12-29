@@ -88,6 +88,8 @@ public class CodePush implements ReactPackage {
         String serverUrlFromStrings = getCustomPropertyFromStringsIfExist("ServerUrl");
         if (serverUrlFromStrings != null) mServerUrl = serverUrlFromStrings;
 
+        mUpdateManager.setVerifyUpdateHash("true".equalsIgnoreCase(getCustomPropertyFromStringsIfExist("VerifyUpdateHash")));
+
         clearDebugCacheIfNeeded(null);
 
         // The app templates of React Native 0.76 to 0.82 build a new package list, and so a new instance,
