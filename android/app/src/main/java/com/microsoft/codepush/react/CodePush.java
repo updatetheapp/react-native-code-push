@@ -300,6 +300,24 @@ public class CodePush implements ReactPackage {
         return mServerUrl;
     }
 
+    // The update is marked as loading first, because the new JavaScript can confirm it before restart returns.
+    void restartIntoUpdate(Runnable restart) {
+        JSONObject waitingUpdate = mSettingsManager.isPendingUpdate(null) ? mSettingsManager.getPendingUpdate() : null;
+        boolean didUpdate = mDidUpdate;
+
+        initializeUpdateAfterRestart();
+        try {
+            restart.run();
+        } catch (RuntimeException e) {
+            // Nothing restarted. Marked as loading, a good update would look broken at the next start.
+            if (waitingUpdate != null) {
+                mSettingsManager.savePendingUpdate(waitingUpdate);
+                mDidUpdate = didUpdate;
+            }
+            throw e;
+        }
+    }
+
     void initializeUpdateAfterRestart() {
         mIsStartRegistered = true;
 

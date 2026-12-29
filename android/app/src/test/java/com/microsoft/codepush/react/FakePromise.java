@@ -7,6 +7,7 @@ import java.lang.reflect.Proxy;
 // Remembers how the promise ended.
 class FakePromise {
     boolean isResolved = false;
+    Object value = null;
     Throwable error = null;
 
     Promise create() {
@@ -14,6 +15,7 @@ class FakePromise {
                 (proxy, method, args) -> {
                     if (method.getName().equals("resolve")) {
                         isResolved = true;
+                        value = args[0];
                     } else {
                         error = (Throwable) args[0];
                     }

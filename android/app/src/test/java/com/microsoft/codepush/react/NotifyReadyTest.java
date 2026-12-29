@@ -3,7 +3,10 @@ package com.microsoft.codepush.react;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+
+import com.facebook.react.bridge.ReadableMap;
 
 import org.junit.After;
 import org.junit.Before;
@@ -49,6 +52,69 @@ public class NotifyReadyTest {
 
         assertTrue(promise.isResolved);
         assertTrue(settings.isPendingUpdate("new"));
+    }
+
+    // An app that reloads the old bundle for a pending update would otherwise reload for ever.
+    @Test
+    public void aWaitingUpdateIsNotShownAsPendingAfterTheOldBundleConfirmed() throws IOException {
+        installUpdate();
+        assertTrue(metadata(CodePushUpdateState.LATEST).getBoolean("isPending"));
+
+        module.notifyApplicationReady(promise.create());
+
+        assertFalse(metadata(CodePushUpdateState.LATEST).getBoolean("isPending"));
+        assertNull(metadata(CodePushUpdateState.PENDING));
+        // As before the record was kept, and as on iOS.
+        assertEquals("new", metadata(CodePushUpdateState.RUNNING).getString("packageHash"));
+    }
+
+    @Test
+    public void aNewInstallIsShownAsPendingAgain() throws IOException {
+        installUpdate();
+        module.notifyApplicationReady(promise.create());
+
+        installUpdate();
+
+        assertTrue(metadata(CodePushUpdateState.LATEST).getBoolean("isPending"));
+    }
+
+    // On the Old Architecture the new JavaScript can run before the call that restarts the app returns.
+    @Test
+    public void anUpdateThatIsConfirmedDuringTheRestartStays() throws IOException {
+        installUpdate();
+
+        codePush.restartIntoUpdate(() -> module.notifyApplicationReady(promise.create()));
+        startTheProcessAgain();
+
+        assertNull(settings.getPendingUpdate());
+        assertFalse(settings.isFailedHash("new"));
+    }
+
+    @Test
+    public void aRestartThatFailsLeavesTheUpdateWaiting() throws IOException {
+        installUpdate();
+
+        assertThrows(IllegalStateException.class, () -> codePush.restartIntoUpdate(() -> {
+            throw new IllegalStateException();
+        }));
+
+        assertTrue(settings.isPendingUpdate("new"));
+        assertFalse(codePush.didUpdate());
+    }
+
+    @Test
+    public void aCrashedUpdateIsRolledBackAlsoAfterAStartThatCouldNotReadIt() throws IOException {
+        installUpdate();
+        codePush.initializeUpdateAfterRestart();
+        File metadata = new File(files.getRoot(), "CodePush/new/app.json");
+        File away = new File(files.getRoot(), "away.json");
+        assertTrue(metadata.renameTo(away));
+        codePush.initializeUpdateAfterRestart();
+        assertTrue(away.renameTo(metadata));
+
+        codePush.initializeUpdateAfterRestart();
+
+        assertTrue(settings.isFailedHash("new"));
     }
 
     @Test
@@ -109,6 +175,13 @@ public class NotifyReadyTest {
         module.notifyApplicationReady(promise.create());
 
         assertFalse(settings.isPendingUpdate(null));
+    }
+
+    private ReadableMap metadata(CodePushUpdateState state) {
+        FakePromise answer = new FakePromise();
+        module.getUpdateMetadata(state.getValue(), answer.create());
+        assertTrue(answer.isResolved);
+        return (ReadableMap) answer.value;
     }
 
     private void startTheProcessAgain() {
