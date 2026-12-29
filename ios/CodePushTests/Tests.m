@@ -444,6 +444,16 @@ TEST(rubbishInPackageFileIsRemoved)
     testBrokenFile(@"old/app.json", bytes(100));
 }
 
+TEST(statusFileWithoutAnObjectIsRemoved)
+{
+    testBrokenFile(@"codepush.json", [@"[]" dataUsingEncoding:NSUTF8StringEncoding]);
+}
+
+TEST(packageFileWithoutAnObjectIsRemoved)
+{
+    testBrokenFile(@"old/app.json", [@"[]" dataUsingEncoding:NSUTF8StringEncoding]);
+}
+
 // For example before the first unlock of the phone. The file is good, so the update must stay.
 TEST(updateStaysWhenItsFileCannotBeReadNow)
 {
