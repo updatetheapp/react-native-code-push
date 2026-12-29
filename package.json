@@ -1,10 +1,13 @@
 {
-  "name": "react-native-code-push",
-  "version": "9.0.1",
-  "description": "React Native plugin for the CodePush service",
+  "name": "@updatetheapp/react-native-code-push",
+  "version": "9.1.0-beta.1",
+  "description": "Maintained fork of Microsoft's react-native-code-push: CodePush updates for React Native, with support for the New Architecture",
   "main": "CodePush.js",
   "typings": "typings/react-native-code-push.d.ts",
-  "homepage": "https://microsoft.github.io/code-push",
+  "homepage": "https://github.com/updatetheapp/react-native-code-push#readme",
+  "bugs": {
+    "url": "https://github.com/updatetheapp/react-native-code-push/issues"
+  },
   "keywords": [
     "react-native",
     "code",
@@ -32,8 +35,32 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/microsoft/react-native-code-push"
+    "url": "git+https://github.com/updatetheapp/react-native-code-push.git"
   },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "*.js",
+    "CodePush.podspec",
+    "android/app/build.gradle",
+    "android/app/proguard-rules.pro",
+    "android/app/src/main",
+    "android/build.gradle",
+    "android/codepush.gradle",
+    "docs",
+    "ios/CodePush",
+    "ios/CodePush.xcodeproj",
+    "ios/PrivacyInfo.xcprivacy",
+    "scripts",
+    "typings",
+    "windows/CodePush",
+    "windows-legacy/CodePush",
+    "windows-legacy/CodePush.Net46",
+    "windows-legacy/CodePush.Shared",
+    "!**/.DS_Store",
+    "!**/xcuserdata"
+  ],
   "dependencies": {
     "code-push": "4.2.3",
     "glob": "^7.1.7",
