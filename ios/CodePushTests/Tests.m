@@ -1,0 +1,519 @@
+#import "CodePush.h"
+#import <crt_externs.h>
+#import <objc/runtime.h>
+
+#define CHECK(condition, ...) do { if (!(condition)) { printf("%s:%d: %s\n", __FILE_NAME__, __LINE__, [NSString stringWithFormat:__VA_ARGS__].UTF8String); failures++; } } while (0)
+
+@interface CodePush (Tests) <RCTBridgeModule>
+- (void)allow:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+- (void)disallow:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+- (void)clearPendingRestart:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+- (void)restartApp:(BOOL)onlyIfUpdateIsPending resolve:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+- (void)notifyApplicationReady:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+- (void)getUpdateMetadata:(CodePushUpdateState)state resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+- (void)downloadUpdate:(NSDictionary *)package notifyProgress:(BOOL)notifyProgress resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+- (void)installUpdate:(NSDictionary *)package installMode:(CodePushInstallMode)mode minimumBackgroundDuration:(int)duration resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+@end
+
+@interface CodePushDownloadHandler (Tests) <NSURLConnectionDataDelegate>
+@end
+
+static int failures = 0;
+static int reloads = 0;
+static CodePush *module;
+static dispatch_queue_t methodQueue;
+static NSMutableArray<NSDictionary *> *progressEvents;
+
+static const RCTPromiseResolveBlock ignoreResult = ^(id result) {};
+static const RCTPromiseRejectBlock ignoreError = ^(NSString *code, NSString *message, NSError *error) {};
+
+#pragma mark - React Native
+
+@implementation RCTEventEmitter
+@synthesize bundleManager = _bundleManager;
+- (void)sendEventWithName:(NSString *)name body:(id)body
+{
+    @synchronized (progressEvents) { [progressEvents addObject:body]; }
+}
+@end
+
+static void startModule(void)
+{
+    module = [CodePush new];
+    module.bundleManager = [RCTBundleManager new];
+    module.methodQueue = methodQueue;
+}
+
+// Like React Native: a reload makes a new module.
+void RCTTriggerReloadCommandListeners(NSString *reason)
+{
+    reloads++;
+    startModule();
+}
+
+#pragma mark - Network
+
+// Answers the requests of the library. Every item of "chunks" arrives on its own.
+@interface FakeServer : NSURLProtocol
+@end
+
+static NSInteger serverStatus = 200;
+static NSArray<NSData *> *serverChunks;
+static NSTimeInterval serverDelay = 0;
+static NSDictionary *serverHeaders;
+
+@implementation FakeServer
++ (BOOL)canInitWithRequest:(NSURLRequest *)request { return YES; }
++ (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request { return request; }
+- (void)startLoading
+{
+    NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:serverStatus HTTPVersion:@"HTTP/1.1" headerFields:serverHeaders];
+    [self.client URLProtocol:self didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+    for (NSData *chunk in serverChunks) {
+        [NSThread sleepForTimeInterval:serverDelay];
+        [self.client URLProtocol:self didLoadData:chunk];
+    }
+    [self.client URLProtocolDidFinishLoading:self];
+}
+- (void)stopLoading {}
+@end
+
+// A disk that takes a few bytes at a time, or nothing at all.
+@interface SlowStream : NSOutputStream
+@property (nonatomic) NSInteger bytesPerWrite;
+@property (nonatomic) NSMutableData *written;
+@end
+
+@implementation SlowStream
+- (void)open { self.written = [NSMutableData data]; }
+- (void)close {}
+- (NSError *)streamError { return nil; }
+- (NSInteger)write:(const uint8_t *)buffer maxLength:(NSUInteger)length
+{
+    NSInteger count = MIN((NSInteger)length, self.bytesPerWrite);
+    if (count > 0) {
+        [self.written appendBytes:buffer length:count];
+    }
+    return count;
+}
+@end
+
+#pragma mark - Helpers
+
+static void waitUntil(BOOL (^condition)(void), NSTimeInterval timeout)
+{
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:timeout];
+    while (!condition() && end.timeIntervalSinceNow > 0) {
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+}
+
+// JavaScript calls the module on its method queue.
+static void call(dispatch_block_t block)
+{
+    dispatch_sync(methodQueue, block);
+}
+
+static void settle(void)
+{
+    call(^{});
+    waitUntil(^{ return NO; }, 0.1);
+}
+
+static NSDictionary *package(NSString *hash)
+{
+    return @{ @"packageHash": hash, @"label": @"v1", @"appVersion": @"1.0.0", @"deploymentKey": @"key",
+              @"downloadUrl": @"https://updates.test/package",
+              @"binaryDate": [CodePushUpdateUtils modifiedDateStringOfFileAtURL:[CodePush binaryBundleURL]] };
+}
+
+static NSString *file(NSString *path)
+{
+    return [[[CodePush getApplicationSupportDirectory] stringByAppendingPathComponent:@"CodePush"] stringByAppendingPathComponent:path];
+}
+
+// Puts a downloaded update on the disk and installs it.
+static void install(NSString *hash, CodePushInstallMode mode)
+{
+    [NSFileManager.defaultManager createDirectoryAtPath:file(hash) withIntermediateDirectories:YES attributes:nil error:nil];
+    [hash writeToFile:file([hash stringByAppendingPathComponent:@"app.jsbundle"]) atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [[NSJSONSerialization dataWithJSONObject:package(hash) options:0 error:nil] writeToFile:file([hash stringByAppendingPathComponent:@"app.json"]) atomically:YES];
+    call(^{ [module installUpdate:package(hash) installMode:mode minimumBackgroundDuration:0 resolver:ignoreResult rejecter:ignoreError]; });
+}
+
+// Returns nil if the download succeeds.
+static NSError *download(NSString *hash, BOOL notifyProgress)
+{
+    __block BOOL isDone = NO;
+    __block NSError *result;
+    call(^{
+        [module downloadUpdate:package(hash) notifyProgress:notifyProgress resolver:^(id package) { isDone = YES; }
+                      rejecter:^(NSString *code, NSString *message, NSError *error) { result = error; isDone = YES; }];
+    });
+    waitUntil(^{ return isDone; }, 10);
+    CHECK(isDone, @"The download did not end");
+    return result;
+}
+
+static NSDictionary *pendingUpdate(void)
+{
+    return [NSUserDefaults.standardUserDefaults dictionaryForKey:@"CODE_PUSH_PENDING_UPDATE"];
+}
+
+static NSString *runningBundle(void)
+{
+    return [NSString stringWithContentsOfURL:[CodePush bundleURL] encoding:NSUTF8StringEncoding error:nil];
+}
+
+static int launchNumber(void)
+{
+    return [NSProcessInfo.processInfo.environment[@"CODEPUSH_TEST_LAUNCH"] intValue];
+}
+
+// Ends the app and starts it again. The test runs from its beginning, with the next launch number.
+static void launchAgain(UIApplicationState state)
+{
+    if (failures > 0) {
+        exit(1);
+    }
+    setenv("CODEPUSH_TEST_LAUNCH", @(launchNumber() + 1).stringValue.UTF8String, 1);
+    setenv("CODEPUSH_TEST_STATE", @(state).stringValue.UTF8String, 1);
+    execv(NSBundle.mainBundle.executablePath.UTF8String, *_NSGetArgv());
+    abort();
+}
+
+static NSData *bytes(NSUInteger length)
+{
+    return [NSMutableData dataWithLength:length];
+}
+
+static NSString *supportDirectory(id self, SEL command)
+{
+    return NSProcessInfo.processInfo.environment[@"CODEPUSH_TEST_DIR"];
+}
+
+static NSMutableDictionary<NSString *, dispatch_block_t> *tests;
+
+#define TEST(name) \
+    static void name(void); \
+    __attribute__((constructor)) static void register_##name(void) { if (!tests) tests = [NSMutableDictionary new]; tests[@#name] = ^{ name(); }; } \
+    static void name(void)
+
+#pragma mark - Download
+
+TEST(httpErrorDoesNotBlockTheUpdate)
+{
+    for (NSNumber *status in @[@404, @503]) {
+        serverStatus = status.integerValue;
+        serverChunks = @[[@"error page" dataUsingEncoding:NSUTF8StringEncoding]];
+        NSError *error = download(@"hash", NO);
+        CHECK([error.localizedDescription containsString:status.stringValue], @"No useful error: %@", error);
+        CHECK(![CodePush isFailedHash:@"hash"], @"HTTP %@ put the update on the failed list", status);
+    }
+
+    serverStatus = 200;
+    serverChunks = @[[@"bundle" dataUsingEncoding:NSUTF8StringEncoding]];
+    CHECK(!download(@"hash", NO), @"The second download failed");
+}
+
+TEST(emptyResponseDoesNotBlockTheUpdate)
+{
+    serverChunks = @[];
+    CHECK(download(@"hash", NO), @"An empty response was accepted");
+    CHECK(![CodePush isFailedHash:@"hash"], @"An empty response put the update on the failed list");
+}
+
+static CodePushDownloadHandler *handler(NSInteger bytesPerWrite, void (^done)(void), void (^fail)(NSError *error))
+{
+    CodePushDownloadHandler *handler = [[CodePushDownloadHandler alloc] init:file(@"download.zip") operationQueue:methodQueue
+        progressCallback:^(long long expected, long long received) {} doneCallback:^(BOOL isZip) { done(); } failCallback:fail];
+    SlowStream *stream = [[SlowStream alloc] initToMemory];
+    stream.bytesPerWrite = bytesPerWrite;
+    [stream open];
+    handler.outputFileStream = stream;
+    return handler;
+}
+
+TEST(partialWritesKeepTheFileRight)
+{
+    NSData *data = [@"0123456789" dataUsingEncoding:NSUTF8StringEncoding];
+    CodePushDownloadHandler *download = handler(4, ^{}, ^(NSError *error) { CHECK(NO, @"Failed: %@", error); });
+    [download connection:nil didReceiveData:data];
+    NSData *written = ((SlowStream *)download.outputFileStream).written;
+    CHECK([written isEqualToData:data], @"Wrote %@", [[NSString alloc] initWithData:written encoding:NSUTF8StringEncoding]);
+}
+
+TEST(diskThatTakesNothingEndsWithAnError)
+{
+    __block BOOL isDone = NO;
+    __block NSError *result;
+    CodePushDownloadHandler *download = handler(0, ^{}, ^(NSError *error) { result = error; isDone = YES; });
+    dispatch_async(methodQueue, ^{ [download connection:nil didReceiveData:bytes(10)]; });
+    waitUntil(^{ return isDone; }, 2);
+    CHECK(isDone, @"The download never ended");
+    CHECK(result, @"There is no error object");
+}
+
+// The system reports a download that was cut off. Another length is only possible after decompression.
+TEST(otherLengthDoesNotStopTheApp)
+{
+    __block BOOL isDone = NO;
+    CodePushDownloadHandler *download = handler(100, ^{ isDone = YES; }, ^(NSError *error) {});
+    download.expectedContentLength = 5;
+    [download connection:nil didReceiveData:bytes(10)];
+    [download connectionDidFinishLoading:nil];
+    CHECK(isDone, @"The download was not accepted");
+}
+
+#pragma mark - Download progress
+
+static void serve(int count, NSTimeInterval delay, BOOL hasLength)
+{
+    NSMutableArray *chunks = [NSMutableArray new];
+    for (int i = 0; i < count; i++) {
+        [chunks addObject:bytes(100)];
+    }
+    serverChunks = chunks;
+    serverDelay = delay;
+    serverHeaders = hasLength ? @{ @"Content-Length": @(count * 100).stringValue } : nil;
+}
+
+// In the New Architecture React Native does not call didUpdateFrame. Nothing calls it here either.
+TEST(progressArrivesDuringTheDownload)
+{
+    serve(10, 0.03, YES);
+    download(@"hash", YES);
+    CHECK(progressEvents.count >= 5, @"%lu events", progressEvents.count);
+    long long last = 0;
+    for (NSDictionary *event in progressEvents) {
+        CHECK([event[@"totalBytes"] longLongValue] == 1000, @"%@", event);
+        CHECK([event[@"receivedBytes"] longLongValue] > last, @"%@ after %lld", event, last);
+        last = [event[@"receivedBytes"] longLongValue];
+    }
+    CHECK(last == 1000, @"The last event has %lld bytes", last);
+}
+
+TEST(manyChunksDoNotMakeManyEvents)
+{
+    // With a pause, because the system joins chunks that come at the same time.
+    serve(300, 0.001, YES);
+    NSDate *start = [NSDate date];
+    download(@"hash", YES);
+    NSUInteger frames = -start.timeIntervalSinceNow * 60;
+    CHECK(progressEvents.count <= frames + 2, @"%lu events in %lu frames", progressEvents.count, frames);
+    CHECK([progressEvents.lastObject[@"receivedBytes"] longLongValue] == 30000, @"%@", progressEvents.lastObject);
+}
+
+TEST(lastProgressArrivesWithoutAKnownLength)
+{
+    serve(1000, 0, NO);
+    download(@"hash", YES);
+    CHECK([progressEvents.lastObject[@"receivedBytes"] longLongValue] == 100000, @"%@", progressEvents.lastObject);
+}
+
+TEST(noProgressWhenNobodyAsksForIt)
+{
+    serve(5, 0.03, YES);
+    download(@"hash", NO);
+    CHECK(progressEvents.count <= 1, @"%lu events", progressEvents.count);
+}
+
+#pragma mark - Restart
+
+TEST(queuedRestartWithoutAnUpdateIsDone)
+{
+    call(^{
+        [module disallow:ignoreResult rejecter:ignoreError];
+        [module restartApp:NO resolve:ignoreResult rejecter:ignoreError];
+    });
+    settle();
+    CHECK(reloads == 0, @"Restarted although restarts are disallowed");
+    call(^{ [module allow:ignoreResult rejecter:ignoreError]; });
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+TEST(queuedRestartOnlyForAnUpdateIsNotDoneWithoutOne)
+{
+    call(^{
+        [module disallow:ignoreResult rejecter:ignoreError];
+        [module restartApp:YES resolve:ignoreResult rejecter:ignoreError];
+        [module allow:ignoreResult rejecter:ignoreError];
+    });
+    settle();
+    CHECK(reloads == 0, @"%d restarts", reloads);
+}
+
+TEST(secondQueuedRestartIsDoneWhenTheFirstHasNothingToDo)
+{
+    call(^{
+        [module disallow:ignoreResult rejecter:ignoreError];
+        [module restartApp:YES resolve:ignoreResult rejecter:ignoreError];
+        [module restartApp:NO resolve:ignoreResult rejecter:ignoreError];
+        [module allow:ignoreResult rejecter:ignoreError];
+    });
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+#pragma mark - Rollback protection
+
+static void confirm(void)
+{
+    call(^{ [module notifyApplicationReady:ignoreResult rejecter:ignoreError]; });
+}
+
+TEST(waitingUpdateKeepsItsRollbackProtection)
+{
+    if (launchNumber() == 0) {
+        install(@"broken", CodePushInstallModeOnNextRestart);
+        confirm(); // By the bundle that still runs.
+        CHECK([CodePush isPendingUpdate:@"broken"], @"The update that never ran was confirmed");
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        CHECK([runningBundle() isEqualToString:@"broken"], @"Runs %@", runningBundle());
+        launchAgain(UIApplicationStateActive); // It crashed before it could confirm.
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"The broken update was not rolled back");
+    CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
+}
+
+static NSDictionary *metadata(CodePushUpdateState state)
+{
+    __block NSDictionary *result;
+    call(^{ [module getUpdateMetadata:state resolver:^(id package) { result = package; } rejecter:ignoreError]; });
+    return result;
+}
+
+// sync() returns UPDATE_INSTALLED as long as the update is shown as pending, and an app can reload on that.
+TEST(waitingUpdateIsNotShownAsPendingAfterTheConfirmation)
+{
+    install(@"new", CodePushInstallModeOnNextRestart);
+    CHECK([metadata(CodePushUpdateStateLatest)[@"isPending"] boolValue], @"The installed update is not pending");
+    confirm();
+    CHECK(![metadata(CodePushUpdateStateLatest)[@"isPending"] boolValue], @"The update is still shown as pending");
+    CHECK(!metadata(CodePushUpdateStatePending), @"There is still a pending update");
+
+    install(@"newer", CodePushInstallModeOnNextRestart);
+    CHECK([metadata(CodePushUpdateStateLatest)[@"isPending"] boolValue], @"The next update is not pending");
+    confirm();
+    call(^{ [module restartApp:YES resolve:ignoreResult rejecter:ignoreError]; });
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"newer"], @"Runs %@", runningBundle());
+}
+
+TEST(updateThatRunsIsConfirmed)
+{
+    if (launchNumber() == 0) {
+        install(@"good", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    confirm();
+    CHECK(!pendingUpdate(), @"The update is not confirmed");
+}
+
+// The start of an update without a screen is not registered, but the update runs and can confirm.
+TEST(updateThatRunsWithoutAScreenIsConfirmed)
+{
+    if (launchNumber() == 0) {
+        install(@"good", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateBackground);
+    }
+    if (launchNumber() == 1) {
+        confirm();
+        CHECK(!pendingUpdate(), @"The update is not confirmed");
+        [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() isEqualToString:@"good"], @"Runs %@", runningBundle());
+}
+
+#pragma mark - Broken files
+
+static void testBrokenFile(NSString *name, NSData *content)
+{
+    if (launchNumber() == 0) {
+        install(@"old", CodePushInstallModeOnNextRestart);
+        [content writeToFile:file(name) atomically:YES];
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+
+    __block NSError *metadataError;
+    call(^{ [module getUpdateMetadata:CodePushUpdateStateLatest resolver:ignoreResult rejecter:^(NSString *code, NSString *message, NSError *error) { metadataError = error; }]; });
+    CHECK(!metadataError, @"JavaScript cannot read the update: %@", metadataError);
+
+    install(@"new", CodePushInstallModeOnNextRestart);
+    CHECK([runningBundle() isEqualToString:@"new"], @"After the next install runs %@", runningBundle());
+}
+
+TEST(rubbishInStatusFileIsRemoved)
+{
+    testBrokenFile(@"codepush.json", [@"rubbish" dataUsingEncoding:NSUTF8StringEncoding]);
+}
+
+TEST(statusFileThatIsNotTextIsRemoved)
+{
+    testBrokenFile(@"codepush.json", [NSData dataWithBytes:"\xff\xfe\xfd" length:3]);
+}
+
+TEST(emptyStatusFileIsRemoved)
+{
+    testBrokenFile(@"codepush.json", [NSData data]);
+}
+
+TEST(rubbishInPackageFileIsRemoved)
+{
+    testBrokenFile(@"old/app.json", bytes(100));
+}
+
+TEST(statusFileWithoutAnObjectIsRemoved)
+{
+    testBrokenFile(@"codepush.json", [@"[]" dataUsingEncoding:NSUTF8StringEncoding]);
+}
+
+TEST(packageFileWithoutAnObjectIsRemoved)
+{
+    testBrokenFile(@"old/app.json", [@"[]" dataUsingEncoding:NSUTF8StringEncoding]);
+}
+
+// For example before the first unlock of the phone. The file is good, so the update must stay.
+TEST(updateStaysWhenItsFileCannotBeReadNow)
+{
+    install(@"old", CodePushInstallModeOnNextRestart);
+    [NSFileManager.defaultManager setAttributes:@{ NSFilePosixPermissions: @0 } ofItemAtPath:file(@"codepush.json") error:nil];
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    [NSFileManager.defaultManager setAttributes:@{ NSFilePosixPermissions: @0644 } ofItemAtPath:file(@"codepush.json") error:nil];
+    CHECK([runningBundle() isEqualToString:@"old"], @"Runs %@", runningBundle());
+}
+
+#pragma mark - Program
+
+int main(int argc, char **argv)
+{
+    @autoreleasepool {
+        setvbuf(stdout, NULL, _IONBF, 0);
+        NSString *name = argc > 1 ? @(argv[1]) : @"--list";
+        if ([name isEqualToString:@"--list"]) {
+            puts([[tests.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@"\n"].UTF8String);
+            return 0;
+        }
+        if (!tests[name]) {
+            printf("There is no test %s\n", name.UTF8String);
+            return 1;
+        }
+
+        method_setImplementation(class_getClassMethod(CodePush.class, @selector(getApplicationSupportDirectory)), (IMP)supportDirectory);
+        [NSURLProtocol registerClass:FakeServer.class];
+        methodQueue = dispatch_queue_create("CodePush", DISPATCH_QUEUE_SERIAL);
+        progressEvents = [NSMutableArray new];
+
+        RCTSharedApplication().applicationState = [NSProcessInfo.processInfo.environment[@"CODEPUSH_TEST_STATE"] integerValue];
+        [CodePush bundleURL];
+        startModule();
+        tests[name]();
+        return failures > 0;
+    }
+}
