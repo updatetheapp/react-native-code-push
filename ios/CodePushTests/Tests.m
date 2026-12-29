@@ -28,6 +28,8 @@
 static int failures = 0;
 static int reloads = 0;
 static CodePush *module;
+static CodePush *moduleInvalidatedLate;
+static BOOL invalidateIsLate = NO;
 static dispatch_queue_t methodQueue;
 static NSMutableArray<NSDictionary *> *progressEvents;
 
@@ -38,6 +40,7 @@ static const RCTPromiseRejectBlock ignoreError = ^(NSString *code, NSString *mes
 
 @implementation RCTEventEmitter
 @synthesize bundleManager = _bundleManager;
+- (void)invalidate {}
 - (void)sendEventWithName:(NSString *)name body:(id)body
 {
     @synchronized (progressEvents) { [progressEvents addObject:body]; }
@@ -55,7 +58,18 @@ static void startModule(void)
 void RCTTriggerReloadCommandListeners(NSString *reason)
 {
     reloads++;
+    CodePush *oldModule = module;
+    if (invalidateIsLate) {
+        moduleInvalidatedLate = oldModule;
+    } else {
+        dispatch_async(methodQueue, ^{ [oldModule invalidate]; });
+    }
     startModule();
+}
+
+static void showContent(void)
+{
+    [NSNotificationCenter.defaultCenter postNotificationName:RCTContentDidAppearNotification object:nil];
 }
 
 #pragma mark - Network
@@ -727,6 +741,258 @@ TEST(secondQueuedRestartIsDoneWhenTheFirstHasNothingToDo)
     CHECK(reloads == 1, @"%d restarts", reloads);
 }
 
+#pragma mark - Restart during the start
+
+static const NSTimeInterval MoreThanTheLongestWait = 5.3;
+
+// The object that takes the place of the bridge in the New Architecture. React Native reports an error
+// for every method that it does not have, also for isKindOfClass:.
+@interface BridgeProxy : NSProxy
+@end
+
+@implementation BridgeProxy
+- (NSURL *)bundleURL { return [CodePush bundleURL]; }
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)selector { return [RCTBridge instanceMethodSignatureForSelector:selector]; }
+- (void)forwardInvocation:(NSInvocation *)invocation { CHECK(NO, @"%@ is unsupported", NSStringFromSelector(invocation.selector)); }
+@end
+
+// The next launch, up to the moment when the JavaScript runs but the first screen is not there.
+static void startWithoutContent(RCTBridge *bridge)
+{
+    [CodePush bundleURL];
+    startModule();
+    module.bridge = bridge;
+}
+
+static void restart(BOOL onlyIfUpdateIsPending)
+{
+    call(^{ [module restartApp:onlyIfUpdateIsPending resolve:ignoreResult rejecter:ignoreError]; });
+    settle();
+}
+
+TEST(restartWaitsForTheFirstScreen)
+{
+    startWithoutContent(nil);
+    install(@"new", CodePushInstallModeImmediate);
+    restart(NO);
+    CHECK(reloads == 0, @"Restarted while the first screen was starting");
+    CHECK([CodePush isPendingUpdate:@"new"], @"The update counts as started");
+    showContent();
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK([pendingUpdate()[@"isLoading"] boolValue], @"The start of the update is not registered");
+}
+
+// The bundle can run for a long time after it made the module, and the first screen starts only after it.
+TEST(restartWithoutAScreenComesFiveSecondsAfterItsRequest)
+{
+    startWithoutContent(nil);
+    waitUntil(^{ return NO; }, 1);
+    NSDate *start = [NSDate date];
+    restart(NO);
+    waitUntil(^{ return (BOOL)(reloads > 0); }, 8);
+    NSTimeInterval time = -start.timeIntervalSinceNow;
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK(time > 4.8 && time < 5.8, @"Waited %f seconds", time);
+}
+
+TEST(laterRestartWithoutAScreenWaitsToo)
+{
+    startWithoutContent(nil);
+    waitUntil(^{ return NO; }, MoreThanTheLongestWait);
+    restart(NO);
+    CHECK(reloads == 0, @"Restarted while the first screen was starting");
+    showContent();
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+TEST(restartWithContentDoesNotWait)
+{
+    restart(NO);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+TEST(moduleMadeAfterTheContentDoesNotWait)
+{
+    [CodePush bundleURL];
+    showContent();
+    startModule();
+    restart(NO);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+TEST(restartWithABridgeProxyWaits)
+{
+    startWithoutContent((RCTBridge *)[BridgeProxy alloc]);
+    restart(NO);
+    CHECK(reloads == 0, @"Restarted while the first screen was starting");
+    showContent();
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+TEST(restartInTheOldArchitectureDoesNotWait)
+{
+    startWithoutContent([RCTBridge new]);
+    restart(NO);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+TEST(waitingRestartCanBeCleared)
+{
+    startWithoutContent(nil);
+    restart(NO);
+    call(^{ [module clearPendingRestart:ignoreResult rejecter:ignoreError]; });
+    showContent();
+    waitUntil(^{ return NO; }, MoreThanTheLongestWait);
+    CHECK(reloads == 0, @"%d restarts", reloads);
+    restart(NO);
+    CHECK(reloads == 1, @"A later restart is lost");
+}
+
+TEST(waitingRestartCanBeDisallowed)
+{
+    startWithoutContent(nil);
+    restart(NO);
+    call(^{ [module disallow:ignoreResult rejecter:ignoreError]; });
+    showContent();
+    settle();
+    CHECK(reloads == 0, @"Restarted although restarts are disallowed");
+    call(^{ [module allow:ignoreResult rejecter:ignoreError]; });
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+TEST(allowRestartDoesNotSkipTheWait)
+{
+    startWithoutContent(nil);
+    call(^{ [module disallow:ignoreResult rejecter:ignoreError]; });
+    restart(NO);
+    call(^{ [module allow:ignoreResult rejecter:ignoreError]; });
+    settle();
+    CHECK(reloads == 0, @"Restarted while the first screen was starting");
+    showContent();
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+TEST(manyWaitingRestartsMakeOne)
+{
+    startWithoutContent(nil);
+    restart(NO);
+    restart(NO);
+    restart(YES);
+    showContent();
+    settle();
+    showContent();
+    waitUntil(^{ return NO; }, MoreThanTheLongestWait);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+// A second restart would find the update not confirmed and roll it back.
+TEST(reloadBySomeoneElseEndsTheWait)
+{
+    startWithoutContent(nil);
+    install(@"new", CodePushInstallModeImmediate);
+    restart(NO);
+    [CodePush bundleURL];
+    RCTTriggerReloadCommandListeners(@"not by CodePush");
+    showContent();
+    waitUntil(^{ return NO; }, MoreThanTheLongestWait);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK(![CodePush isFailedHash:@"new"], @"The update was rolled back");
+}
+
+// React Native calls invalidate on the old JavaScript thread, which can be busy.
+TEST(oldModuleThatIsInvalidatedLateDoesNotRestart)
+{
+    startWithoutContent(nil);
+    install(@"new", CodePushInstallModeImmediate);
+    restart(NO);
+    invalidateIsLate = YES;
+    [CodePush bundleURL];
+    RCTTriggerReloadCommandListeners(@"not by CodePush");
+    showContent();
+    waitUntil(^{ return NO; }, MoreThanTheLongestWait);
+    call(^{ [moduleInvalidatedLate invalidate]; });
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK(![CodePush isFailedHash:@"new"], @"The update was rolled back");
+}
+
+// The old module is still the newest one until the new bundle asks for its own.
+TEST(invalidatedModuleDoesNotRestartBeforeTheNewOneExists)
+{
+    startWithoutContent(nil);
+    restart(NO);
+    call(^{ [module invalidate]; });
+    showContent();
+    settle();
+    CHECK(reloads == 0, @"%d restarts", reloads);
+}
+
+// The timer of the old module would restart the app while the update starts, and roll it back.
+TEST(reloadBySomeoneElseStopsTheSuspendTimer)
+{
+    install(@"new", CodePushInstallModeOnNextRestart);
+    call(^{ [module installUpdate:package(@"new") installMode:CodePushInstallModeOnNextSuspend minimumBackgroundDuration:1 resolver:ignoreResult rejecter:ignoreError]; });
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationWillResignActiveNotification object:RCTSharedApplication()];
+    [CodePush bundleURL];
+    RCTTriggerReloadCommandListeners(@"not by CodePush");
+    waitUntil(^{ return NO; }, 1.5);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK(![CodePush isFailedHash:@"new"], @"The update was rolled back");
+    CHECK([runningBundle() isEqualToString:@"new"], @"Runs %@", runningBundle());
+}
+
+static void installAndLeaveApp(void)
+{
+    install(@"new", CodePushInstallModeOnNextRestart);
+    call(^{ [module installUpdate:package(@"new") installMode:CodePushInstallModeOnNextSuspend minimumBackgroundDuration:1 resolver:ignoreResult rejecter:ignoreError]; });
+    settle();
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationWillResignActiveNotification object:RCTSharedApplication()];
+}
+
+TEST(suspendTimerOfAModuleThatIsInvalidatedLateDoesNotRestart)
+{
+    installAndLeaveApp();
+    invalidateIsLate = YES;
+    [CodePush bundleURL];
+    RCTTriggerReloadCommandListeners(@"not by CodePush");
+    showContent();
+    waitUntil(^{ return NO; }, 1.5);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK(![CodePush isFailedHash:@"new"], @"The update was rolled back");
+}
+
+// An app can have two React Native hosts, each with a module of its own.
+TEST(suspendTimerOfTheFirstOfTwoHostsRestarts)
+{
+    CodePush *first = module;
+    startModule();
+    CodePush *second = module;
+    module = first;
+    installAndLeaveApp();
+    waitUntil(^{ return NO; }, 1.5);
+    CHECK(second, @"There is no second module");
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"new"], @"Runs %@", runningBundle());
+}
+
+TEST(appThatEndsDuringTheWaitStartsTheUpdate)
+{
+    if (launchNumber() == 0) {
+        startWithoutContent(nil);
+        install(@"new", CodePushInstallModeImmediate);
+        restart(NO);
+        [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationWillResignActiveNotification object:nil];
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() isEqualToString:@"new"], @"Runs %@", runningBundle());
+    CHECK(![pendingUpdate()[@"isRetried"] boolValue], @"The first start of the update counts as the second");
+}
+
 #pragma mark - Rollback protection
 
 static void confirm(void)
@@ -748,6 +1014,36 @@ TEST(waitingUpdateKeepsItsRollbackProtection)
     }
     CHECK([runningBundle() hasPrefix:@"binary"], @"The broken update was not rolled back");
     CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
+}
+
+// JavaScript calls restartApp() and right after it notifyAppReady(). The restart runs on another queue,
+// so the old bundle can confirm when the update is already loading.
+TEST(bundleThatRestartsDoesNotConfirmTheUpdate)
+{
+    if (launchNumber() == 0) {
+        install(@"broken", CodePushInstallModeOnNextRestart);
+        CodePush *oldModule = module;
+        restart(NO);
+        CHECK(reloads == 1, @"%d restarts", reloads);
+        call(^{ [oldModule notifyApplicationReady:ignoreResult rejecter:ignoreError]; });
+        CHECK([pendingUpdate()[@"isLoading"] boolValue], @"The old bundle confirmed the update");
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"The broken update was not rolled back");
+}
+
+TEST(restartWithoutAnUpdateDoesNotStopTheConfirmation)
+{
+    if (launchNumber() == 0) {
+        install(@"good", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    CodePush *oldModule = module;
+    call(^{
+        [oldModule restartApp:NO resolve:ignoreResult rejecter:ignoreError];
+        [oldModule notifyApplicationReady:ignoreResult rejecter:ignoreError];
+    });
+    CHECK(!pendingUpdate(), @"The update is not confirmed");
 }
 
 static NSDictionary *metadata(CodePushUpdateState state)
@@ -1198,6 +1494,7 @@ int main(int argc, char **argv)
         RCTSharedApplication().applicationState = [NSProcessInfo.processInfo.environment[@"CODEPUSH_TEST_STATE"] integerValue];
         [CodePush bundleURL];
         startModule();
+        showContent();
         tests[name]();
         return failures > 0;
     }

@@ -36,9 +36,11 @@ typedef void (^RCTPromiseRejectBlock)(NSString *code, NSString *message, NSError
 
 @interface RCTEventEmitter : NSObject <RCTBridgeModule>
 @property (nonatomic) RCTBridge *bridge;
+- (void)invalidate;
 - (void)sendEventWithName:(NSString *)name body:(id)body;
 @end
 
+extern NSString *const RCTContentDidAppearNotification;
 UIApplication *RCTSharedApplication(void);
 void RCTFatal(NSError *error);
 void RCTTriggerReloadCommandListeners(NSString *reason);
