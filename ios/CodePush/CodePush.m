@@ -470,6 +470,11 @@ static NSString *const LatestRollbackCountKey = @"count";
 {
     // Another reload came first. The new module must not get a restart that waited in this one.
     [_restartQueue removeAllObjects];
+    // The timer keeps this module alive and would restart the app while the update starts.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self->_appSuspendTimer invalidate];
+        self->_appSuspendTimer = nil;
+    });
     [super invalidate];
 }
 

@@ -561,6 +561,20 @@ TEST(invalidatedModuleDoesNotRestartBeforeTheNewOneExists)
     CHECK(reloads == 0, @"%d restarts", reloads);
 }
 
+// The timer of the old module would restart the app while the update starts, and roll it back.
+TEST(reloadBySomeoneElseStopsTheSuspendTimer)
+{
+    install(@"new", CodePushInstallModeOnNextRestart);
+    call(^{ [module installUpdate:package(@"new") installMode:CodePushInstallModeOnNextSuspend minimumBackgroundDuration:1 resolver:ignoreResult rejecter:ignoreError]; });
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationWillResignActiveNotification object:RCTSharedApplication()];
+    [CodePush bundleURL];
+    RCTTriggerReloadCommandListeners(@"not by CodePush");
+    waitUntil(^{ return NO; }, 1.5);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK(![CodePush isFailedHash:@"new"], @"The update was rolled back");
+    CHECK([runningBundle() isEqualToString:@"new"], @"Runs %@", runningBundle());
+}
+
 TEST(appThatEndsDuringTheWaitStartsTheUpdate)
 {
     if (launchNumber() == 0) {
