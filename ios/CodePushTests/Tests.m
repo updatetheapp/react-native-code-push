@@ -384,12 +384,13 @@ TEST(progressArrivesDuringTheDownload)
 
 TEST(manyChunksDoNotMakeManyEvents)
 {
-    serve(1000, 0, YES);
+    // With a pause, because the system joins chunks that come at the same time.
+    serve(300, 0.001, YES);
     NSDate *start = [NSDate date];
     download(@"hash", YES);
     NSUInteger frames = -start.timeIntervalSinceNow * 60;
     CHECK(progressEvents.count <= frames + 2, @"%lu events in %lu frames", progressEvents.count, frames);
-    CHECK([progressEvents.lastObject[@"receivedBytes"] longLongValue] == 100000, @"%@", progressEvents.lastObject);
+    CHECK([progressEvents.lastObject[@"receivedBytes"] longLongValue] == 30000, @"%@", progressEvents.lastObject);
 }
 
 TEST(lastProgressArrivesWithoutAKnownLength)
@@ -588,6 +589,31 @@ TEST(waitingUpdateKeepsItsRollbackProtection)
     }
     CHECK([runningBundle() hasPrefix:@"binary"], @"The broken update was not rolled back");
     CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
+}
+
+static NSDictionary *metadata(CodePushUpdateState state)
+{
+    __block NSDictionary *result;
+    call(^{ [module getUpdateMetadata:state resolver:^(id package) { result = package; } rejecter:ignoreError]; });
+    return result;
+}
+
+// sync() returns UPDATE_INSTALLED as long as the update is shown as pending, and an app can reload on that.
+TEST(waitingUpdateIsNotShownAsPendingAfterTheConfirmation)
+{
+    install(@"new", CodePushInstallModeOnNextRestart);
+    CHECK([metadata(CodePushUpdateStateLatest)[@"isPending"] boolValue], @"The installed update is not pending");
+    confirm();
+    CHECK(![metadata(CodePushUpdateStateLatest)[@"isPending"] boolValue], @"The update is still shown as pending");
+    CHECK(!metadata(CodePushUpdateStatePending), @"There is still a pending update");
+
+    install(@"newer", CodePushInstallModeOnNextRestart);
+    CHECK([metadata(CodePushUpdateStateLatest)[@"isPending"] boolValue], @"The next update is not pending");
+    confirm();
+    call(^{ [module restartApp:YES resolve:ignoreResult rejecter:ignoreError]; });
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"newer"], @"Runs %@", runningBundle());
 }
 
 TEST(updateThatRunsIsConfirmed)
@@ -905,6 +931,16 @@ TEST(emptyStatusFileIsRemoved)
 TEST(rubbishInPackageFileIsRemoved)
 {
     testBrokenFile(@"old/app.json", bytes(100));
+}
+
+TEST(statusFileWithoutAnObjectIsRemoved)
+{
+    testBrokenFile(@"codepush.json", [@"[]" dataUsingEncoding:NSUTF8StringEncoding]);
+}
+
+TEST(packageFileWithoutAnObjectIsRemoved)
+{
+    testBrokenFile(@"old/app.json", [@"[]" dataUsingEncoding:NSUTF8StringEncoding]);
 }
 
 // For example before the first unlock of the phone. The file is good, so the update must stay.
