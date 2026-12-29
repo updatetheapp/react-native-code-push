@@ -455,7 +455,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
 
                     if (currentPackage.has(CodePushConstants.PACKAGE_HASH_KEY)) {
                         String currentHash = currentPackage.optString(CodePushConstants.PACKAGE_HASH_KEY, null);
-                        currentUpdateIsPending = mSettingsManager.isPendingUpdate(currentHash);
+                        currentUpdateIsPending = mSettingsManager.isPendingUpdate(currentHash)
+                                && !mSettingsManager.isConfirmedBeforeLoading();
                     }
 
                     if (updateState == CodePushUpdateState.PENDING.getValue() && !currentUpdateIsPending) {
