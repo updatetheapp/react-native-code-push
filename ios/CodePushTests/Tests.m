@@ -295,12 +295,13 @@ TEST(progressArrivesDuringTheDownload)
 
 TEST(manyChunksDoNotMakeManyEvents)
 {
-    serve(1000, 0, YES);
+    // With a pause, because the system joins chunks that come at the same time.
+    serve(300, 0.001, YES);
     NSDate *start = [NSDate date];
     download(@"hash", YES);
     NSUInteger frames = -start.timeIntervalSinceNow * 60;
     CHECK(progressEvents.count <= frames + 2, @"%lu events in %lu frames", progressEvents.count, frames);
-    CHECK([progressEvents.lastObject[@"receivedBytes"] longLongValue] == 100000, @"%@", progressEvents.lastObject);
+    CHECK([progressEvents.lastObject[@"receivedBytes"] longLongValue] == 30000, @"%@", progressEvents.lastObject);
 }
 
 TEST(lastProgressArrivesWithoutAKnownLength)
