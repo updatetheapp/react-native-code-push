@@ -40,6 +40,16 @@ failCallback:(void (^)(NSError *err))failCallback {
     [connection start];
 }
 
+/*
+ * The server or the network failed, not the update. This must not be a CodePush error, because
+ * those put the update on the list of failed updates, and it would never be downloaded again.
+ */
+- (NSError *)transportErrorWithMessage:(NSString *)message {
+    return [NSError errorWithDomain:NSURLErrorDomain
+                               code:NSURLErrorBadServerResponse
+                           userInfo:@{ NSLocalizedDescriptionKey: message }];
+}
+
 #pragma mark NSURLConnection Delegate Methods
 
 - (NSCachedURLResponse *)connection:(NSURLConnection *)connection
@@ -54,8 +64,7 @@ failCallback:(void (^)(NSError *err))failCallback {
         if (statusCode >= 400) {
             [self.outputFileStream close];
             [connection cancel];
-            NSError *err = [CodePushErrorUtils errorWithMessage:[NSString stringWithFormat: @"Received %ld response from %@", (long)statusCode, self.downloadUrl]];
-            self.failCallback(err);
+            self.failCallback([self transportErrorWithMessage:[NSString stringWithFormat: @"Received %ld response from %@", (long)statusCode, self.downloadUrl]]);
             return;
         }
     }
@@ -112,8 +121,7 @@ failCallback:(void (^)(NSError *err))failCallback {
 - (void)connectionDidFinishLoading:(NSURLConnection *)connection {
     [self.outputFileStream close];
     if (self.receivedContentLength < 1) {
-        NSError *err = [CodePushErrorUtils errorWithMessage:[NSString stringWithFormat:@"Received empty response from %@", self.downloadUrl]];
-        self.failCallback(err);
+        self.failCallback([self transportErrorWithMessage:[NSString stringWithFormat:@"Received empty response from %@", self.downloadUrl]]);
         return;
     }
     

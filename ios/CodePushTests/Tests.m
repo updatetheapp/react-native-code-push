@@ -176,6 +176,30 @@ static NSMutableDictionary<NSString *, dispatch_block_t> *tests;
     __attribute__((constructor)) static void register_##name(void) { if (!tests) tests = [NSMutableDictionary new]; tests[@#name] = ^{ name(); }; } \
     static void name(void)
 
+#pragma mark - Download
+
+TEST(httpErrorDoesNotBlockTheUpdate)
+{
+    for (NSNumber *status in @[@404, @503]) {
+        serverStatus = status.integerValue;
+        serverChunks = @[[@"error page" dataUsingEncoding:NSUTF8StringEncoding]];
+        NSError *error = download(@"hash", NO);
+        CHECK([error.localizedDescription containsString:status.stringValue], @"No useful error: %@", error);
+        CHECK(![CodePush isFailedHash:@"hash"], @"HTTP %@ put the update on the failed list", status);
+    }
+
+    serverStatus = 200;
+    serverChunks = @[[@"bundle" dataUsingEncoding:NSUTF8StringEncoding]];
+    CHECK(!download(@"hash", NO), @"The second download failed");
+}
+
+TEST(emptyResponseDoesNotBlockTheUpdate)
+{
+    serverChunks = @[];
+    CHECK(download(@"hash", NO), @"An empty response was accepted");
+    CHECK(![CodePush isFailedHash:@"hash"], @"An empty response put the update on the failed list");
+}
+
 #pragma mark - Program
 
 int main(int argc, char **argv)
