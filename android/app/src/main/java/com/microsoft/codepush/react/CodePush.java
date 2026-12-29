@@ -378,7 +378,15 @@ public class CodePush implements ReactPackage {
                 binaryModifiedDateDuringPackageInstall = Long.parseLong(binaryModifiedDateDuringPackageInstallString);
             }
             String packageAppVersion = packageMetadata.optString("appVersion", null);
-            long binaryResourcesModifiedTime = this.getBinaryResourcesModifiedTime();
+            long binaryResourcesModifiedTime;
+            try {
+                binaryResourcesModifiedTime = this.getBinaryResourcesModifiedTime();
+            } catch (CodePushUnknownException e) {
+                // Nobody knows if the update belongs to this version of the app, so the bundle in the app runs.
+                // This comes before the first screen, and an exception here would stop the app at each start.
+                CodePushUtils.log(e);
+                return false;
+            }
             return binaryModifiedDateDuringPackageInstall != null &&
                     binaryModifiedDateDuringPackageInstall == binaryResourcesModifiedTime &&
                     (isUsingTestConfiguration() || sAppVersion.equals(packageAppVersion));

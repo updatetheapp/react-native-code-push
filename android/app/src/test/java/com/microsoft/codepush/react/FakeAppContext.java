@@ -12,6 +12,8 @@ class FakeAppContext extends ContextWrapper {
     private final File filesDir;
     private final SharedPreferences preferences = new FakePreferences().create();
 
+    String buildTime = "1";
+
     FakeAppContext(File filesDir) {
         super(null);
         this.filesDir = filesDir;
@@ -42,7 +44,10 @@ class FakeAppContext extends ContextWrapper {
         return new Resources(null, null, null) {
             @Override
             public String getString(int id) {
-                return "1";
+                if (buildTime == null) {
+                    throw new NotFoundException();
+                }
+                return buildTime;
             }
         };
     }
