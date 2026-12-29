@@ -50,7 +50,7 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         @Override
         public void onHostPause() {
             mLastPausedDate = new Date();
-            scheduleRestartInBackground();
+            scheduleRestartInBackground(0);
         }
 
         @Override
@@ -284,15 +284,12 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
     }
 
     // Called when the app goes to the background and after an install, which can also happen there.
-    private void scheduleRestartInBackground() {
-        Date lastPausedDate = mLastPausedDate;
-        if (lastPausedDate == null
-                || mInstallMode != CodePushInstallMode.ON_NEXT_SUSPEND.getValue()
+    private void scheduleRestartInBackground(long durationInBackground) {
+        if (mInstallMode != CodePushInstallMode.ON_NEXT_SUSPEND.getValue()
                 || !mSettingsManager.isPendingUpdate(null)) {
             return;
         }
 
-        long durationInBackground = new Date().getTime() - lastPausedDate.getTime();
         mAppSuspendHandler.removeCallbacks(mLoadBundleOnSuspend);
         mAppSuspendHandler.postDelayed(mLoadBundleOnSuspend,
                 Math.max(0, mMinimumBackgroundDuration * 1000L - durationInBackground));
@@ -654,7 +651,10 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                     CodePushNativeModule.this.mMinimumBackgroundDuration = minimumBackgroundDuration;
                     CodePushNativeModule.this.mInstallMode = installMode;
 
-                    scheduleRestartInBackground();
+                    Date lastPausedDate = mLastPausedDate;
+                    if (lastPausedDate != null) {
+                        scheduleRestartInBackground(new Date().getTime() - lastPausedDate.getTime());
+                    }
 
                     promise.resolve("");
                 } catch (Exception e) {
