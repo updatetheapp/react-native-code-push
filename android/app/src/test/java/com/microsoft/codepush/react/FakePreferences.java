@@ -3,12 +3,16 @@ package com.microsoft.codepush.react;
 import android.content.SharedPreferences;
 
 import java.lang.reflect.Proxy;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 // SharedPreferences in memory, with the string methods that SettingsManager uses.
 class FakePreferences {
     final Map<String, String> stored = new ConcurrentHashMap<>();
+    // Each value in the order of the writes. The process can end after each of them.
+    final List<String> writes = new CopyOnWriteArrayList<>();
 
     SharedPreferences create() {
         SharedPreferences.Editor editor = editor();
@@ -27,6 +31,7 @@ class FakePreferences {
                     switch (method.getName()) {
                         case "putString":
                             stored.put((String) args[0], (String) args[1]);
+                            writes.add((String) args[1]);
                             return proxy;
                         case "remove":
                             stored.remove((String) args[0]);

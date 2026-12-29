@@ -104,7 +104,7 @@ try {
 } catch (RuntimeException e) {
     // The Android plugin refuses this when the app applies this file inside its own afterEvaluate.
     logger.warn("CodePush: apply codepush.gradle outside of afterEvaluate. " +
-            "Otherwise a build that reuses the configuration cache keeps the build time of an old build.")
+            "Otherwise a build that reuses the configuration cache keeps the build time of an old build. Reason: ${e.message}")
 }
 
 afterEvaluate {

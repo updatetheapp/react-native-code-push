@@ -9,8 +9,9 @@
 set -euo pipefail
 tests="$(cd "$(dirname "$0")" && pwd)"
 sources="${CODEPUSH_SOURCES:-$tests/../CodePush}"
-# In the temporary folder of the user, which macOS cleans.
+# In the temporary folder of the user. Only the folder of this run is removed at the end.
 work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
 id="codepush.tests.$$"
 
 mkdir -p "$work/include" "$work/objects"
@@ -43,6 +44,8 @@ X
   local result=0 output
   output="$(CODEPUSH_TEST_DIR="$work/$1" "$app/MacOS/Tests" "$1" 2>&1)" || result=1
   defaults delete "$id.$1" > /dev/null 2>&1 || true
+  # "defaults delete" can leave an empty file. An empty name stops here, so only the file of this test is removed.
+  rm -f "${HOME:?}/Library/Preferences/${id:?}.${1:?}.plist"
   if [ $result = 0 ]; then
     echo "ok    $1"
   else

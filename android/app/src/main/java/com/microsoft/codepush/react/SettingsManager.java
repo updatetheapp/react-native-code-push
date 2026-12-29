@@ -14,6 +14,8 @@ public class SettingsManager {
     // app can have more than one instance of this class.
     private static final Object sPendingUpdateLock = new Object();
 
+    private static final int MAX_UNKNOWN_STARTS = 3;
+
     private SharedPreferences mSettings;
 
     public SettingsManager(Context applicationContext) {
@@ -91,6 +93,41 @@ public class SettingsManager {
     public void removePendingUpdate() {
         synchronized (sPendingUpdateLock) {
             mSettings.edit().remove(CodePushConstants.PENDING_UPDATE_KEY).commit();
+        }
+    }
+
+    // The update that runs now works. An update that still waits for a restart keeps its record. Without the
+    // record it would not be rolled back when it crashes. It only gets a mark, see isConfirmedBeforeLoading.
+    public void confirmLoadingUpdate() {
+        synchronized (sPendingUpdateLock) {
+            JSONObject pendingUpdate = getPendingUpdate();
+            if (pendingUpdate == null || pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY, true)) {
+                removePendingUpdate();
+                return;
+            }
+
+            try {
+                pendingUpdate.put(CodePushConstants.PENDING_UPDATE_CONFIRMED_BEFORE_LOADING_KEY, true);
+                savePendingUpdate(pendingUpdate);
+            } catch (JSONException e) {
+                // Should not happen.
+                throw new CodePushUnknownException("Unable to save pending update.", e);
+            }
+        }
+    }
+
+    // The old bundle runs again after the install, because the app was reloaded without this library. JavaScript
+    // then does not see the update as pending any more. An app that reloads for a pending update would otherwise
+    // reload for ever.
+    public boolean isConfirmedBeforeLoading() {
+        JSONObject pendingUpdate = getPendingUpdate();
+        return pendingUpdate != null
+                && pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_CONFIRMED_BEFORE_LOADING_KEY);
+    }
+
+    void savePendingUpdate(JSONObject pendingUpdate) {
+        synchronized (sPendingUpdateLock) {
+            mSettings.edit().putString(CodePushConstants.PENDING_UPDATE_KEY, pendingUpdate.toString()).commit();
         }
     }
 
@@ -182,6 +219,45 @@ public class SettingsManager {
         }
     }
 
+    // Before the package is switched, so that an update never runs without a record. The record of the update
+    // that waited or was loading until now goes along, for the case that the switch does not happen.
+    public void savePendingUpdateBeforeInstall(String packageHash) {
+        synchronized (sPendingUpdateLock) {
+            JSONObject replaced = getPendingUpdate();
+            JSONObject pendingUpdate = new JSONObject();
+            try {
+                pendingUpdate.put(CodePushConstants.PENDING_UPDATE_HASH_KEY, packageHash);
+                pendingUpdate.put(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY, false);
+                if (replaced != null) {
+                    replaced.remove(CodePushConstants.PENDING_UPDATE_REPLACES_KEY);
+                    pendingUpdate.put(CodePushConstants.PENDING_UPDATE_REPLACES_KEY, replaced);
+                }
+                // One write, because the process can end after each.
+                savePendingUpdate(pendingUpdate);
+            } catch (JSONException e) {
+                // Should not happen.
+                throw new CodePushUnknownException("Unable to save pending update.", e);
+            }
+        }
+    }
+
+    // The package was not switched: the record from before the install comes back as it was.
+    public void restoreReplacedUpdate() {
+        synchronized (sPendingUpdateLock) {
+            JSONObject pendingUpdate = getPendingUpdate();
+            JSONObject replaced = pendingUpdate == null ? null : pendingUpdate.optJSONObject(CodePushConstants.PENDING_UPDATE_REPLACES_KEY);
+            // The running update confirmed during the install, so its record has nothing to protect any more.
+            boolean isConfirmed = replaced != null
+                    && replaced.optBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY)
+                    && pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_CONFIRMED_BEFORE_LOADING_KEY);
+            if (replaced == null || isConfirmed) {
+                removePendingUpdate();
+            } else {
+                savePendingUpdate(replaced);
+            }
+        }
+    }
+
     // Remembers if the user left the app while a new update was loading. No-op when none is loading.
     public void setLoadingUpdateInterrupted(boolean isInterrupted) {
         setLoadingUpdateFlag(CodePushConstants.PENDING_UPDATE_IS_INTERRUPTED_KEY, isInterrupted);
@@ -213,12 +289,20 @@ public class SettingsManager {
 
     // Returns true if the last start of the update ended without a crash: once per update after a start
     // with a screen, always after a start without one, for example by a push message.
-    // hasCrashed is null when Android does not know how the process ended.
+    // hasCrashed is null when Android does not know how the process ended, always below version 11. Then a start
+    // without a screen can also be a crash, so only a few of them are tried again.
     public boolean retryInterruptedUpdate(Boolean hasCrashed) {
         synchronized (sPendingUpdateLock) {
             JSONObject pendingUpdate = getPendingUpdate();
             if (pendingUpdate == null) {
                 return false;
+            }
+
+            if (hasCrashed == null
+                    && pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY)
+                    && !pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_HAD_SCREEN_KEY)
+                    && !pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_INTERRUPTED_KEY)) {
+                return retryUnknownStart(pendingUpdate);
             }
 
             boolean isInterrupted = hasCrashed == null
@@ -242,6 +326,23 @@ public class SettingsManager {
                 // Should not happen.
                 throw new CodePushUnknownException("Unable to save pending update.", e);
             }
+        }
+    }
+
+    private boolean retryUnknownStart(JSONObject pendingUpdate) {
+        int unknownStarts = pendingUpdate.optInt(CodePushConstants.PENDING_UPDATE_UNKNOWN_STARTS_KEY);
+        if (unknownStarts >= MAX_UNKNOWN_STARTS) {
+            return false;
+        }
+
+        try {
+            pendingUpdate.put(CodePushConstants.PENDING_UPDATE_UNKNOWN_STARTS_KEY, unknownStarts + 1);
+            pendingUpdate.put(CodePushConstants.PENDING_UPDATE_PROCESS_ID_KEY, Process.myPid());
+            mSettings.edit().putString(CodePushConstants.PENDING_UPDATE_KEY, pendingUpdate.toString()).commit();
+            return true;
+        } catch (JSONException e) {
+            // Should not happen.
+            throw new CodePushUnknownException("Unable to save pending update.", e);
         }
     }
 

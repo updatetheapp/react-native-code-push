@@ -51,6 +51,7 @@ public class CodePush implements ReactPackage {
 
     private static ReactInstanceHolder mReactInstanceHolder;
     private static CodePush mCurrentInstance;
+    private static InterruptedStartObserver sStartObserver;
 
     public CodePush(String deploymentKey, Context context) {
         this(deploymentKey, context, false);
@@ -87,16 +88,19 @@ public class CodePush implements ReactPackage {
         String serverUrlFromStrings = getCustomPropertyFromStringsIfExist("ServerUrl");
         if (serverUrlFromStrings != null) mServerUrl = serverUrlFromStrings;
 
+        mUpdateManager.setVerifyUpdateHash("true".equalsIgnoreCase(getCustomPropertyFromStringsIfExist("VerifyUpdateHash")));
+
         clearDebugCacheIfNeeded(null);
 
         // The app templates of React Native 0.76 to 0.82 build a new package list, and so a new instance,
         // on each call of getReactHost(). Only the first list is used. The others must not register another
         // start of a pending update, because the update would then look broken and be rolled back.
         if (isFirstInstance) {
-            initializeUpdateAfterRestart();
             if (mContext instanceof Application) {
-                ((Application) mContext).registerActivityLifecycleCallbacks(new InterruptedStartObserver(mSettingsManager));
+                sStartObserver = new InterruptedStartObserver(mSettingsManager);
+                ((Application) mContext).registerActivityLifecycleCallbacks(sStartObserver);
             }
+            initializeUpdateAfterRestart();
         }
     }
 
@@ -300,7 +304,36 @@ public class CodePush implements ReactPackage {
         return mServerUrl;
     }
 
+    interface Restart {
+        void run(String bundleFile) throws Exception;
+    }
+
+    // The update is marked as loading first, because the new JavaScript can confirm it before restart returns.
+    void restartIntoUpdate(Restart restart) throws Exception {
+        JSONObject waitingUpdate = mSettingsManager.isPendingUpdate(null) ? mSettingsManager.getPendingUpdate() : null;
+        boolean didUpdate = mDidUpdate;
+
+        initializeUpdateAfterRestart();
+        try {
+            // After the mark, because that can roll back an update that is not confirmed, and delete its files.
+            restart.run(getJSBundleFileInternal(mAssetsBundleFileName));
+        } catch (Exception e) {
+            // Nothing restarted. Marked as loading, a good update would look broken at the next start.
+            if (waitingUpdate != null) {
+                mSettingsManager.savePendingUpdate(waitingUpdate);
+                mDidUpdate = didUpdate;
+            }
+            throw e;
+        }
+    }
+
     void initializeUpdateAfterRestart() {
+        synchronized (CodePushUpdateManager.sInstallLock) {
+            registerStart();
+        }
+    }
+
+    private void registerStart() {
         mIsStartRegistered = true;
 
         // Reset the state which indicates that
@@ -312,6 +345,18 @@ public class CodePush implements ReactPackage {
             JSONObject packageMetadata = null;
 
             try {
+                String currentHash = mUpdateManager.getCurrentPackageHash();
+                if (!pendingUpdate.optString(CodePushConstants.PENDING_UPDATE_HASH_KEY).equals(currentHash)) {
+                    CodePushUtils.log("The process ended before the pending update was installed.");
+                    mSettingsManager.restoreReplacedUpdate();
+                    pendingUpdate = mSettingsManager.getPendingUpdate();
+                    if (pendingUpdate == null
+                            || !pendingUpdate.optString(CodePushConstants.PENDING_UPDATE_HASH_KEY).equals(currentHash)) {
+                        mSettingsManager.removePendingUpdate();
+                        return;
+                    }
+                }
+
                 packageMetadata = this.mUpdateManager.getCurrentPackage();
             } catch (CodePushMalformedDataException e) {
                 // We need to recover the app in case 'codepush.json' is corrupted
@@ -319,7 +364,15 @@ public class CodePush implements ReactPackage {
                 clearUpdates();
                 return;
             }
-            if (packageMetadata == null || !isPackageBundleLatest(packageMetadata) && hasBinaryVersionChanged(packageMetadata)) {
+            if (packageMetadata == null) {
+                CodePushUtils.log("Skipping initializeUpdateAfterRestart(), the files of the pending update are missing");
+                // An update that crashed keeps its record, and is rolled back when its files can be read again.
+                if (mSettingsManager.isPendingUpdate(null)) {
+                    mSettingsManager.removePendingUpdate();
+                }
+                return;
+            }
+            if (!isPackageBundleLatest(packageMetadata) && hasBinaryVersionChanged(packageMetadata)) {
                 CodePushUtils.log("Skipping initializeUpdateAfterRestart(), binary version is newer");
                 return;
             }
@@ -345,12 +398,21 @@ public class CodePush implements ReactPackage {
                     // we will know that we need to rollback when the app next starts.
                     mSettingsManager.savePendingUpdate(pendingUpdate.getString(CodePushConstants.PENDING_UPDATE_HASH_KEY),
                             /* isLoading */true);
+                    // After a restart in the running app no event of the activity comes. Without the observer
+                    // no event comes at all.
+                    if (sStartObserver == null || sStartObserver.isOnScreen()) {
+                        mSettingsManager.setLoadingUpdateHadScreen();
+                    }
                 }
             } catch (JSONException e) {
                 // Should not happen.
                 throw new CodePushUnknownException("Unable to read pending update metadata stored in SharedPreferences", e);
             }
         }
+    }
+
+    static boolean isActivityVisible() {
+        return sStartObserver != null && sStartObserver.isActivityVisible();
     }
 
     void invalidateCurrentInstance() {
@@ -373,7 +435,15 @@ public class CodePush implements ReactPackage {
                 binaryModifiedDateDuringPackageInstall = Long.parseLong(binaryModifiedDateDuringPackageInstallString);
             }
             String packageAppVersion = packageMetadata.optString("appVersion", null);
-            long binaryResourcesModifiedTime = this.getBinaryResourcesModifiedTime();
+            long binaryResourcesModifiedTime;
+            try {
+                binaryResourcesModifiedTime = this.getBinaryResourcesModifiedTime();
+            } catch (CodePushUnknownException e) {
+                // Nobody knows if the update belongs to this version of the app, so the bundle in the app runs.
+                // This comes before the first screen, and an exception here would stop the app at each start.
+                CodePushUtils.log(e);
+                return false;
+            }
             return binaryModifiedDateDuringPackageInstall != null &&
                     binaryModifiedDateDuringPackageInstall == binaryResourcesModifiedTime &&
                     (isUsingTestConfiguration() || sAppVersion.equals(packageAppVersion));
@@ -398,6 +468,9 @@ public class CodePush implements ReactPackage {
     private void rollbackPackage() {
         JSONObject failedPackage = mUpdateManager.getCurrentPackage();
         mSettingsManager.saveFailedUpdate(failedPackage);
+        mTelemetryManager.saveUnreportedRollback(failedPackage);
+        // Here and not with the report, which can come late, more than once or never.
+        mSettingsManager.setLatestRollbackInfo(failedPackage.optString(CodePushConstants.PACKAGE_HASH_KEY));
         try {
             mUpdateManager.rollbackPackage();
         } catch (CodePushUnknownException e) {

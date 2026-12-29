@@ -37,7 +37,21 @@ The tests are in `android/app/src/test`. They need a React Native app around the
    ./gradlew :react-native-code-push:testDebugUnitTest
    ```
 
-There are no unit tests for iOS or for the JavaScript code.
+## Unit tests for the JavaScript code
+
+They are in `test` and need only Node:
+
+```sh
+npm test
+```
+
+## Unit tests for iOS
+
+They are in `ios/CodePushTests`. They need a Mac with Xcode, but no simulator:
+
+```sh
+ios/CodePushTests/run.sh
+```
 
 ## Pull requests
 
