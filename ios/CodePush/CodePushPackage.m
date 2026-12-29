@@ -313,6 +313,15 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                                 } else {
                                                                     CPLog(@"The update contents succeeded the data integrity check.");
                                                                 }
+                                                            } else {
+                                                                BOOL isHashRight = [CodePushUpdateUtils verifyFolderHash:newUpdateFolderPath
+                                                                                                            expectedHash:newUpdateHash
+                                                                                                                   error:nil];
+                                                                error = [self errorForFullUpdateWithRightHash:isHashRight];
+                                                                if (error) {
+                                                                    failCallback(error);
+                                                                    return;
+                                                                }
                                                             }
                                                         }
                                                     } else {
@@ -323,6 +332,15 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                         [[NSFileManager defaultManager] moveItemAtPath:downloadFilePath
                                                                                                 toPath:bundleFilePath
                                                                                                  error:&error];
+                                                        if (error) {
+                                                            failCallback(error);
+                                                            return;
+                                                        }
+
+                                                        // The hash of a release that is one file is the hash of this file.
+                                                        NSData *file = [NSData dataWithContentsOfFile:bundleFilePath];
+                                                        BOOL isHashRight = [[CodePushUpdateUtils computeHashForData:file] isEqualToString:newUpdateHash];
+                                                        error = [self errorForFullUpdateWithRightHash:isHashRight];
                                                         if (error) {
                                                             failCallback(error);
                                                             return;
@@ -349,6 +367,23 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                 failCallback:failCallback];
     
     [downloadHandler download:updatePackage[@"downloadUrl"]];
+}
+
+/*
+ * Some servers and older versions of the CLI compute another hash for a full update. So another hash is
+ * an error only if the app asks for it.
+ */
++ (NSError *)errorForFullUpdateWithRightHash:(BOOL)isHashRight
+{
+    if (isHashRight) {
+        return nil;
+    }
+    if ([CodePushConfig current].verifiesUpdateHash) {
+        CPLog(@"The update contents failed the data integrity check.");
+        return [CodePushErrorUtils errorWithMessage:@"The update contents failed the data integrity check."];
+    }
+    CPLog(@"The hash of the update does not match its content. The update is installed, because CodePushVerifyUpdateHash is off.");
+    return nil;
 }
 
 + (NSString *)getCodePushPath

@@ -103,6 +103,7 @@
 @property (copy) NSString *deploymentKey;
 @property (copy) NSString *serverURL;
 @property (copy) NSString *publicKey;
+@property (readonly) BOOL verifiesUpdateHash;
 
 + (instancetype)current;
 
@@ -206,6 +207,8 @@ failCallback:(void (^)(NSError *err))failCallback;
 + (BOOL)verifyFolderHash:(NSString *)finalUpdateFolder
                    expectedHash:(NSString *)expectedHash
                           error:(NSError **)error;
+
++ (NSString *)computeHashForData:(NSData *)inputData;
 
 // remove BEGIN / END tags and line breaks from public key string
 + (NSString *)getKeyValueFromPublicKeyString:(NSString *)publicKeyString;

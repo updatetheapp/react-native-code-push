@@ -1,6 +1,8 @@
 #import "CodePush.h"
+#import <CommonCrypto/CommonCrypto.h>
 #import <crt_externs.h>
 #import <objc/runtime.h>
+#import "SSZipArchive.h"
 
 #define CHECK(condition, ...) do { if (!(condition)) { printf("%s:%d: %s\n", __FILE_NAME__, __LINE__, [NSString stringWithFormat:__VA_ARGS__].UTF8String); failures++; } } while (0)
 
@@ -267,6 +269,89 @@ TEST(otherLengthDoesNotStopTheApp)
     [download connection:nil didReceiveData:bytes(10)];
     [download connectionDidFinishLoading:nil];
     CHECK(isDone, @"The download was not accepted");
+}
+
+#pragma mark - Hash of a full update
+
+static NSString *sha256(NSData *data)
+{
+    uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    NSMutableString *hash = [NSMutableString new];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+        [hash appendFormat:@"%02x", digest[i]];
+    }
+    return hash;
+}
+
+// Lets the server send a zip with one bundle, and returns the hash that the CLI computes for it.
+static NSString *serveZip(void)
+{
+    NSString *folder = [[CodePush getApplicationSupportDirectory] stringByAppendingPathComponent:@"release"];
+    NSString *zip = [folder stringByAppendingPathExtension:@"zip"];
+    NSData *bundle = [@"zipped" dataUsingEncoding:NSUTF8StringEncoding];
+    [NSFileManager.defaultManager createDirectoryAtPath:[folder stringByAppendingPathComponent:@"CodePush"] withIntermediateDirectories:YES attributes:nil error:nil];
+    [bundle writeToFile:[folder stringByAppendingPathComponent:@"CodePush/main.jsbundle"] atomically:YES];
+    [SSZipArchive createZipFileAtPath:zip withContentsOfDirectory:folder];
+    serverChunks = @[[NSData dataWithContentsOfFile:zip]];
+    NSString *manifest = [NSString stringWithFormat:@"[\"CodePush/main.jsbundle:%@\"]", sha256(bundle)];
+    return sha256([manifest dataUsingEncoding:NSUTF8StringEncoding]);
+}
+
+static void setOption(id value)
+{
+    Method method = class_getInstanceMethod(NSBundle.class, @selector(objectForInfoDictionaryKey:));
+    id (*original)(id, SEL, NSString *) = (void *)method_getImplementation(method);
+    method_setImplementation(method, imp_implementationWithBlock(^id(id self, NSString *key) {
+        return [key isEqualToString:@"CodePushVerifyUpdateHash"] ? value : original(self, @selector(objectForInfoDictionaryKey:), key);
+    }));
+}
+
+static NSString *logOf(dispatch_block_t block)
+{
+    NSString *path = [[CodePush getApplicationSupportDirectory] stringByAppendingPathComponent:@"log"];
+    freopen(path.UTF8String, "w", stderr);
+    block();
+    fflush(stderr);
+    return [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+}
+
+static NSString *const hashWarning = @"does not match its content";
+
+TEST(otherHashIsOnlyLoggedByDefault)
+{
+    serveZip();
+    NSString *log = logOf(^{ CHECK(!download(@"other", NO), @"The update was refused"); });
+    CHECK([log containsString:hashWarning], @"Nothing in the log: %@", log);
+    CHECK(![CodePush isFailedHash:@"other"], @"The update is on the failed list");
+}
+
+TEST(otherHashIsRefusedWithTheOption)
+{
+    serveZip();
+    for (id value in @[@YES, @"true"]) {
+        setOption(value);
+        CHECK(download(@"other", NO), @"The update was accepted");
+    }
+}
+
+TEST(rightHashIsAcceptedWithTheOption)
+{
+    NSString *hash = serveZip();
+    setOption(@YES);
+    NSString *log = logOf(^{ NSError *error = download(hash, NO); CHECK(!error, @"%@", error); });
+    CHECK(![log containsString:hashWarning], @"Warning for a right hash: %@", log);
+}
+
+// The server uses the hash of the file for a release that is one file.
+TEST(singleFileIsComparedWithItsOwnHash)
+{
+    NSData *bundle = [@"bundle" dataUsingEncoding:NSUTF8StringEncoding];
+    serverChunks = @[bundle];
+    CHECK(!download(@"other", NO), @"The update was refused without the option");
+    setOption(@YES);
+    CHECK(!download(sha256(bundle), NO), @"The right file was refused");
+    CHECK(download(@"other", NO), @"Another file was accepted");
 }
 
 #pragma mark - Download progress
