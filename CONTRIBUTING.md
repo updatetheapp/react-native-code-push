@@ -45,7 +45,13 @@ They are in `test` and need only Node:
 npm test
 ```
 
-There are no unit tests for iOS.
+## Unit tests for iOS
+
+They are in `ios/CodePushTests`. They need a Mac with Xcode, but no simulator:
+
+```sh
+ios/CodePushTests/run.sh
+```
 
 ## Pull requests
 
