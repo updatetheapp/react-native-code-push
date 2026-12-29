@@ -46,3 +46,30 @@ test("a status report does not change the deployment of the next check", async (
   assert.deepStrictEqual(server.reported, ["other-key"]);
   assert.deepStrictEqual(server.asked, ["app-key"]);
 });
+
+test("notifyAppReady tries again after an error", async () => {
+  let calls = 0;
+  const codePush = loadCodePush(fakeNative({
+    notifyApplicationReady: async () => {
+      calls++;
+      if (calls === 1) throw new Error("no free space");
+    }
+  }), fakeServer().AcquisitionManager);
+
+  await assert.rejects(codePush.notifyAppReady(), /no free space/);
+  await codePush.notifyAppReady();
+  await codePush.notifyAppReady();
+
+  assert.strictEqual(calls, 2);
+});
+
+test("two calls of notifyAppReady at the same time share one attempt", async () => {
+  let calls = 0;
+  const codePush = loadCodePush(fakeNative({
+    notifyApplicationReady: async () => { calls++; }
+  }), fakeServer().AcquisitionManager);
+
+  await Promise.all([codePush.notifyAppReady(), codePush.notifyAppReady()]);
+
+  assert.strictEqual(calls, 1);
+});
