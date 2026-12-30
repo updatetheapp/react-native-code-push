@@ -244,7 +244,7 @@ Apple and Google have rules for code that an app downloads. Read the current tex
 
 These limits are about an update that ends before it calls `notifyAppReady()` or `sync()`. If this does not look like a crash, the update gets one more start before the rollback.
 
-* A good update that ends in two starts before it reports ready, no matter who ends it, is rolled back, and `sync()` ignores it from then on. Call `notifyAppReady()` or `sync()` at the start of the app, not after a login. ([#60](https://github.com/updatetheapp/react-native-code-push/issues/60))
+* A good update that ends in two visible starts before it reports ready, no matter who ends it, is rolled back, and `sync()` ignores it from then on. Call `notifyAppReady()` or `sync()` at the start of the app, not after a login. ([#60](https://github.com/updatetheapp/react-native-code-push/issues/60))
 * iOS: if the app is killed while it is on the screen, a good update is rolled back. iOS does not tell this from a crash.
 * iOS: a SwiftUI app (`App` with `UIApplicationDelegateAdaptor`) needs `UIApplicationSceneManifest` in its `Info.plist`. Without it, an update that fails on its first line is not rolled back and leaves an empty screen at each start.
 * iOS: with `ON_NEXT_SUSPEND` and no delay, a good update can be rolled back for good if the app ends in the background before the update reports ready. Report ready at the start, or set `minimumBackgroundDuration` to 3 seconds or more. ([#59](https://github.com/updatetheapp/react-native-code-push/issues/59))

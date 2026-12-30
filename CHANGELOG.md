@@ -2,7 +2,7 @@
 
 ## 9.1.0-beta.2
 
-Two [security fixes](#security) and bug fixes for Android, iOS and the JavaScript code, since 9.1.0-beta.1. They do not depend on the update server you use.
+2026-12-30. Two [security fixes](#security) and bug fixes for Android, iOS and the JavaScript code, since 9.1.0-beta.1. They do not depend on the update server you use.
 
 ```sh
 npm install react-native-code-push@npm:@updatetheapp/react-native-code-push@9.1.0-beta.2
@@ -149,7 +149,7 @@ A refused update counts as failed, and `sync()` skips it from then on. This also
 
 An update that ends before it calls `notifyAppReady()` or `sync()`:
 
-- Android and iOS: a good update that ends in two starts before it reports ready, no matter who ends it, is rolled back, and `sync()` ignores it from then on. Call `notifyAppReady()` or `sync()` at the start of the app, not after a login. ([#60])
+- Android and iOS: a good update that ends in two visible starts before it reports ready, no matter who ends it, is rolled back, and `sync()` ignores it from then on. Call `notifyAppReady()` or `sync()` at the start of the app, not after a login. ([#60])
 - Android and iOS: an update that calls `restartApp()` before it reports ready is rolled back. With beta.1 the app crashed once at this rollback, and the next start was good. With beta.2 it did not crash on an Android 10 emulator and an iPhone 17 simulator.
 - Android 10 and older: after more than three starts that end before any screen, a good update is rolled back too.
 - Android: a crash handler that ends its own process with `SIGKILL` looks like a kill by the system. The broken update then starts twice.
