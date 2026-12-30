@@ -1,12 +1,33 @@
 # react-native-code-push, maintained fork
 
-This is a maintained fork of Microsoft's [react-native-code-push](https://github.com/microsoft/react-native-code-push) 9.0.1. It is the library inside a React Native app that asks an update server for new JavaScript and images, installs them, and goes back to the previous version when an update fails.
+This library runs inside a React Native app. It asks an update server for new JavaScript and images, installs them, and goes back to the previous version when an update fails. It is a maintained fork of Microsoft's 9.0.1, which is [archived](https://github.com/microsoft/react-native-code-push).
 
-The fork works with the New Architecture without a bridge and with the old architecture. The library finds out at runtime which one the app uses. The JavaScript API, the native setup and the settings are the same as in 9.0.1.
+**Status: beta, 9.1.0-beta.2.** Tried in release builds on an Android emulator and an iPhone simulator, with React Native 0.89.1, 0.88.2 (iOS only) and 0.81.5 (Android only). Only beta.1 was tried on a real Android phone, and with 0.79.7. Not tried: a real iPhone and Expo. [Details](#versions)
+
+For an app that already has `react-native-code-push`:
+
+```sh
+npm install react-native-code-push@npm:@updatetheapp/react-native-code-push@9.1.0-beta.2
+```
+
+A new app uses [another name](#install). Both need your own [update server](#update-server).
+
+**Different from 9.0.1**
+
+* The New Architecture works. Microsoft's package [does not support it](https://github.com/microsoft/react-native-code-push#react-native-module-for-codepush).
+* The Android code also compiles with React Native after 0.79, [tried](#versions) up to 0.89.1. 9.0.1 does not.
+* A broken update is also rolled back when the old bundle called `notifyAppReady()` after the install, or when the app ended during the install.
+* When the network is dead, `sync()` on Android fails after 60 seconds. In 9.0.1 it could run for ever.
+* On iOS, one HTTP error during a download no longer blocks that update.
+
+The JavaScript API and the native setup are the same.
+
+[Upgrade](#upgrade-from-901) | [Go back](#go-back-to-microsofts-package) | [Release notes](CHANGELOG.md)
 
 * [Versions](#versions)
 * [Install](#install)
 * [Upgrade from 9.0.1](#upgrade-from-901)
+* [Go back to Microsoft's package](#go-back-to-microsofts-package)
 * [Update server](#update-server)
 * [Usage](#usage)
 * [Multi-Deployment Testing](#multi-deployment-testing)
@@ -21,57 +42,59 @@ Reference: [JavaScript API](docs/api-js.md), [Objective-C API (iOS)](docs/api-io
 
 ## Versions
 
-**Tried.** Release builds that installed updates and rolled back a broken one:
+**Tried**, in release builds that installed updates and rolled back a broken one:
 
 | React Native | Architecture | Android | iOS |
 |---|---|---|---|
-| 0.89.1 | New | Samsung S21+, Android 15 | iPhone 17 simulator, iOS 26.5 |
-| 0.81.6 | Old | Samsung S21+, Android 15 | iPhone 17 simulator, iOS 26.5 |
-| 0.81.6 | New | not tried | iPhone 17 simulator, iOS 26.5 |
-| 0.79.7 | New | Samsung S21+, Android 15, in part: from 9.0.1 to this fork, then one update; the rollback after a crash with an earlier commit | iPhone 17 simulator, iOS 26.5, in part: from 9.0.1 to this fork, then one update; no rollback. Xcode 26.6 needs a [change in the `Podfile`](#react-native-079-and-xcode-266) |
+| 0.89.1 | New | Android 10 emulator; with beta.1 Samsung S21+, Android 15 | iPhone 17 simulator, iOS 26.5 |
+| 0.88.2 | New | not tried | iPhone 17 simulator, only one case: an update that restarts the app while it starts |
+| 0.81.5 | Old | Android 10 emulator | not tried |
+| 0.81.6, beta.1 | Old | Samsung S21+, Android 15 | iPhone 17 simulator, iOS 26.5 |
+| 0.81.6, beta.1 | New | not tried | iPhone 17 simulator, iOS 26.5 |
+| 0.79.7, beta.1 | New | Samsung S21+, Android 15, only the upgrade from 9.0.1 and one update; a rollback only with code before beta.1 | iPhone 17 simulator, iOS 26.5, only the upgrade from 9.0.1 and one update, no rollback. Xcode 26.6 needs a [change in the `Podfile`](#react-native-079-and-xcode-266) |
 
-**Compiled only, should work.** The Android Java code compiles against React Native 0.75.5, 0.76.9, 0.77.3, 0.78.3, 0.79.7, 0.80.3, 0.82.1, 0.83.1 and 0.85.3. Except for 0.79.7 above, no app ran with these versions.
+Rows without "beta.1" are beta.2. With 0.89.1 and 0.81.5 we tried full updates and small ones (only the changed files), all install modes, a rollback after a crash, a dead network, and an app that ended during an install.
 
-**Not tried.** React Native older than 0.75.5, a real iPhone, Android 10 and older, tvOS, Expo apps, updates that contain only the changed files, and a release for a range of app versions.
+**Compiled only, should work.** The Android Java code of beta.1 compiles against React Native 0.75.5, 0.76.9, 0.77.3, 0.78.3, 0.79.7, 0.80.3, 0.82.1, 0.83.1 and 0.85.3. No app ran with them, except 0.79.7.
+
+**Not tried.** React Native older than 0.75.5, 0.79 with the Old Architecture, a real iPhone, Android 9 and older, tvOS, Expo apps, real push messages, a build from a store, and a release for a range of app versions. No app that uses it in production is known.
 
 The podspec needs iOS 15.5 or tvOS 15.5. On Android the library takes `minSdkVersion`, `compileSdkVersion` and `targetSdkVersion` from your app.
 
 ## Install
 
-This fork is on npm as `@updatetheapp/react-native-code-push`. **The version is a beta, 9.1.0-beta.1.** Three things are missing for 9.1.0: a try on a real iPhone, a try with a build from a store, and an app that uses it in production.
+Take one of two ways, never both in one app.
 
-Install it under the old name:
-
-```sh
-npm install react-native-code-push@npm:@updatetheapp/react-native-code-push
-```
-
-npm puts the fork in `node_modules/react-native-code-push`, so imports and the native setup do not change. The same name works with `yarn add` and `pnpm add`. Yarn 1 then writes no version into `package.json`, so give it one: `yarn add react-native-code-push@npm:@updatetheapp/react-native-code-push@9.1.0-beta.1`.
-
-Do not leave out `react-native-code-push@npm:`. The imports and the Android setup look for `react-native-code-push`, and `npm install @updatetheapp/react-native-code-push` does not put the fork there.
-
-If `package.json` lists both `react-native-code-push` and `@updatetheapp/react-native-code-push`, remove the second with `npm uninstall @updatetheapp/react-native-code-push` and install again with the command above. With both, iOS can build without an error and use the native code of the fork with the JavaScript of Microsoft's package.
-
-The other way is a commit from GitHub. Use the full hash, so that every build has the same code:
+**An app that has `react-native-code-push`** keeps the old name. Imports and native setup do not change:
 
 ```sh
-npm install react-native-code-push@github:updatetheapp/react-native-code-push#f8f4fda638461d98196bda24c61e240b78bc4359
+npm install react-native-code-push@npm:@updatetheapp/react-native-code-push@9.1.0-beta.2
 ```
 
-To see which one an app has:
+**A new app** uses the own name of the fork:
 
 ```sh
-npm ls react-native-code-push
+npm install @updatetheapp/react-native-code-push@9.1.0-beta.2
 ```
 
-With pnpm, use `pnpm ls react-native-code-push`. After an install with yarn or pnpm, `npm ls` shows the right package but ends with an error.
+The examples and the setup pages use the old name, so change three things:
+
+* Import from `@updatetheapp/react-native-code-push`.
+* In `android/app/build.gradle`, the line is `apply from: "../../node_modules/@updatetheapp/react-native-code-push/android/codepush.gradle"`.
+* Leave out the lines for `android/settings.gradle`. The React Native CLI finds the library without them.
+
+We tried the own name only in Android builds with React Native 0.89.1, not on iOS.
+
+`yarn add` and `pnpm add` take the same names. If `package.json` lists both, remove one with `npm uninstall`. With both, iOS can build without an error and use the native code of the fork with the JavaScript of Microsoft's package.
+
+To see what an app has, use `npm ls react-native-code-push` (with pnpm: `pnpm ls`).
 
 | Output | The app has |
 |---|---|
-| `react-native-code-push@npm:@updatetheapp/react-native-code-push@9.1.0-beta.1` | this fork; a commit from GitHub adds its address |
-| `react-native-code-push@9.0.1` | Microsoft's package, or this fork from a commit before 9.1.0-beta.1, if the address of this repository follows |
+| `react-native-code-push@npm:@updatetheapp/react-native-code-push@9.1.0-beta.2` | this fork |
+| `react-native-code-push@9.0.1` | Microsoft's package |
 
-In an app without the fork, `npm install react-native-code-push` installs Microsoft's package. In an app that has the fork, the same command keeps it, but `npm install react-native-code-push@latest` replaces it with Microsoft's package without a warning.
+`npm install react-native-code-push@latest` replaces the fork with Microsoft's package without a warning.
 
 Then do the native setup for each platform, and set the [address of your update server](#update-server):
 
@@ -80,16 +103,32 @@ Then do the native setup for each platform, and set the [address of your update 
 
 ## Upgrade from 9.0.1
 
+**Check two things in your code first:**
+
+* **Each start of the app must call `sync()` or `notifyAppReady()`.** The `codePush()` wrapper does it. If your app calls it only after an install, good updates are now rolled back.
+* **iOS: does each start call `disallowRestart()`, `restartApp()` and then `allowRestart()`?** Such an app now restarts in a loop. Before, iOS lost this restart.
+
+[What else works differently](CHANGELOG.md#works-differently-now)
+
 1. Remove your own patch for 9.0.1, if you have one.
-2. Install the fork with one of the commands [above](#install).
+2. Install the fork under the [old name](#install).
 3. Run `pod install` in `ios/`.
 4. Check that the app sets the [address of your update server](#update-server).
 5. Test first: make a release build with your [staging key](#multi-deployment-testing), install it on a phone and check that it gets an update.
-6. Make the build with your production key and ship it through the stores.
+6. Make the build with your production key and ship it through the stores. An update over CodePush cannot bring the new native code.
 
-The name in your imports, the JavaScript code, the typings, the settings and the native setup stay as they are. The fork reads the data that 9.0.1 left on the device: settings, waiting updates and failed updates.
+At its first start, the new store build removes the updates that were installed before and runs its own JavaScript. Then it downloads the current update again.
 
-After an upgrade through the app stores, the app first runs the version of the new store build. The updates that were installed before are removed, and the app downloads the current one again. Version 9.0.1 does the same with each new store build.
+Each update contains the JavaScript part of this library. So keep the old code for users who still have the old store version, and release updates for them from it. We did not try a mix.
+
+## Go back to Microsoft's package
+
+1. Run `npm install react-native-code-push@9.0.1`. It replaces the fork under the old name. If the app uses the own name, first run `npm uninstall @updatetheapp/react-native-code-push`, and change the imports and the line in `android/app/build.gradle` back.
+2. Check that `android/settings.gradle` has the lines from the [Android setup](docs/setup-android.md). 9.0.1 needs them.
+3. Turn off the New Architecture. 9.0.1 does not support it. It also does not compile for Android with React Native 0.80 or newer, because it uses a class that is gone there.
+4. Run `pod install` in `ios/`, test a release build and ship it through the stores. You need a new store build for this too.
+
+At its first start, this build removes the updates that the fork installed and runs its own JavaScript. Then it asks the server for an update for its app version. We read this in the code of 9.0.1, we did not try it on a device.
 
 ## Update server
 
@@ -113,7 +152,7 @@ Android, in `android/app/src/main/res/values/strings.xml`:
 
 The spelling differs: `URL` on iOS, `Url` on Android. The address and the key come from your update server. Use a different deployment key for each platform.
 
-[UTA](https://updatetheapp.com) is a hosted update server that speaks this protocol. The people behind UTA maintain this fork. UTA has no library of its own: the app uses this one. The [setup guide](https://docs.updatetheapp.com/guides/codepush-cli) shows how to use it with UTA.
+[UTA](https://updatetheapp.com) is a hosted update server that speaks this protocol. The people behind UTA maintain this fork. The [setup guide](https://docs.updatetheapp.com/guides/codepush-cli) shows how to use it with UTA.
 
 ## Usage
 
@@ -163,9 +202,9 @@ codePush.sync({
 
 ### Rollback
 
-An update must report that it started well. The `codePush()` wrapper and `sync()` do this for you. If you use neither at app start, call [`codePush.notifyAppReady()`](docs/api-js.md#codepushnotifyappready) in the code of every update.
+An update must report that it started well. The `codePush()` wrapper and `sync()` do this for you. If you use neither at app start, call [`codePush.notifyAppReady()`](docs/api-js.md#codepushnotifyappready) at each start.
 
-If the app ends before that report, the library goes back to the previous version at a later start. By default, `sync()` does not install that failed update again. The [known limits](#known-limits) say how many starts this can take.
+If the app ends before that report, the library goes back to the previous version at a later start. By default, `sync()` does not install that failed update again. The [known limits](#known-limits) say when this also hits a good update.
 
 ### What an update can contain
 
@@ -195,40 +234,24 @@ Apple and Google have rules for code that an app downloads. Read the current tex
 * Apple: [App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/), 2.5.2, and the [Developer Program License Agreement](https://developer.apple.com/support/terms/apple-developer-program-license-agreement/), the paragraph "Executable Code".
 * Google Play: [Device and Network Abuse](https://support.google.com/googleplay/android-developer/answer/16559646).
 
-`updateDialog` asks the user before an update is installed. The README of 9.0.1 advised against it in App Store apps, because Apple's [guidelines](https://developer.apple.com/app-store/review/guidelines/), 3.2.2 (x), say that apps must not force users to download other apps or to take other store-related actions before they can use the app. The user can decline an optional update, but the dialog for a mandatory update has only one button.
+`updateDialog` asks the user before an update is installed. For an App Store app, read 3.2.2 (x) of the guidelines first. The dialog for a mandatory update has only one button.
 
 ## Known limits
 
-These limits are about an update that ends before it calls `notifyApplicationReady` (or `sync`). `notifyApplicationReady` is another name for `notifyAppReady`.
+These limits are about an update that ends before it calls `notifyAppReady()` or `sync()`. If the app was closed while the update was starting, and the library does not take this for a crash, the update starts once more. After that it is rolled back.
 
-Each update has a single retry: if the app was closed while the update was starting, and the library does not take this for a crash, the update starts once more before it is rolled back. The option `rollbackRetryOptions` is something else: it lets `sync()` install an update again that was already rolled back.
+* If the user closes the app in two starts before the update reports ready, a good update is rolled back.
+* iOS: if the app is killed while it is on the screen, a good update is rolled back, as in 9.0.1. iOS does not tell this from a crash.
+* iOS: a SwiftUI app (`App` with `UIApplicationDelegateAdaptor`) needs `UIApplicationSceneManifest` in its `Info.plist`. Without it, an update that fails on its first line is not rolled back and leaves an empty screen at each start.
 
-**Android and iOS**
-
-* If the app is on the screen and is closed in two starts before the update reports ready, a good update is rolled back.
-* An update that calls `restartApp()` before it reports ready crashes once at the rollback. The next start is good.
-
-**Android**
-
-* Android 10 and older: a start without a screen that the system ends counts as a failed start.
-* A crash handler that ends its own process with `SIGKILL` looks like a kill by the system. The broken update then starts twice.
-* An update that hangs after an immediate or mandatory install starts three times, if the first start is killed while the app is on the screen.
-
-**iOS**
-
-* An app with scenes (`UIApplicationSceneManifest`) that is started in the background, for example by a silent push, starts the update again. After more than three such starts in a row the next one uses the single retry, then the update is rolled back. An update that crashes before iOS reports the app on the screen therefore starts up to five times.
-* If the app is killed while it is on the screen, a good update is rolled back, as in 9.0.1. iOS does not tell this from a crash.
-* Without a bridge, an update that throws while its bundle loads leaves an empty screen, because React Native does not end the app. If the user leaves the app and closes it, the update starts a second time before it is rolled back.
-* A SwiftUI app (`App` with `UIApplicationDelegateAdaptor`) needs `UIApplicationSceneManifest` in its `Info.plist`. Without it, an update that fails on its first line is not rolled back and leaves an empty screen at each start.
-* A crash in a start in the background does not count until the user opens the app.
-* An update that is loaded by a restart in the background, for example with `ON_NEXT_SUSPEND`, is rolled back at the next start if iOS ends the app before the update reports ready. Version 9.0.1 does the same.
+Rare cases are in the [release notes](CHANGELOG.md#known-limits).
 
 ## Troubleshooting
 
 The library writes log lines that contain `[CodePush]`, from its native code and from its JavaScript. Both are also written in release builds.
 
 * Android: `adb logcat -s ReactNative ReactNativeJS`. The native lines have the tag `ReactNative`, the lines from JavaScript have the tag `ReactNativeJS`.
-* iOS: the Xcode console, or the Console app on the Mac. The native lines use `NSLog`. The lines from JavaScript go through the log of React Native, with the level "info": in the Console app, turn on "Include Info Messages" to see them. With React Native 0.75.5 or newer, neither needs `RCTSetLogThreshold`, unless your app raises that level itself.
+* iOS: the Xcode console, or the Console app on the Mac. The native lines use `NSLog`. The lines from JavaScript go through the log of React Native, with the level "info": in the Console app, turn on "Include Info Messages" to see them.
 
 | Problem | What to check |
 |---|---|
