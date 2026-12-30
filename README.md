@@ -45,17 +45,17 @@ The JavaScript API and the native setup are the same.
 
 | React Native | Architecture | Android | iOS |
 |---|---|---|---|
-| 0.89.1 | New | Samsung S21+, Android 15; Galaxy A02, Android 11; Android 10 emulator | iPhone 17 simulator, iOS 26.5 |
-| 0.88.2, before beta.2 | New | not tried | iPhone 17 simulator, only one case: an update that restarts the app while it starts |
+| 0.89.1 | New | Samsung S21+, Android 15; Galaxy A02, Android 11; Android 10 and 17 emulators | iPhone 17 simulator, iOS 26.5 |
+| 0.88.2, before beta.2 | New | not tried | iPhone 17 simulator, only one case |
 | 0.81.5 | Old | Android 10 emulator | not tried |
-| 0.77.3 | Old, Hermes off | Galaxy A02, Android 11, upgrade from 8.3.1, against updatetheapp.com | not tried |
+| 0.77.3 | Old, Hermes off | Galaxy A02, Android 11, upgrade from 8.3.1, against updatetheapp.com; Samsung S21+, Android 15; Android 17 emulator | not tried |
 | 0.81.6, beta.1 | Old | Samsung S21+, Android 15 | iPhone 17 simulator, iOS 26.5 |
 | 0.81.6, beta.1 | New | not tried | iPhone 17 simulator, iOS 26.5 |
 | 0.79.7, beta.1, only the upgrade from 9.0.1 and one update, no rollback | New | Samsung S21+, Android 15 | iPhone 17 simulator, iOS 26.5. Xcode 26.6 needs a [change in the `Podfile`](#react-native-079-and-xcode-266) |
 
-Rows without such a note are beta.2. With 0.89.1, on Android and the iPhone simulator, we tried full updates and small ones (only the changed files), all install modes, a rollback after a crash, a dead network, and an app that ended during an install. Not tried on the S21+: small updates, ON_NEXT_RESTART, a dead network. On the emulator: ON_NEXT_RESTART. On the A02: an app that ended during an install. With 0.81.5: IMMEDIATE, ON_NEXT_RESUME, restartApp(), a rollback after a crash, and a new store build over an old one.
+Rows without such a note are beta.2. With 0.89.1, on Android and the iPhone simulator, we tried full updates and small ones (only the changed files), all install modes, a rollback after a crash, a dead network, and an app that ended during an install. Not every version and device ran every case.
 
-**Compiled only.** The Android Java code of beta.1 compiles against React Native 0.75.5, 0.76.9, 0.77.3, 0.78.3, 0.79.7, 0.80.3, 0.82.1, 0.83.1 and 0.85.3. Of these, apps ran only with 0.77.3 and 0.79.7.
+**Compiled only.** The Android code of beta.1 compiles against nine versions of React Native from 0.75.5 to 0.85.3, that of beta.2 also against 0.86.3, 0.87.1, 0.88.2 and 0.89.1.
 
 **Not tried.** React Native older than 0.75.5, 0.79 with the Old Architecture, a real iPhone, Android 9 and older, tvOS, Expo apps, real push messages, a build from a store, and a release for a range of app versions. No app that uses it in production is known.
 
@@ -85,8 +85,6 @@ The examples and the setup pages use the old name, so change three things:
 
 We tried the own name only in Android builds with 0.89.1.
 
-`yarn add` and `pnpm add` take the same names.
-
 **An app that has `@code-push-next/react-native-code-push`**, deprecated on npm: remove it with `npm uninstall`, install the old name, and change the imports and both Gradle files as in the [Android setup](docs/setup-android.md). Never keep both libraries. This fork has no Expo plugin, so do not move an Expo app yet. We did not try this move.
 
 To see what an app has, use `npm ls react-native-code-push @updatetheapp/react-native-code-push @code-push-next/react-native-code-push` (with pnpm: `pnpm ls`). If it lists more than one, keep only one. iOS can build without an error and mix the code of both.
@@ -97,6 +95,8 @@ To see what an app has, use `npm ls react-native-code-push @updatetheapp/react-n
 | `react-native-code-push@8.3.1` or `react-native-code-push@9.0.1` | Microsoft's package |
 
 `npm install react-native-code-push@latest` replaces the fork with Microsoft's package without a warning.
+
+The library needs CocoaPods. The Community CLI makes new apps of React Native 0.89 with Swift Package Manager: create the app with `--skip-spm`.
 
 Then do the native setup for each platform, and set the [address of your update server](#update-server):
 
@@ -111,7 +111,7 @@ For 8.3.1 and 9.0.1:
 
 | Part | What you have to do |
 |---|---|
-| Your app | One new store build. The fixes are in native code, an update over CodePush cannot bring them. Change the `react-native-code-push` line in `package.json` and raise the app version. Raise the lowest iOS version to 15.5, in the `Podfile` and in Xcode |
+| Your app | One new store build that [meets the store rules of today](https://docs.updatetheapp.com/guides/store-build). An update over CodePush cannot bring the fixes. Change the `react-native-code-push` line in `package.json` and raise the app version. Raise the lowest iOS version to 15.5, in the [`Podfile`](docs/setup-ios.md) and in Xcode |
 | The tool that releases updates | Nothing. With a public key in the build, sign each release |
 | Your update server | Nothing, unless it sends a `package_hash` with a `/`, for example in Base64. With a public key in the build, the hash must be SHA-256 in hex, with small letters |
 | Users who keep the old build | Go on releasing updates for the old app version, from the old code. These users do not get the fixes |
@@ -125,7 +125,7 @@ For 8.3.1 and 9.0.1:
 Then:
 
 1. Remove your own patch for Microsoft's library, if you have one.
-2. Run the [install command](#install) for the old name, `react-native-code-push`. Imports and the native setup stay.
+2. Run the [install command](#install) for the old name, `react-native-code-push`.
 3. Run `pod install` in `ios/`.
 4. Check that the app sets the [address of your update server](#update-server).
 5. Test first: make a release build with your [staging key](#multi-deployment-testing), install it on a phone and check that it gets an update.
@@ -135,7 +135,7 @@ The first start of the new build removes the installed updates and runs the Java
 
 Do not release one update for both app versions: each update contains the JavaScript part of this library.
 
-We tried the move from 8.3.1 only on Android with the [Old Architecture](#versions): updates made with 8.3.1 ran in the new build, and updates made with beta.2 in the old one.
+We tried the move from 8.3.1 only on Android with the [Old Architecture](#versions).
 
 [What works differently](CHANGELOG.md#works-differently-now)
 
@@ -148,11 +148,11 @@ We tried the move from 8.3.1 only on Android with the [Old Architecture](#versio
 3. Turn off the New Architecture. An app with React Native 0.82 or newer cannot do this, so it cannot go back. For Android, 9.0.1 also does not compile with 0.80 or newer.
 4. Run `pod install` in `ios/`, test a release build and ship it through the stores.
 
-Its first start removes the updates that the fork installed. This is from the code of 9.0.1, we did not try it.
+Not tried.
 
 ## Update server
 
-The library does nothing without a server that speaks the CodePush protocol. The default address in the code is `https://codepush.appcenter.ms/`. That was Microsoft's App Center, where CodePush was retired on 2025-03-31. Every app must therefore set its own address and deployment key.
+The library needs a server that speaks the CodePush protocol. The default address in the code, `https://codepush.appcenter.ms/`, was Microsoft's App Center, which ended CodePush on 2025-03-31. Every app must set its own address and deployment key.
 
 iOS, in `Info.plist`:
 
@@ -172,7 +172,7 @@ Android, in `android/app/src/main/res/values/strings.xml`:
 
 The spelling differs: `URL` on iOS, `Url` on Android. Use a different deployment key for each platform.
 
-[UTA](https://updatetheapp.com) is a hosted update server that speaks this protocol. The people behind UTA maintain this fork. The [setup guide](https://docs.updatetheapp.com/guides/codepush-cli) shows how to use it with UTA.
+[UTA](https://updatetheapp.com) is a hosted update server that speaks this protocol. The people behind UTA maintain this fork. [Setup guide](https://docs.updatetheapp.com/guides/codepush-cli).
 
 ## Usage
 
@@ -230,29 +230,25 @@ If the app ends before that report, the library goes back to the previous versio
 
 An update contains JavaScript and images. Images that the code loads with `require("./image.png")` come from the update; images that it takes from the native app by name, such as `{ uri: "image" }`, do not. A change in native code needs a new store build.
 
-How you release an update depends on your update server. The app version of the release must match the version of the installed app.
+How you release depends on your update server. The app version of the release must match the installed app.
 
 ## Multi-Deployment Testing
 
-Use one deployment for testing and one for your users, usually `Staging` and `Production`. Release to `Staging`, test the update with a release build that has the staging key, then release the same update to `Production`. To give each build type its own key:
+Release to `Staging`, test the update with a release build that has the staging key, then release the same update to `Production`. To give each build type its own key:
 
 * [Android](docs/multi-deployment-testing-android.md)
 * [iOS](docs/multi-deployment-testing-ios.md)
 
-One build can also change its deployment at runtime:
-
-```javascript
-codePush.sync({ deploymentKey: userProfile.codePushKey });
-```
-
 ## Store rules
 
-Read the rules for code that an app downloads:
+Rules for code that an app downloads:
 
 * Apple: [App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/), 2.5.2, and the [Developer Program License Agreement](https://developer.apple.com/support/terms/apple-developer-program-license-agreement/), the paragraph "Executable Code".
 * Google Play: [Device and Network Abuse](https://support.google.com/googleplay/android-developer/answer/16559646).
 
-`updateDialog` asks the user before an update is installed. For an App Store app, read 3.2.2 (x) of the guidelines first.
+Before you use `updateDialog` in an App Store app, read 3.2.2 (x) of the guidelines.
+
+The library sends an id of the installation and the result of each update to your update server. Name them in the stores. App Store Connect, if the server keeps them: Device ID and Other Diagnostic Data, for App Functionality and Analytics, not used for tracking. Answer "linked to the user" if your server joins the id with an account. Google Play, also if it does not keep them: Device or other IDs, and Diagnostics.
 
 ## Known limits
 
@@ -275,7 +271,7 @@ The library writes log lines that contain `[CodePush]`, also in release builds.
 | Problem | What to check |
 |---|---|
 | npm warns: `code-push@4.2.3: Package no longer supported` | Ignore it. The library needs this package. |
-| The check for an update fails or gets no answer | Is the [server address](#update-server) set on this platform? Without it the app asks the retired App Center server. |
+| The check for an update fails or gets no answer | Is the [server address](#update-server) set on this platform? Without it the app asks the retired App Center server. On Android 17, an app with target 37 needs the permission `ACCESS_LOCAL_NETWORK` to reach a server in your own network. Without it the check fails after 60 seconds. |
 | The server answers `404` | Is the deployment key correct? |
 | The app finds no update | Does the app version of the release match the installed app? Does the app use the key of the deployment you released to? |
 | The update is installed, then the old version is back | Does the update call `sync()` or `notifyAppReady()` at app start? |
@@ -297,13 +293,13 @@ Then run `pod install` in `ios/`.
 
 ## Help
 
-* A bug in the library: open an [issue](https://github.com/updatetheapp/react-native-code-push/issues) in this repository.
+* A bug in the library: open an [issue](https://github.com/updatetheapp/react-native-code-push/issues).
 * A security problem: do not open an issue, see [SECURITY.md](SECURITY.md).
 * A question about UTA: write to [UTA feedback](https://github.com/updatetheapp/feedback/issues).
 
 ## Windows
 
-Windows is not maintained here. The Windows code and the [Windows setup](docs/setup-windows.md) are those of 9.0.1, and we did not try them.
+Not maintained here. The code and the [setup](docs/setup-windows.md) are those of 9.0.1, not tried.
 
 ## License
 

@@ -80,6 +80,7 @@ We tried signed updates in release builds with React Native 0.89.1, on a Galaxy 
 - A partial write damaged the downloaded file, and a full disk could keep the download running for ever. ([#32])
 - The app could crash when the answer to a report arrived during the restart. The update was then rolled back, although it was good. ([#48])
 - An update with only the changed files crashed the app when its list of deleted files had the wrong format.
+- The privacy manifest of the library was only in the npm package. Now it is in the app. It names the right reason for file dates (C617.1), the one for user defaults (CA92.1), and the data that goes to the update server: Device ID and Other Diagnostic Data, not linked to the user, no tracking.
 - With the New Architecture, a restart now waits until the first screen has started. This is for the crash in [#16]. We could not reproduce that crash, so we cannot say yet that it is gone.
 
 Some phones keep an update blocked that an older version of the library blocked by mistake ([#20], [#48]). To reach them, release again with a change in the bundle.
