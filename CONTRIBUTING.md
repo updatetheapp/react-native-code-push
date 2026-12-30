@@ -63,7 +63,7 @@ ios/CodePushTests/run.sh
 
 ## Pull requests
 
-GitHub runs the JavaScript and Java unit tests above on each pull request. It runs the iOS tests on a pull request that changes `ios/` or their workflow, and on each push to `master`.
+GitHub runs the JavaScript and Java unit tests above on each pull request. It runs the iOS tests on a pull request that changes `ios/` or their workflow, and when a maintainer starts them by hand. When no macOS runner comes, a run of `ios/CodePushTests/run.sh` on a Mac is the proof.
 
 * Make the pull request against `master`, with one topic.
 * Write what you tested: React Native version, architecture, platform, phone or simulator, release or debug build. Test updates with a release build.
