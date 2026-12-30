@@ -4,7 +4,6 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
-import static org.junit.Assert.assertTrue;
 
 import com.facebook.react.bridge.JavaOnlyMap;
 
@@ -40,7 +39,7 @@ public class NativeModuleErrorsTest {
 
         module(manager).downloadUpdate(JavaOnlyMap.of("downloadUrl", "http://localhost/"), false, promise.create());
 
-        assertTrue(promise.error instanceof NullPointerException);
+        assertEquals("The update has no usable packageHash: null", promise.error.getMessage());
     }
 
     @Test

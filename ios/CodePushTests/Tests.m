@@ -82,12 +82,14 @@ static NSInteger serverStatus = 200;
 static NSArray<NSData *> *serverChunks;
 static NSTimeInterval serverDelay = 0;
 static NSDictionary *serverHeaders;
+static int serverRequests = 0;
 
 @implementation FakeServer
 + (BOOL)canInitWithRequest:(NSURLRequest *)request { return YES; }
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request { return request; }
 - (void)startLoading
 {
+    serverRequests++;
     NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:serverStatus HTTPVersion:@"HTTP/1.1" headerFields:serverHeaders];
     [self.client URLProtocol:self didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
     for (NSData *chunk in serverChunks) {
@@ -163,17 +165,22 @@ static void install(NSString *hash, CodePushInstallMode mode)
 }
 
 // Returns nil if the download succeeds.
-static NSError *download(NSString *hash, BOOL notifyProgress)
+static NSError *downloadUpdate(NSDictionary *update, BOOL notifyProgress)
 {
     __block BOOL isDone = NO;
     __block NSError *result;
     call(^{
-        [module downloadUpdate:package(hash) notifyProgress:notifyProgress resolver:^(id package) { isDone = YES; }
+        [module downloadUpdate:update notifyProgress:notifyProgress resolver:^(id package) { isDone = YES; }
                       rejecter:^(NSString *code, NSString *message, NSError *error) { result = error; isDone = YES; }];
     });
     waitUntil(^{ return isDone; }, 10);
     CHECK(isDone, @"The download did not end");
     return result;
+}
+
+static NSError *download(NSString *hash, BOOL notifyProgress)
+{
+    return downloadUpdate(package(hash), notifyProgress);
 }
 
 static NSDictionary *pendingUpdate(void)
@@ -1467,6 +1474,77 @@ TEST(updateStaysWhenItsFileCannotBeReadNow)
     CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
     [NSFileManager.defaultManager setAttributes:@{ NSFilePosixPermissions: @0644 } ofItemAtPath:file(@"codepush.json") error:nil];
     CHECK([runningBundle() isEqualToString:@"old"], @"Runs %@", runningBundle());
+}
+
+#pragma mark - Updates without a usable hash
+
+static NSDictionary<NSString *, id> *filesOfTheApp(void)
+{
+    NSString *folder = [CodePush getApplicationSupportDirectory];
+    NSMutableDictionary *files = [NSMutableDictionary new];
+    for (NSString *path in [NSFileManager.defaultManager subpathsAtPath:folder]) {
+        files[path] = [NSData dataWithContentsOfFile:[folder stringByAppendingPathComponent:path]] ?: @"folder";
+    }
+    return files;
+}
+
+// One update runs and another one waits for the restart. The refused one must change neither of them.
+static void checkIsRefused(id hash)
+{
+    if (launchNumber() == 0) {
+        install(@"running", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        confirm();
+        install(@"waiting", CodePushInstallModeOnNextRestart);
+        [@"of the app" writeToFile:file(@"../other") atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        NSDictionary *filesBefore = filesOfTheApp();
+        NSDictionary *pendingBefore = pendingUpdate();
+        serverChunks = @[[@"bundle" dataUsingEncoding:NSUTF8StringEncoding]];
+
+        NSMutableDictionary *update = [package(@"") mutableCopy];
+        update[@"packageHash"] = hash;
+        NSError *error = downloadUpdate(update, NO);
+        setOption(@YES);
+        NSError *errorWithOption = downloadUpdate(update, NO);
+
+        CHECK([error.localizedDescription containsString:@"packageHash"], @"No useful error: %@", error);
+        CHECK([errorWithOption isEqual:error], @"With CodePushVerifyUpdateHash: %@", errorWithOption);
+        CHECK(serverRequests == 0, @"The update was loaded");
+        CHECK([filesOfTheApp() isEqual:filesBefore], @"The files were %@ and are %@", filesBefore.allKeys, filesOfTheApp().allKeys);
+        CHECK([pendingUpdate() isEqual:pendingBefore], @"The waiting update is %@", pendingUpdate());
+        CHECK(![NSUserDefaults.standardUserDefaults objectForKey:@"CODE_PUSH_FAILED_UPDATES"], @"There is a failed update");
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() isEqualToString:@"waiting"], @"Runs %@", runningBundle());
+}
+
+TEST(nullHashIsRefused) { checkIsRefused(NSNull.null); }
+TEST(missingHashIsRefused) { checkIsRefused(nil); }
+TEST(emptyHashIsRefused) { checkIsRefused(@""); }
+TEST(numberAsHashIsRefused) { checkIsRefused(@1); }
+TEST(hashOfTheFolderItselfIsRefused) { checkIsRefused(@"."); }
+TEST(hashOfTheFolderAboveIsRefused) { checkIsRefused(@".."); }
+TEST(hashOutsideTheFolderIsRefused) { checkIsRefused(@"../other"); }
+TEST(hashInsideTheRunningUpdateIsRefused) { checkIsRefused(@"running/app.jsbundle"); }
+// containsString: does not find a slash that a combining character follows.
+TEST(hashWithASlashAndACombiningCharacterIsRefused) { checkIsRefused(@"a/\u0338b"); }
+// No file can have a name with it, and NSFileManager throws an exception.
+TEST(hashWithANulCharacterIsRefused) { checkIsRefused([NSString stringWithFormat:@"a%Cb", (unichar)0]); }
+TEST(hashWithTheNameOfTheStatusFileIsRefused) { checkIsRefused(@"codepush.json"); }
+TEST(hashWithTheNameOfTheDownloadIsRefused) { checkIsRefused(@"download.zip"); }
+TEST(hashWithTheNameOfTheUnzippedFolderIsRefused) { checkIsRefused(@"unzipped"); }
+
+// Other servers can use another format than the CLI.
+TEST(hashInAnotherFormatIsAccepted)
+{
+    serverChunks = @[[@"bundle" dataUsingEncoding:NSUTF8StringEncoding]];
+    for (NSString *hash in @[@"v1.2-beta", @"sha256:Ab+c=", @"..new", @"with space"]) {
+        NSError *error = download(hash, NO);
+        CHECK(!error, @"%@ was refused: %@", hash, error);
+        CHECK([NSFileManager.defaultManager fileExistsAtPath:file([hash stringByAppendingPathComponent:@"app.jsbundle"])], @"No bundle for %@", hash);
+    }
 }
 
 #import "SignatureTests.h"
