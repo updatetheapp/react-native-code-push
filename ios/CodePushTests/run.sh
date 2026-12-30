@@ -55,4 +55,8 @@ X
 }
 export -f run
 export id
-echo "${1:-$("$work/program" --list)}" | xargs -n 1 -P 4 bash -c 'run "$0"'
+# A list that fails or is empty must not pass as a run without failures.
+names="${1:-$("$work/program" --list)}"
+[ -n "$names" ] || { echo "No test ran"; exit 1; }
+echo "$names" | xargs -n 1 -P 4 bash -c 'run "$0"'
+echo "$(echo "$names" | wc -l | tr -d ' ') tests passed"
