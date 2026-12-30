@@ -51,7 +51,8 @@ static NSString *const UnzippedFolderName = @"unzipped";
 + (BOOL)isUsablePackageHash:(id)packageHash
 {
     return [packageHash isKindOfClass:[NSString class]]
-        && ![packageHash containsString:@"/"]
+        // Not containsString:, because that one does not find a slash that a combining character follows.
+        && [packageHash rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"/\0"]].location == NSNotFound
         && ![@[@"", @".", @"..", StatusFile, DownloadFileName, UnzippedFolderName] containsObject:packageHash];
 }
 

@@ -1528,6 +1528,10 @@ TEST(hashOfTheFolderItselfIsRefused) { checkIsRefused(@"."); }
 TEST(hashOfTheFolderAboveIsRefused) { checkIsRefused(@".."); }
 TEST(hashOutsideTheFolderIsRefused) { checkIsRefused(@"../other"); }
 TEST(hashInsideTheRunningUpdateIsRefused) { checkIsRefused(@"running/app.jsbundle"); }
+// containsString: does not find a slash that a combining character follows.
+TEST(hashWithASlashAndACombiningCharacterIsRefused) { checkIsRefused(@"a/\u0338b"); }
+// No file can have a name with it, and NSFileManager throws an exception.
+TEST(hashWithANulCharacterIsRefused) { checkIsRefused([NSString stringWithFormat:@"a%Cb", (unichar)0]); }
 TEST(hashWithTheNameOfTheStatusFileIsRefused) { checkIsRefused(@"codepush.json"); }
 TEST(hashWithTheNameOfTheDownloadIsRefused) { checkIsRefused(@"download.zip"); }
 TEST(hashWithTheNameOfTheUnzippedFolderIsRefused) { checkIsRefused(@"unzipped"); }

@@ -174,8 +174,10 @@ public class CodePushUpdateManager {
     private static boolean isUsablePackageHash(Object packageHash) {
         return packageHash instanceof String
                 && !((String) packageHash).contains("/")
-                && !Arrays.asList("", ".", "..", CodePushConstants.STATUS_FILE, CodePushConstants.DOWNLOAD_FILE_NAME,
-                        CodePushConstants.UNZIPPED_FOLDER_NAME).contains(packageHash);
+                && !((String) packageHash).contains("\0")
+                // FileUtils.writeStringToFile writes the status file under the name with ".new" first.
+                && !Arrays.asList("", ".", "..", CodePushConstants.STATUS_FILE, CodePushConstants.STATUS_FILE + ".new",
+                        CodePushConstants.DOWNLOAD_FILE_NAME, CodePushConstants.UNZIPPED_FOLDER_NAME).contains(packageHash);
     }
 
     public void downloadPackage(JSONObject updatePackage, String expectedBundleFileName,

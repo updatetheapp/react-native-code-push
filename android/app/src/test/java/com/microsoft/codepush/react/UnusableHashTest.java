@@ -100,8 +100,25 @@ public class UnusableHashTest {
     }
 
     @Test
+    public void aSlashAndACombiningCharacterAreRefused() throws IOException {
+        assertIsRefused(update("packageHash", "a/\u0338b"));
+    }
+
+    // No file can have a name with it.
+    @Test
+    public void aNulCharacterIsRefused() throws IOException {
+        assertIsRefused(update("packageHash", "a\0b"));
+    }
+
+    @Test
     public void theNameOfTheStatusFileIsRefused() throws IOException {
         assertIsRefused(update("packageHash", "codepush.json"));
+    }
+
+    // The status file is written under this name first.
+    @Test
+    public void theNameOfTheNewStatusFileIsRefused() throws IOException {
+        assertIsRefused(update("packageHash", "codepush.json.new"));
     }
 
     @Test
