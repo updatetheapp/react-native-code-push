@@ -1,11 +1,10 @@
 name: iOS tests
 
-# macOS runners are scarce, so a pull request runs this only when it changes what the tests use.
+# macOS runners often do not come, so this does not run on a push, where that would mark master red with no test run.
 on:
   pull_request:
     paths: ['ios/**', '.github/workflows/ios.yml']
-  push:
-    branches: [master]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,7 +16,7 @@ concurrency:
 jobs:
   ios:
     name: iOS tests
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
