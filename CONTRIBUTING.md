@@ -24,7 +24,15 @@ Do not install the folder of the clone itself. npm makes a link to it, and Metro
 
 The tests are in `android/app/src/test`. They need a React Native app around them, but no phone and no emulator. They passed with React Native 0.89.1 and Java 17.
 
-1. In an app, install the folder of your clone. For these tests the link is right, because the `.tgz` file has no tests in it.
+With Node, Java 17 and the Android SDK (`ANDROID_HOME`), one command makes such an app in a temporary folder and runs the tests:
+
+```sh
+android/run-tests.sh
+```
+
+To run them in an app of your own:
+
+1. In the app, install the folder of your clone. For these tests the link is right, because the `.tgz` file has no tests in it.
 
    ```sh
    npm install react-native-code-push@file:/path/to/your/clone
@@ -54,6 +62,8 @@ ios/CodePushTests/run.sh
 ```
 
 ## Pull requests
+
+GitHub runs the three kinds of unit tests above on each pull request.
 
 * Make the pull request against `master`, with one topic.
 * Write what you tested: React Native version, architecture, platform, phone or simulator, release or debug build. Test updates with a release build.
