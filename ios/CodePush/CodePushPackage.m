@@ -5,6 +5,30 @@
 #import "SSZipArchive.h"
 #endif
 
+/*
+ * Stops at the first symbolic link in a zip file, before it is created. SSZipArchive checks each link alone,
+ * so links that lead through one another reach the installed update while the files are still being unzipped.
+ */
+@interface CodePushLinkGuard : NSObject <SSZipArchiveDelegate>
+@property (nonatomic) BOOL foundLink;
+@end
+
+@implementation CodePushLinkGuard
+
+- (BOOL)zipArchiveShouldUnzipFileAtIndex:(NSInteger)fileIndex
+                              totalFiles:(NSInteger)totalFiles
+                             archivePath:(NSString *)archivePath
+                                fileInfo:(unz_file_info)fileInfo
+{
+    // The upper half has the file mode of Unix.
+    if (((fileInfo.external_fa >> 16) & S_IFMT) == S_IFLNK) {
+        self.foundLink = YES;
+    }
+    return !self.foundLink;
+}
+
+@end
+
 @implementation CodePushPackage
 
 #pragma mark - Private constants
@@ -65,6 +89,24 @@ static NSString *const UnzippedFolderName = @"unzipped";
            failCallback:(void (^)(NSError *err))failCallback
 {
     NSString *newUpdateHash = updatePackage[@"packageHash"];
+
+    if (publicKey != nil) {
+        // The hash comes from the server and names the folder, so it must not lead into another update.
+        if (![CodePushUpdateUtils isContentHash:newUpdateHash]) {
+            NSString *message = [NSString stringWithFormat:@"The update was refused. Public key was provided but \"%@\" is not the hash of a signed update.", newUpdateHash];
+            CPLog(@"%@", message);
+            return failCallback([CodePushErrorUtils errorWithMessage:message]);
+        }
+
+        // Nothing of an update that was not verified may stay on the disk.
+        void (^reportFailure)(NSError *err) = failCallback;
+        failCallback = ^(NSError *err) {
+            [[NSFileManager defaultManager] removeItemAtPath:[self getPackageFolderPath:newUpdateHash] error:nil];
+            [[NSFileManager defaultManager] removeItemAtPath:[self getUnzippedFolderPath] error:nil];
+            reportFailure(err);
+        };
+    }
+
     if (![self isUsablePackageHash:newUpdateHash]) {
         // Not a CodePush error, because that one puts the update on the list of failed updates.
         NSString *errorMessage = [NSString stringWithFormat:@"The update has no usable packageHash: %@", newUpdateHash];
@@ -122,13 +164,21 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                         }
                                                         
                                                         NSError *nonFailingError = nil;
+                                                        CodePushLinkGuard *linkGuard = publicKey != nil ? [CodePushLinkGuard new] : nil;
                                                         BOOL isUnzipped = [SSZipArchive unzipFileAtPath:downloadFilePath
-                                                                                          toDestination:unzippedFolderPath];
+                                                                                          toDestination:unzippedFolderPath
+                                                                                               delegate:linkGuard];
                                                         [[NSFileManager defaultManager] removeItemAtPath:downloadFilePath
                                                                                                    error:&nonFailingError];
                                                         if (nonFailingError) {
                                                             CPLog(@"Error deleting downloaded file: %@", nonFailingError);
                                                             nonFailingError = nil;
+                                                        }
+                                                        if (linkGuard.foundLink) {
+                                                            NSString *message = @"The update was refused. Public key was provided but the update has a symbolic link.";
+                                                            CPLog(@"%@", message);
+                                                            failCallback([CodePushErrorUtils errorWithMessage:message]);
+                                                            return;
                                                         }
                                                         if (!isUnzipped) {
                                                             // Mostly no free space. Not a CodePush error, because the update can install later.
@@ -196,10 +246,36 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                             }
                                                             
                                                             NSData *data = [manifestContent dataUsingEncoding:NSUTF8StringEncoding];
-                                                            NSDictionary *manifestJSON = [NSJSONSerialization JSONObjectWithData:data
-                                                                                                                         options:kNilOptions
-                                                                                                                           error:&error];
-                                                            NSArray *deletedFiles = manifestJSON[@"deletedFiles"];
+                                                            id manifestJSON = [NSJSONSerialization JSONObjectWithData:data
+                                                                                                             options:kNilOptions
+                                                                                                               error:&error];
+                                                            if (!manifestJSON) {
+                                                                // Mostly a damaged download. Not a CodePush error, because the update can install later.
+                                                                [[NSFileManager defaultManager] removeItemAtPath:newUpdateFolderPath error:nil];
+                                                                failCallback(error);
+                                                                return;
+                                                            }
+                                                            // The manifest is not signed, so nothing in it has to be of the right type.
+                                                            BOOL isManifest = [manifestJSON isKindOfClass:[NSDictionary class]];
+                                                            NSArray *deletedFiles = isManifest ? manifestJSON[@"deletedFiles"] : nil;
+                                                            NSString *refusal = nil;
+                                                            if (!isManifest || (deletedFiles != nil && ![deletedFiles isKindOfClass:[NSArray class]])) {
+                                                                refusal = [NSString stringWithFormat:@"The update was refused. Its %@ is not valid.", DiffManifestFileName];
+                                                            } else {
+                                                                // Check all names first, so that a refused update has deleted nothing.
+                                                                for (id deletedFileName in deletedFiles) {
+                                                                    if (![CodePushUpdateUtils isFileName:deletedFileName insideFolder:newUpdateFolderPath]) {
+                                                                        refusal = [NSString stringWithFormat:@"The update was refused. It has a path outside its folder: %@", deletedFileName];
+                                                                        break;
+                                                                    }
+                                                                }
+                                                            }
+                                                            if (refusal) {
+                                                                CPLog(@"%@", refusal);
+                                                                [[NSFileManager defaultManager] removeItemAtPath:newUpdateFolderPath error:nil];
+                                                                failCallback([CodePushErrorUtils errorWithMessage:refusal]);
+                                                                return;
+                                                            }
                                                             for (NSString *deletedFileName in deletedFiles) {
                                                                 NSString *absoluteDeletedFilePath = [newUpdateFolderPath stringByAppendingPathComponent:deletedFileName];
                                                                 if ([[NSFileManager defaultManager] fileExistsAtPath:absoluteDeletedFilePath]) {
@@ -220,6 +296,22 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                             }
                                                         }
                                                         
+                                                        // A folder with metadata counts as an update. So remove what the update brought.
+                                                        // Its own metadata is written after all checks. A diff update started as a copy of
+                                                        // the running update, so until here it had the metadata of that one, with the
+                                                        // content of that one.
+                                                        for (NSString *folderPath in @[unzippedFolderPath, newUpdateFolderPath]) {
+                                                            NSString *metadataPath = [folderPath stringByAppendingPathComponent:UpdateMetadataFileName];
+                                                            if ([[NSFileManager defaultManager] fileExistsAtPath:metadataPath]) {
+                                                                [[NSFileManager defaultManager] removeItemAtPath:metadataPath
+                                                                                                           error:&error];
+                                                                if (error) {
+                                                                    failCallback(error);
+                                                                    return;
+                                                                }
+                                                            }
+                                                        }
+
                                                         [CodePushUpdateUtils copyEntriesInFolder:unzippedFolderPath
                                                                                       destFolder:newUpdateFolderPath
                                                                                            error:&error];
@@ -255,15 +347,6 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                             return;
                                                         }
                                                         
-                                                        if ([[NSFileManager defaultManager] fileExistsAtPath:newUpdateMetadataPath]) {
-                                                            [[NSFileManager defaultManager] removeItemAtPath:newUpdateMetadataPath
-                                                                                                       error:&error];
-                                                            if (error) {
-                                                                failCallback(error);
-                                                                return;
-                                                            }
-                                                        }
-
                                                         CPLog((isDiffUpdate) ? @"Applying diff update." : @"Applying full update.");
                                                         
                                                         BOOL isSignatureVerificationEnabled = (publicKey != nil);
@@ -291,11 +374,14 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                                                                                         withPublicKey:publicKey
                                                                                                                                 error:&error];
                                                                 if (!isSignatureValid) {
+                                                                    // Always a CodePush error, so that the update counts as failed and is not downloaded again.
                                                                     CPLog(@"The update contents failed code signing check.");
-                                                                    if (!error) {
-                                                                        error = [CodePushErrorUtils errorWithMessage:@"The update contents failed code signing check."];
-                                                                    }
-                                                                    failCallback(error);
+                                                                    failCallback([CodePushErrorUtils errorWithMessage:@"The update contents failed code signing check."]);
+                                                                    return;
+                                                                } else if (![CodePushUpdateUtils isBundleSigned:relativeBundlePath]) {
+                                                                    NSString *message = [NSString stringWithFormat:@"The update was refused. The JS bundle \"%@\" is not covered by the signature.", relativeBundlePath];
+                                                                    CPLog(@"%@", message);
+                                                                    failCallback([CodePushErrorUtils errorWithMessage:message]);
                                                                     return;
                                                                 } else {
                                                                     CPLog(@"The update contents succeeded the code signing check.");
@@ -344,6 +430,12 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                                 }
                                                             }
                                                         }
+                                                    } else if (publicKey != nil) {
+                                                        [[NSFileManager defaultManager] removeItemAtPath:downloadFilePath error:nil];
+                                                        NSString *message = @"The update was refused. Public key was provided but the update is not a zip file, so it has no signature to verify.";
+                                                        CPLog(@"%@", message);
+                                                        failCallback([CodePushErrorUtils errorWithMessage:message]);
+                                                        return;
                                                     } else {
                                                         [[NSFileManager defaultManager] createDirectoryAtPath:newUpdateFolderPath
                                                                                   withIntermediateDirectories:YES

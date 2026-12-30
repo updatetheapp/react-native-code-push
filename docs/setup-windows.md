@@ -10,7 +10,7 @@ Once the plugin has been downloaded, run `npx react-native autolink-windows` in 
 
 #### Plugin Configuration (Windows)
 
-1. Replace the following files located at `windows/<app name>` with those in the CodePushDemoAppCpp example app in this repo found at `Examples/CodePushDemoAppCpp/windows/CodePushDemoAppCpp`:
+1. Replace the following files located at `windows/<app name>` with those in the [CodePushDemoAppCpp example app](https://github.com/microsoft/react-native-code-push/tree/v9.0.1/Examples/CodePushDemoAppCpp/windows/CodePushDemoAppCpp) in Microsoft's repository:
    1. app.h
    2. app.cpp
    3. app.xaml

@@ -299,6 +299,8 @@ Before doing anything, please [read the docs][ats] first.
 
 The plugin can check the signature of an update before it installs it. The update must be signed when you release it; how you do that depends on your update server. The old CodePush CLI describes the signature in its [code signing section](https://github.com/microsoft/code-push/tree/v3.0.1/cli#code-signing).
 
+With a public key, the app refuses every update that is not a signed zip, also a release that is one JavaScript file. Check that your releases are signed before you ship this build.
+
 In order to configure Public Key for bundle verification you need to add record in `Info.plist` with name `CodePushPublicKey` and string value of public key content. Example:
 
 ```xml

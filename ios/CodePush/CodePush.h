@@ -205,6 +205,12 @@ failCallback:(void (^)(NSError *err))failCallback;
 
 + (BOOL)isHashIgnoredFor:(NSString *) relativePath;
 
++ (BOOL)isContentHash:(NSString *)packageHash;
+
++ (BOOL)isFileName:(id)fileName insideFolder:(NSString *)folderPath;
+
++ (BOOL)isBundleSigned:(NSString *)relativeBundlePath;
+
 + (BOOL)verifyFolderHash:(NSString *)finalUpdateFolder
                    expectedHash:(NSString *)expectedHash
                           error:(NSError **)error;

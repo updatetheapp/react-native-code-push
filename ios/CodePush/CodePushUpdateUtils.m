@@ -25,6 +25,48 @@ NSString * const IgnoreCodePushMetadata = @".codepushrelease";
     || [relativePath hasSuffix:[NSString stringWithFormat:@"/%@", IgnoreCodePushMetadata]];
 }
 
++ (BOOL)isContentHash:(NSString *)packageHash
+{
+    return [packageHash isKindOfClass:[NSString class]]
+        && packageHash.length == CC_SHA256_DIGEST_LENGTH * 2
+        && [packageHash rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet]].location == NSNotFound;
+}
+
++ (BOOL)isFileName:(id)fileName insideFolder:(NSString *)folderPath
+{
+    if (![fileName isKindOfClass:[NSString class]]) {
+        return NO;
+    }
+    NSMutableArray *names = [[fileName pathComponents] mutableCopy];
+    [names removeObjectsInArray:@[@"/", @"."]];
+    if (names.count == 0 || [names containsObject:@".."]) {
+        return NO;
+    }
+
+    // A folder in the path can be a link that leads out of the update.
+    char folder[PATH_MAX], parent[PATH_MAX];
+    NSString *parentPath = [[folderPath stringByAppendingPathComponent:fileName] stringByDeletingLastPathComponent];
+    if (!realpath(folderPath.fileSystemRepresentation, folder)) {
+        return NO;
+    }
+    if (!realpath(parentPath.fileSystemRepresentation, parent)) {
+        // The parent does not exist, so there is nothing to delete.
+        return YES;
+    }
+    return [[NSString stringWithFormat:@"%s/", parent] hasPrefix:[NSString stringWithFormat:@"%s/", folder]];
+}
+
+// The hash leaves some files and folders out, so the signature says nothing about a bundle in there.
++ (BOOL)isBundleSigned:(NSString *)relativeBundlePath
+{
+    for (NSString *name in relativeBundlePath.pathComponents) {
+        if ([self isHashIgnoredFor:name] || [self isHashIgnoredFor:[name stringByAppendingString:@"/"]]) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
 + (BOOL)addContentsOfFolderToManifest:(NSString *)folderPath
                            pathPrefix:(NSString *)pathPrefix
                              manifest:(NSMutableArray *)manifest

@@ -132,6 +132,11 @@ public class SettingsManager {
     }
 
     public void saveFailedUpdate(JSONObject failedPackage) {
+        if (failedPackage.isNull(CodePushConstants.PACKAGE_HASH_KEY)) {
+            // The list is searched by hash, so there is nothing to remember. An exception here would stop the app.
+            return;
+        }
+
         try {
             if (isFailedHash(failedPackage.getString(CodePushConstants.PACKAGE_HASH_KEY))) {
                 // Do not need to add the package if it is already in the failedUpdates.

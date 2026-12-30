@@ -19,7 +19,7 @@ In order to integrate CodePush into your Android project, please perform the fol
 
 ### Plugin Installation and Configuration for React Native 0.60 version and above (Android)
 
-1. In your `android/settings.gradle` file, make the following additions at the end of the file:
+1. In your `android/settings.gradle` file, make the following additions at the end of the file. Leave this step out if you installed the library under its own name, `@updatetheapp/react-native-code-push`: the React Native CLI finds it without these lines.
 
     ```gradle
     ...
@@ -27,7 +27,7 @@ In order to integrate CodePush into your Android project, please perform the fol
     project(':react-native-code-push').projectDir = new File(rootProject.projectDir, '../node_modules/react-native-code-push/android/app')
     ```
     
-2. In your `android/app/build.gradle` file, add the `codepush.gradle` file as an additional build task definition to the end of the file:
+2. In your `android/app/build.gradle` file, add the `codepush.gradle` file as an additional build task definition to the end of the file. Under its own name, the path is `../../node_modules/@updatetheapp/react-native-code-push/android/codepush.gradle`.
 
     ```gradle
     ...
@@ -471,7 +471,11 @@ public class MainApplication extends NavigationApplication {
 
 ### Code Signing setup
 
-The plugin can check the signature of an update before it installs it. The update must be signed when you release it; how you do that depends on your update server. The old CodePush CLI describes the signature in its [code signing section](https://github.com/microsoft/code-push/tree/v3.0.1/cli#code-signing). In order to use Public Key for Code Signing you need to do following steps:
+The plugin can check the signature of an update before it installs it. The update must be signed when you release it; how you do that depends on your update server. The old CodePush CLI describes the signature in its [code signing section](https://github.com/microsoft/code-push/tree/v3.0.1/cli#code-signing).
+
+With a public key, the app refuses every update that is not a signed zip, also a release that is one JavaScript file. Check that your releases are signed before you ship this build.
+
+In order to use Public Key for Code Signing you need to do following steps:
 
    Add `CodePushPublicKey` string item to `/path_to_your_app/android/app/src/main/res/values/strings.xml`. It may looks like this:
 

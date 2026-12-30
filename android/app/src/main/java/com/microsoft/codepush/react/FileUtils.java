@@ -131,14 +131,14 @@ public class FileUtils {
         }
     }
 
-    private static String validateFileName(String fileName, File destinationFolder) throws IOException {
+    static String validateFileName(String fileName, File destinationFolder) throws IOException {
         String destinationFolderCanonicalPath = destinationFolder.getCanonicalPath() + File.separator;
 
         File file = new File(destinationFolderCanonicalPath, fileName);
         String canonicalPath = file.getCanonicalPath();
 
         if (!canonicalPath.startsWith(destinationFolderCanonicalPath)) {
-            throw new IllegalStateException("File is outside extraction target directory.");
+            throw new CodePushInvalidUpdateException("The update was refused. It has a path outside its folder: " + fileName);
         }
 
         return canonicalPath;

@@ -1547,6 +1547,8 @@ TEST(hashInAnotherFormatIsAccepted)
     }
 }
 
+#import "SignatureTests.h"
+
 #pragma mark - Program
 
 int main(int argc, char **argv)

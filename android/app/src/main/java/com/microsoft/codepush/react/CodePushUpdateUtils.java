@@ -47,6 +47,19 @@ public class CodePushUpdateUtils {
                 || relativeFilePath.endsWith("/" + CODEPUSH_METADATA);
     }
 
+    public static boolean isContentHash(String packageHash) {
+        return packageHash.matches("[0-9a-f]{64}");
+    }
+
+    // The hash leaves some files and folders out, so the signature says nothing about a bundle in there.
+    public static void verifyBundleIsSigned(String relativeBundlePath) {
+        for (String name : relativeBundlePath.split("/")) {
+            if (isHashIgnored(name) || isHashIgnored(name + "/")) {
+                throw new CodePushInvalidUpdateException("The update was refused. The JS bundle \"" + relativeBundlePath + "\" is not covered by the signature.");
+            }
+        }
+    }
+
     private static void addContentsOfFolderToManifest(String folderPath, String pathPrefix, ArrayList<String> manifest) {
         File folder = new File(folderPath);
         File[] folderFiles = folder.listFiles();
@@ -105,19 +118,23 @@ public class CodePushUpdateUtils {
             CodePushUtils.log("Unable to copy files from current package during diff update, because currentPackageFolderPath is invalid.");
             return;
         }
-        FileUtils.copyDirectoryContents(currentPackageFolderPath, newPackageFolderPath);
+        // Check all names first, so that a refused update has copied and deleted nothing.
         JSONObject diffManifest = CodePushUtils.getJsonObjectFromFile(diffManifestFilePath);
+        ArrayList<File> filesToDelete = new ArrayList<>();
         try {
             JSONArray deletedFiles = diffManifest.getJSONArray("deletedFiles");
             for (int i = 0; i < deletedFiles.length(); i++) {
-                String fileNameToDelete = deletedFiles.getString(i);
-                File fileToDelete = new File(newPackageFolderPath, fileNameToDelete);
-                if (fileToDelete.exists()) {
-                    fileToDelete.delete();
-                }
+                filesToDelete.add(new File(FileUtils.validateFileName(deletedFiles.getString(i), new File(newPackageFolderPath))));
             }
         } catch (JSONException e) {
             throw new CodePushUnknownException("Unable to copy files from current package during diff update", e);
+        }
+
+        FileUtils.copyDirectoryContents(currentPackageFolderPath, newPackageFolderPath);
+        for (File fileToDelete : filesToDelete) {
+            if (fileToDelete.exists()) {
+                fileToDelete.delete();
+            }
         }
     }
 

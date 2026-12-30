@@ -912,6 +912,11 @@ static NSString *const LatestRollbackCountKey = @"count";
  */
 + (void)saveFailedUpdate:(NSDictionary *)failedPackage
 {
+    if (![failedPackage[PackageHashKey] isKindOfClass:[NSString class]]) {
+        // The list is searched by hash, so there is nothing to remember. NSNull would stop the app here.
+        return;
+    }
+
     if ([[self class] isFailedHash:[failedPackage objectForKey:PackageHashKey]]) {
         return;
     }

@@ -1,0 +1,208 @@
+# Release notes
+
+## 9.1.0-beta.2
+
+2026-12-30. Two [security fixes](#security) and bug fixes for Android, iOS and the JavaScript code, since 9.1.0-beta.1. They do not depend on the update server you use.
+
+```sh
+npm install react-native-code-push@npm:@updatetheapp/react-native-code-push@9.1.0-beta.2
+```
+
+The native code changed, so you need a new store build. An update over CodePush does not bring these fixes to your users.
+
+### Check this first
+
+- **Call `notifyAppReady()` or `sync()` at each start of the app.** The `codePush()` wrapper does this for you. An app that called it only after an install worked by accident. Its good updates are now rolled back. ([#17])
+- **If your app calls `disallowRestart()`, `restartApp()` and `allowRestart()` at each start, it now restarts in a loop on iOS.** Before, iOS lost this restart. Android always did it. ([#23])
+- **If your build has a public key for code signing, each update must be a signed zip.** Check your releases before you ship the new build, see [Security](#security).
+
+### Security
+
+Both problems are in 9.1.0-beta.1 and in Microsoft's 8.1.1, 8.3.1 and 9.0.1, on Android and iOS. We did not look at other versions of these two packages. Upgrade and send a new build to the stores. Installed apps stay affected until the user has the new build.
+
+**Code signing. This affects you if your build has a public key** (`CodePushPublicKey`, or on Android one that you set with `CodePushBuilder` or the `CodePush` constructor). The library did not check the signature of every update. Whoever controls the update server or its answers could run code in your app that you did not sign. Now an update is refused if it has no valid signature for its content.
+
+**Deleting files. This affects you with and without a key.** Whoever controls the update server or its answers could delete files of your app that do not belong to the update. Now such an update is refused before anything is deleted. ([#53] is a part of this.)
+
+Without a public key, whoever controls the server can still run code in your app. Only signing prevents that.
+
+**If your build has a public key, do this in this order:**
+
+1. Check that your releases are signed zips. A release that is one JavaScript file has no signature.
+2. Then ship the new store build. Every phone with this build refuses an unsigned release.
+
+With a public key, this works differently now:
+
+- The `package_hash` must be a SHA-256 hash in hex, with small letters. Any other text counts as a failed update.
+- The hash is always checked, also without `CodePushVerifyUpdateHash`. That option does not replace a signature.
+- An answer that is not an update, for example the login page of a Wi-Fi, counts as failed. On iOS, a wrong signature does too, as on Android.
+- `sync()` skips a failed update on that phone from then on, also when the update is good and only one answer was wrong. `rollbackRetryOptions` does not bring it back, and the same files with the right signature do not either. A release with a change in the bundle does.
+- iOS: with an empty or broken key, every update is refused and counts as failed. On Android, an empty `CodePushPublicKey` means no key.
+- iOS refuses an update that contains a symbolic link. Android never creates links: it writes a small text file in its place. Put the real files into the zip.
+- A refused update leaves no files on the phone.
+
+We tried signed updates in release builds with React Native 0.89.1, on a Galaxy A02 with Android 11, an Android 10 emulator and an iPhone 17 simulator. Code signing does not work on Windows, do not rely on it there.
+
+### Fixed on Android and iOS
+
+- An update that waited for a restart could lose its rollback protection. If it was broken, it stayed. ([#17])
+- The same happened when the app ended during an install. ([#18])
+- Reports of a rollback got lost when the app ended or had no network. They are now saved until they are sent. ([#30])
+- Nobody noticed when a full update had another hash than the server said. Now there is a line in the log, and an option to refuse the update, see [below](#new-option-codepushverifyupdatehash). ([#31])
+- `minimumBackgroundDuration` ignored the time in the background before the install. ([#36])
+- After a status report, the next check could use the wrong deployment key. ([#25])
+- After one error, each later `notifyAppReady()` and `sync()` failed until the app was started again. ([#33])
+- An update whose `package_hash` was empty or not usable as a folder name could delete the installed updates or other files of the app. On iOS a missing hash did this too, and `null` could crash the app. Such an update is now refused before anything is deleted or loaded. A server that always sends the hash of its CLI did not cause this. ([#53])
+
+### Fixed on Android
+
+- A request to the update server that got no answer never ended. Now it fails after 60 seconds. ([#21])
+- A release build with Android Gradle plugin 9, minify and `shrinkResources` could crash at each start. ([#14])
+- An unexpected error during a download or an install stopped the app. ([#15])
+- The screen could freeze after an update, with the Old Architecture and some versions of React Native 0.77 to 0.81. ([#19])
+- A dead connection during a download made `sync()` run for ever. Now it fails after 60 seconds without data. ([#21])
+- An update from a server that sends no `Content-Length` was always rejected. ([#22])
+- A second install kept the install mode and the delay of the first one. ([#24])
+- On Android 10 and older, a good update was rolled back after a start without a screen. ([#26])
+- With the Old Architecture, a restart without an activity blocked all later restarts. ([#28])
+- Progress events came late, or went to a React Native instance that was gone. ([#34])
+- A release build that reused the Gradle configuration cache kept the build time of the older build. The app then kept an old update. ([#41])
+- A second build in the same folder kept the old `CodePushHash`. Tried with React Native 0.89.1. ([#9])
+- The library also builds under its own name, `@updatetheapp/react-native-code-push`, without the alias. Tried with React Native 0.89.1. ([#12])
+
+### Fixed on iOS
+
+- One HTTP error or one empty answer during a download blocked that update for good. ([#20])
+- A `restartApp()` during `disallowRestart()` was lost if no update was waiting. ([#23])
+- The timer of an earlier `ON_NEXT_SUSPEND` install restarted the app, although a later install had another mode. ([#24])
+- A `codepush.json` or `app.json` that cannot be read stopped all updates, or crashed the app at each start. ([#27])
+- With the New Architecture, download progress came only at 100 %. ([#29])
+- A partial write damaged the downloaded file, and a full disk could keep the download running for ever. ([#32])
+- The app could crash when the answer to a report arrived during the restart. The update was then rolled back, although it was good. ([#48])
+- An update with only the changed files crashed the app when its list of deleted files had the wrong format.
+- The privacy manifest of the library was only in the npm package. Now it is in the app. It names the right reason for file dates (C617.1), the one for user defaults (CA92.1), and the data that goes to the update server: Device ID and Other Diagnostic Data, not linked to the user, no tracking.
+- With the New Architecture, a restart now waits until the first screen has started. This is for the crash in [#16]. We could not reproduce that crash, so we cannot say yet that it is gone.
+
+Some phones keep an update blocked that an older version of the library blocked by mistake ([#20], [#48]). To reach them, release again with a change in the bundle.
+
+### Works differently now
+
+**Restart and install**
+
+- An update that is installed in the background is applied when the user comes back, if the app was away for `minimumBackgroundDuration`. With `ON_NEXT_SUSPEND` the app restarts in the background after the rest of the time. On Android, an open permission dialog does not count as background.
+- `restartApp(true)` starts a waiting update also after `notifyAppReady()`. Before, it did nothing.
+- The mode of the last install counts. On Android, `ON_NEXT_RESTART` after `ON_NEXT_RESUME` no longer restarts the app on resume. iOS did not do this before either.
+- On iOS with the New Architecture, a restart waits for the first content, for 5 seconds at most. An app that shows nothing until the update runs waits the full 5 seconds.
+
+**Errors**
+
+- iOS: when the file of an update is missing on the server (404), `sync()` fails at each check. Before, it failed once and then returned `UP_TO_DATE`.
+- iOS: when the files of the library are broken, all updates and the list of failed updates are removed. A bad update can then come once more and is rolled back again. Android already did this.
+- An update is refused when its `package_hash` has a `/`, for example a Base64 hash. Before, iOS installed it, and Android only when the release was one file. Without a public key, every other text that can be the name of one folder still works, except the few names that the library uses itself, such as `download.zip`. If your own server sends a hash with a `/`, change it to hex or to Base64 without `/` before you upgrade. ([#53])
+- Without a public key, such an update does not count as failed. `sync()` fails at each check until the server sends a usable hash. ([#53])
+- Android: an update with a path outside its own folder counts as failed.
+
+**Rollbacks**
+
+- You can see more rollbacks in your numbers than before, because the lost reports now arrive. A report can come in a later start, and in rare cases twice.
+- For `rollbackRetryOptions`, a rollback counts once, when it happens. Before, each attempt to report it counted. A broken update can be tried more often than before, up to your limit.
+- Android 10 and older: an update that crashes before any screen gets up to three more starts before the rollback.
+- iOS: an update that was restarted in the background gets more tries, because iOS often ends an app there.
+
+**Smaller changes**
+
+- After a status report, a check without a key uses the key of the app. Before, it used the key of the reported update.
+- Android: without a `Content-Length`, the progress event has `totalBytes: -1`.
+- iOS: when the server refuses a report, the log has only the status, not the body.
+
+### New option: `CodePushVerifyUpdateHash`
+
+It refuses a full update when its content does not have the hash that the server sent. It is off by default, because some servers and older versions of the CLI send another hash. Without it, the update is installed and the log has the line `The hash of the update does not match its content`. An update that contains only the changed files is always checked, as before.
+
+iOS, in `Info.plist`:
+
+```xml
+<key>CodePushVerifyUpdateHash</key>
+<true/>
+```
+
+Android, in `strings.xml`. It must be a `<string>`, a `<bool>` is not found:
+
+```xml
+<string name="CodePushVerifyUpdateHash">true</string>
+```
+
+Before you switch it on, install one release from your server and look for that line in the log. It must not be there.
+
+A refused update counts as failed, and `sync()` skips it from then on. This also happens when the file was damaged on the way, for example when the login page of a Wi-Fi answers instead of the server. `rollbackRetryOptions` does not bring it back. A release with a change in the bundle does.
+
+### Known limits
+
+- Android, New Architecture: react-native-worklets in Bundle Mode fails after an update. react-native-worklets 0.10.2 and later accept the path. ([#35])
+- iOS: if the app gives React Native a fixed bundle URL and something else reloads JavaScript, a waiting update can lose its rollback protection. Return `CodePush.bundleURL()` from the `bundleURL()` method of the app delegate. ([#43])
+- Android and iOS: in rare cases, an update that still waits is reported as installed. ([#44])
+- iOS: with two React Native hosts, the second one can roll a good update back. Start it only after the first one has called `notifyAppReady()`. ([#46])
+- iOS, app without scenes: a broken update that starts only in the background is not rolled back until the user opens the app. ([#47])
+- iOS: a restart in the few milliseconds in which the answer to an update check arrives can crash the app. The same is true for a request of your own app that reads its answer in that moment. ([#51])
+- Android and iOS: in rare cases, a failed download removes the update to go back to. If the next update is then broken, the bundle of the store build runs. ([#52])
+- Android and iOS: without a public key, the files of an update that is refused because of its hash can stay on the phone. They never run, they only take space. ([#57])
+- iOS: with `ON_NEXT_SUSPEND` and a `minimumBackgroundDuration` of 0, the default, a good update can be rolled back and blocked on that phone. It happens when the app ends in the background before the update reports ready. Call `notifyAppReady()` or `sync()` at the start of the app, or set `minimumBackgroundDuration` to 3 seconds or more. ([#59])
+
+An update that ends before it calls `notifyAppReady()` or `sync()`:
+
+- Android and iOS: a good update that ends in two visible starts before it reports ready, no matter who ends it, is rolled back, and `sync()` ignores it from then on. Call `notifyAppReady()` or `sync()` at the start of the app, not after a login. ([#60])
+- Android and iOS: an update that calls `restartApp()` before it reports ready is rolled back. With beta.1 the app crashed once at this rollback, and the next start was good. With beta.2 it did not crash on an Android 10 emulator and an iPhone 17 simulator.
+- Android 10 and older: after more than three starts that end before any screen, a good update is rolled back too.
+- Android: a crash handler that ends its own process with `SIGKILL` looks like a kill by the system. The broken update then starts twice.
+- iOS, app with scenes (`UIApplicationSceneManifest`): a start in the background, for example by a silent push, starts the update again. After more than three such starts in a row the next one is the last try, then the update is rolled back. An update that crashes before iOS reports the app on the screen therefore starts up to five times.
+- iOS without a bridge: an update that throws while its bundle loads leaves an empty screen, because React Native does not end the app. If the user leaves the app and closes it, the update starts a second time before it is rolled back.
+
+## 9.1.0-beta.1
+
+2026-12-29. The first version of this fork on npm, made from Microsoft's 9.0.1.
+
+- Android and iOS: updates and the rollback work with the New Architecture.
+- Android: the library compiles with React Native 0.80 and newer.
+- Android and iOS: an update gets one more start when the user closed the app while it was starting. Before, it was rolled back.
+- Android and iOS: the installed updates stay when an install fails because the phone has no free space.
+- iOS: a `null` in the answer of the server, for example as the description, no longer crashes the app at a rollback or a failed download.
+- Android: `CodePushHash` is also written when Gradle configures on demand.
+- The setup pages cover the app template of React Native 0.89.
+
+[#9]: https://github.com/updatetheapp/react-native-code-push/issues/9
+[#12]: https://github.com/updatetheapp/react-native-code-push/pull/12
+[#14]: https://github.com/updatetheapp/react-native-code-push/issues/14
+[#15]: https://github.com/updatetheapp/react-native-code-push/issues/15
+[#16]: https://github.com/updatetheapp/react-native-code-push/issues/16
+[#17]: https://github.com/updatetheapp/react-native-code-push/issues/17
+[#18]: https://github.com/updatetheapp/react-native-code-push/issues/18
+[#19]: https://github.com/updatetheapp/react-native-code-push/issues/19
+[#20]: https://github.com/updatetheapp/react-native-code-push/issues/20
+[#21]: https://github.com/updatetheapp/react-native-code-push/issues/21
+[#22]: https://github.com/updatetheapp/react-native-code-push/issues/22
+[#23]: https://github.com/updatetheapp/react-native-code-push/issues/23
+[#24]: https://github.com/updatetheapp/react-native-code-push/issues/24
+[#25]: https://github.com/updatetheapp/react-native-code-push/issues/25
+[#26]: https://github.com/updatetheapp/react-native-code-push/issues/26
+[#27]: https://github.com/updatetheapp/react-native-code-push/issues/27
+[#28]: https://github.com/updatetheapp/react-native-code-push/issues/28
+[#29]: https://github.com/updatetheapp/react-native-code-push/issues/29
+[#30]: https://github.com/updatetheapp/react-native-code-push/issues/30
+[#31]: https://github.com/updatetheapp/react-native-code-push/issues/31
+[#32]: https://github.com/updatetheapp/react-native-code-push/issues/32
+[#33]: https://github.com/updatetheapp/react-native-code-push/issues/33
+[#34]: https://github.com/updatetheapp/react-native-code-push/issues/34
+[#35]: https://github.com/updatetheapp/react-native-code-push/issues/35
+[#36]: https://github.com/updatetheapp/react-native-code-push/issues/36
+[#41]: https://github.com/updatetheapp/react-native-code-push/issues/41
+[#43]: https://github.com/updatetheapp/react-native-code-push/issues/43
+[#44]: https://github.com/updatetheapp/react-native-code-push/issues/44
+[#46]: https://github.com/updatetheapp/react-native-code-push/issues/46
+[#47]: https://github.com/updatetheapp/react-native-code-push/issues/47
+[#48]: https://github.com/updatetheapp/react-native-code-push/issues/48
+[#51]: https://github.com/updatetheapp/react-native-code-push/issues/51
+[#52]: https://github.com/updatetheapp/react-native-code-push/issues/52
+[#53]: https://github.com/updatetheapp/react-native-code-push/issues/53
+[#57]: https://github.com/updatetheapp/react-native-code-push/issues/57
+[#59]: https://github.com/updatetheapp/react-native-code-push/issues/59
+[#60]: https://github.com/updatetheapp/react-native-code-push/issues/60
