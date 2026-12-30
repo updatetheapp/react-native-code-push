@@ -1557,7 +1557,7 @@ int main(int argc, char **argv)
         setvbuf(stdout, NULL, _IONBF, 0);
         NSString *name = argc > 1 ? @(argv[1]) : @"--list";
         if ([name isEqualToString:@"--list"]) {
-            puts([[tests.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@"\n"].UTF8String);
+            puts([[tests.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@"\n"].UTF8String ?: "");
             return 0;
         }
         if (!tests[name]) {
