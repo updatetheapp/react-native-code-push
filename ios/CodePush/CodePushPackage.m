@@ -43,6 +43,18 @@ static NSString *const UnzippedFolderName = @"unzipped";
     }
 }
 
+/*
+ * The hash becomes the name of a folder next to the other updates, and an old folder with this name is
+ * deleted before the download. So it must be one name, and none that the library uses there itself.
+ * Every other format is allowed, because not all servers use the hash of the CLI.
+ */
++ (BOOL)isUsablePackageHash:(id)packageHash
+{
+    return [packageHash isKindOfClass:[NSString class]]
+        && ![packageHash containsString:@"/"]
+        && ![@[@"", @".", @"..", StatusFile, DownloadFileName, UnzippedFolderName] containsObject:packageHash];
+}
+
 + (void)downloadPackage:(NSDictionary *)updatePackage
  expectedBundleFileName:(NSString *)expectedBundleFileName
               publicKey:(NSString *)publicKey
@@ -52,6 +64,14 @@ static NSString *const UnzippedFolderName = @"unzipped";
            failCallback:(void (^)(NSError *err))failCallback
 {
     NSString *newUpdateHash = updatePackage[@"packageHash"];
+    if (![self isUsablePackageHash:newUpdateHash]) {
+        // Not a CodePush error, because that one puts the update on the list of failed updates.
+        NSString *errorMessage = [NSString stringWithFormat:@"The update has no usable packageHash: %@", newUpdateHash];
+        return failCallback([NSError errorWithDomain:NSCocoaErrorDomain
+                                                code:NSFileWriteInvalidFileNameError
+                                            userInfo:@{ NSLocalizedDescriptionKey: errorMessage }]);
+    }
+
     NSString *newUpdateFolderPath = [self getPackageFolderPath:newUpdateHash];
     NSString *newUpdateMetadataPath = [newUpdateFolderPath stringByAppendingPathComponent:UpdateMetadataFileName];
     NSError *error;
