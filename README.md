@@ -81,7 +81,7 @@ The examples and the setup pages use the old name, so change three things:
 * In `android/app/build.gradle`, the line is `apply from: "../../node_modules/@updatetheapp/react-native-code-push/android/codepush.gradle"`.
 * Leave out the lines for `android/settings.gradle`.
 
-We tried the own name only in Android builds with 0.89.1.
+We tried the own name with 0.89.1: in Android builds, and on the iPhone 17 simulator, iOS 26.5, where a full update installed and a broken one was rolled back.
 
 **An app that has `@code-push-next/react-native-code-push`**, deprecated on npm: remove it with `npm uninstall`, install the old name, and change the imports and both Gradle files as in the [Android setup](docs/setup-android.md). Never keep both libraries. This fork has no Expo plugin, so do not move an Expo app yet. We did not try this move.
 
