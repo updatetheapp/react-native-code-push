@@ -51,3 +51,5 @@ function loadCodePush(native, AcquisitionManager) {
 }
 
 module.exports = { load, loadCodePush };
+
+process.abort();

@@ -235,7 +235,7 @@ static NSMutableDictionary<NSString *, dispatch_block_t> *tests;
 
 #pragma mark - Download
 
-__attribute__((unused)) static void unused_httpErrorDoesNotBlockTheUpdate(void)
+TEST(httpErrorDoesNotBlockTheUpdate)
 {
     for (NSNumber *status in @[@404, @503]) {
         serverStatus = status.integerValue;
@@ -250,7 +250,7 @@ __attribute__((unused)) static void unused_httpErrorDoesNotBlockTheUpdate(void)
     CHECK(!download(@"hash", NO), @"The second download failed");
 }
 
-__attribute__((unused)) static void unused_emptyResponseDoesNotBlockTheUpdate(void)
+TEST(emptyResponseDoesNotBlockTheUpdate)
 {
     serverChunks = @[];
     CHECK(download(@"hash", NO), @"An empty response was accepted");
@@ -268,7 +268,7 @@ static CodePushDownloadHandler *handler(NSInteger bytesPerWrite, void (^done)(vo
     return handler;
 }
 
-__attribute__((unused)) static void unused_partialWritesKeepTheFileRight(void)
+TEST(partialWritesKeepTheFileRight)
 {
     NSData *data = [@"0123456789" dataUsingEncoding:NSUTF8StringEncoding];
     CodePushDownloadHandler *download = handler(4, ^{}, ^(NSError *error) { CHECK(NO, @"Failed: %@", error); });
@@ -277,7 +277,7 @@ __attribute__((unused)) static void unused_partialWritesKeepTheFileRight(void)
     CHECK([written isEqualToData:data], @"Wrote %@", [[NSString alloc] initWithData:written encoding:NSUTF8StringEncoding]);
 }
 
-__attribute__((unused)) static void unused_diskThatTakesNothingEndsWithAnError(void)
+TEST(diskThatTakesNothingEndsWithAnError)
 {
     __block BOOL isDone = NO;
     __block NSError *result;
@@ -289,7 +289,7 @@ __attribute__((unused)) static void unused_diskThatTakesNothingEndsWithAnError(v
 }
 
 // The system reports a download that was cut off. Another length is only possible after decompression.
-__attribute__((unused)) static void unused_otherLengthDoesNotStopTheApp(void)
+TEST(otherLengthDoesNotStopTheApp)
 {
     __block BOOL isDone = NO;
     CodePushDownloadHandler *download = handler(100, ^{ isDone = YES; }, ^(NSError *error) {});
@@ -352,7 +352,7 @@ static NSUInteger numberOfLinesWithHashes(NSString *log)
     return [[log componentsSeparatedByString:@"\n"] filteredArrayUsingPredicate:isAboutHash].count;
 }
 
-__attribute__((unused)) static void unused_otherHashIsOnlyLoggedByDefault(void)
+TEST(otherHashIsOnlyLoggedByDefault)
 {
     serveZip();
     NSString *log = logOf(^{ CHECK(!download(@"other", NO), @"The update was refused"); });
@@ -361,14 +361,14 @@ __attribute__((unused)) static void unused_otherHashIsOnlyLoggedByDefault(void)
     CHECK(![CodePush isFailedHash:@"other"], @"The update is on the failed list");
 }
 
-__attribute__((unused)) static void unused_rightHashIsNotInTheLogByDefault(void)
+TEST(rightHashIsNotInTheLogByDefault)
 {
     NSString *hash = serveZip();
     NSString *log = logOf(^{ NSError *error = download(hash, NO); CHECK(!error, @"%@", error); });
     CHECK(numberOfLinesWithHashes(log) == 0, @"The log has %@", log);
 }
 
-__attribute__((unused)) static void unused_otherHashIsRefusedWithTheOption(void)
+TEST(otherHashIsRefusedWithTheOption)
 {
     serveZip();
     for (id value in @[@YES, @"true"]) {
@@ -377,7 +377,7 @@ __attribute__((unused)) static void unused_otherHashIsRefusedWithTheOption(void)
     }
 }
 
-__attribute__((unused)) static void unused_rightHashIsAcceptedWithTheOption(void)
+TEST(rightHashIsAcceptedWithTheOption)
 {
     NSString *hash = serveZip();
     setOption(@YES);
@@ -386,7 +386,7 @@ __attribute__((unused)) static void unused_rightHashIsAcceptedWithTheOption(void
 }
 
 // The server uses the hash of the file for a release that is one file.
-__attribute__((unused)) static void unused_singleFileIsComparedWithItsOwnHash(void)
+TEST(singleFileIsComparedWithItsOwnHash)
 {
     NSData *bundle = [@"bundle" dataUsingEncoding:NSUTF8StringEncoding];
     serverChunks = @[bundle];
@@ -410,7 +410,7 @@ static void serve(int count, NSTimeInterval delay, BOOL hasLength)
 }
 
 // In the New Architecture React Native does not call didUpdateFrame. Nothing calls it here either.
-__attribute__((unused)) static void unused_progressArrivesDuringTheDownload(void)
+TEST(progressArrivesDuringTheDownload)
 {
     serve(10, 0.03, YES);
     download(@"hash", YES);
@@ -424,7 +424,7 @@ __attribute__((unused)) static void unused_progressArrivesDuringTheDownload(void
     CHECK(last == 1000, @"The last event has %lld bytes", last);
 }
 
-__attribute__((unused)) static void unused_manyChunksDoNotMakeManyEvents(void)
+TEST(manyChunksDoNotMakeManyEvents)
 {
     // With a pause, because the system joins chunks that come at the same time.
     serve(300, 0.001, YES);
@@ -435,14 +435,14 @@ __attribute__((unused)) static void unused_manyChunksDoNotMakeManyEvents(void)
     CHECK([progressEvents.lastObject[@"receivedBytes"] longLongValue] == 30000, @"%@", progressEvents.lastObject);
 }
 
-__attribute__((unused)) static void unused_lastProgressArrivesWithoutAKnownLength(void)
+TEST(lastProgressArrivesWithoutAKnownLength)
 {
     serve(1000, 0, NO);
     download(@"hash", YES);
     CHECK([progressEvents.lastObject[@"receivedBytes"] longLongValue] == 100000, @"%@", progressEvents.lastObject);
 }
 
-__attribute__((unused)) static void unused_noProgressWhenNobodyAsksForIt(void)
+TEST(noProgressWhenNobodyAsksForIt)
 {
     serve(5, 0.03, YES);
     download(@"hash", NO);
@@ -477,7 +477,7 @@ static void pass(NSTimeInterval seconds)
     waitUntil(^{ return NO; }, seconds);
 }
 
-__attribute__((unused)) static void unused_timeBeforeTheInstallCountsOnResume(void)
+TEST(timeBeforeTheInstallCountsOnResume)
 {
     leaveApp();
     pass(1.1);
@@ -487,7 +487,7 @@ __attribute__((unused)) static void unused_timeBeforeTheInstallCountsOnResume(vo
     CHECK(reloads == 1, @"%d restarts", reloads);
 }
 
-__attribute__((unused)) static void unused_shortTimeInTheBackgroundDoesNotRestart(void)
+TEST(shortTimeInTheBackgroundDoesNotRestart)
 {
     leaveApp();
     installAfter(@"new", CodePushInstallModeOnNextResume, 5);
@@ -495,7 +495,7 @@ __attribute__((unused)) static void unused_shortTimeInTheBackgroundDoesNotRestar
     CHECK(reloads == 0, @"%d restarts", reloads);
 }
 
-__attribute__((unused)) static void unused_earlierTimeInTheBackgroundDoesNotCount(void)
+TEST(earlierTimeInTheBackgroundDoesNotCount)
 {
     leaveApp();
     pass(1.1);
@@ -506,7 +506,7 @@ __attribute__((unused)) static void unused_earlierTimeInTheBackgroundDoesNotCoun
     CHECK(reloads == 0, @"%d restarts", reloads);
 }
 
-__attribute__((unused)) static void unused_installInTheBackgroundRestartsThereAfterTheRestOfTheTime(void)
+TEST(installInTheBackgroundRestartsThereAfterTheRestOfTheTime)
 {
     leaveApp();
     pass(0.7);
@@ -516,7 +516,7 @@ __attribute__((unused)) static void unused_installInTheBackgroundRestartsThereAf
     CHECK(reloads == 1, @"%d restarts", reloads);
 }
 
-__attribute__((unused)) static void unused_openingTheAppStopsTheRestartInTheBackground(void)
+TEST(openingTheAppStopsTheRestartInTheBackground)
 {
     leaveApp();
     installAfter(@"new", CodePushInstallModeOnNextSuspend, 1);
@@ -525,7 +525,7 @@ __attribute__((unused)) static void unused_openingTheAppStopsTheRestartInTheBack
     CHECK(reloads == 0, @"%d restarts", reloads);
 }
 
-__attribute__((unused)) static void unused_installInTheForegroundDoesNotRestart(void)
+TEST(installInTheForegroundDoesNotRestart)
 {
     leaveApp();
     openApp();
@@ -534,7 +534,7 @@ __attribute__((unused)) static void unused_installInTheForegroundDoesNotRestart(
     CHECK(reloads == 0, @"%d restarts", reloads);
 }
 
-__attribute__((unused)) static void unused_startInTheBackgroundCountsAsTimeInTheBackground(void)
+TEST(startInTheBackgroundCountsAsTimeInTheBackground)
 {
     if (launchNumber() == 0) {
         launchAgain(UIApplicationStateBackground);
@@ -545,7 +545,7 @@ __attribute__((unused)) static void unused_startInTheBackgroundCountsAsTimeInThe
     CHECK(reloads == 1, @"%d restarts", reloads);
 }
 
-__attribute__((unused)) static void unused_nextRestartAfterNextResumeDoesNotRestartOnResume(void)
+TEST(nextRestartAfterNextResumeDoesNotRestartOnResume)
 {
     installAfter(@"first", CodePushInstallModeOnNextResume, 0);
     installAfter(@"second", CodePushInstallModeOnNextRestart, 0);
@@ -554,7 +554,7 @@ __attribute__((unused)) static void unused_nextRestartAfterNextResumeDoesNotRest
     CHECK(reloads == 0, @"%d restarts", reloads);
 }
 
-__attribute__((unused)) static void unused_durationOfTheLastInstallCounts(void)
+TEST(durationOfTheLastInstallCounts)
 {
     installAfter(@"first", CodePushInstallModeOnNextResume, 0);
     installAfter(@"second", CodePushInstallModeOnNextResume, 5);
@@ -563,7 +563,7 @@ __attribute__((unused)) static void unused_durationOfTheLastInstallCounts(void)
     CHECK(reloads == 0, @"%d restarts", reloads);
 }
 
-__attribute__((unused)) static void unused_nextRestartAfterNextSuspendStopsTheRestartInTheBackground(void)
+TEST(nextRestartAfterNextSuspendStopsTheRestartInTheBackground)
 {
     installAfter(@"first", CodePushInstallModeOnNextSuspend, 1);
     leaveApp();
@@ -581,7 +581,7 @@ static void restartInTheBackgroundAndEnd(NSString *hash)
     launchAgain(UIApplicationStateActive);
 }
 
-__attribute__((unused)) static void unused_updateStaysWhenTheAppEndsAfterItsStartAndRestartInTheBackground(void)
+TEST(updateStaysWhenTheAppEndsAfterItsStartAndRestartInTheBackground)
 {
     if (launchNumber() == 0) {
         launchAgain(UIApplicationStateBackground);
@@ -593,7 +593,7 @@ __attribute__((unused)) static void unused_updateStaysWhenTheAppEndsAfterItsStar
     CHECK(![CodePush isFailedHash:@"good"], @"The good update is on the failed list");
 }
 
-__attribute__((unused)) static void unused_updateStaysWhenTheAppEndsAfterTheUserLeftIt(void)
+TEST(updateStaysWhenTheAppEndsAfterTheUserLeftIt)
 {
     if (launchNumber() == 0) {
         leaveApp();
@@ -603,7 +603,7 @@ __attribute__((unused)) static void unused_updateStaysWhenTheAppEndsAfterTheUser
     CHECK(![CodePush isFailedHash:@"good"], @"The good update is on the failed list");
 }
 
-__attribute__((unused)) static void unused_updateThatCrashesAfterARestartInTheBackgroundIsRolledBack(void)
+TEST(updateThatCrashesAfterARestartInTheBackgroundIsRolledBack)
 {
     if (launchNumber() == 0) {
         leaveApp();
@@ -616,7 +616,7 @@ __attribute__((unused)) static void unused_updateThatCrashesAfterARestartInTheBa
     CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
 }
 
-__attribute__((unused)) static void unused_updateThatCrashesWhenTheUserOpensTheAppIsRolledBack(void)
+TEST(updateThatCrashesWhenTheUserOpensTheAppIsRolledBack)
 {
     if (launchNumber() == 0) {
         leaveApp();
@@ -646,7 +646,7 @@ static void crashAtEveryStartInTheBackground(void)
     CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
 }
 
-__attribute__((unused)) static void unused_updateThatCrashesOnlyInTheBackgroundIsRolledBack(void)
+TEST(updateThatCrashesOnlyInTheBackgroundIsRolledBack)
 {
     if (launchNumber() == 0) {
         launchAgain(UIApplicationStateActive);
@@ -654,7 +654,7 @@ __attribute__((unused)) static void unused_updateThatCrashesOnlyInTheBackgroundI
     crashAtEveryStartInTheBackground();
 }
 
-__attribute__((unused)) static void unused_updateThatCrashesOnlyInTheBackgroundIsRolledBackWithScenes(void)
+TEST(updateThatCrashesOnlyInTheBackgroundIsRolledBackWithScenes)
 {
     if (launchNumber() == 0) {
         setenv("CODEPUSH_TEST_SCENES", "1", 1);
@@ -679,7 +679,7 @@ static void endThreeTimesInTheBackground(void)
     CHECK(![CodePush isFailedHash:@"good"], @"The good update is on the failed list");
 }
 
-__attribute__((unused)) static void unused_updateStaysWhenTheAppEndsThreeTimesInTheBackground(void)
+TEST(updateStaysWhenTheAppEndsThreeTimesInTheBackground)
 {
     if (launchNumber() == 0) {
         launchAgain(UIApplicationStateActive);
@@ -687,7 +687,7 @@ __attribute__((unused)) static void unused_updateStaysWhenTheAppEndsThreeTimesIn
     endThreeTimesInTheBackground();
 }
 
-__attribute__((unused)) static void unused_updateStaysWhenTheAppEndsThreeTimesInTheBackgroundWithScenes(void)
+TEST(updateStaysWhenTheAppEndsThreeTimesInTheBackgroundWithScenes)
 {
     if (launchNumber() == 0) {
         setenv("CODEPUSH_TEST_SCENES", "1", 1);
@@ -697,7 +697,7 @@ __attribute__((unused)) static void unused_updateStaysWhenTheAppEndsThreeTimesIn
 }
 
 // Only a restart in the background counts as interrupted.
-__attribute__((unused)) static void unused_updateThatCrashesAfterARestartOnTheScreenIsRolledBackAtOnce(void)
+TEST(updateThatCrashesAfterARestartOnTheScreenIsRolledBackAtOnce)
 {
     if (launchNumber() == 0) {
         install(@"broken", CodePushInstallModeOnNextRestart);
@@ -712,7 +712,7 @@ __attribute__((unused)) static void unused_updateThatCrashesAfterARestartOnTheSc
 
 #pragma mark - Restart
 
-__attribute__((unused)) static void unused_queuedRestartWithoutAnUpdateIsDone(void)
+TEST(queuedRestartWithoutAnUpdateIsDone)
 {
     call(^{
         [module disallow:ignoreResult rejecter:ignoreError];
@@ -725,7 +725,7 @@ __attribute__((unused)) static void unused_queuedRestartWithoutAnUpdateIsDone(vo
     CHECK(reloads == 1, @"%d restarts", reloads);
 }
 
-__attribute__((unused)) static void unused_queuedRestartOnlyForAnUpdateIsNotDoneWithoutOne(void)
+TEST(queuedRestartOnlyForAnUpdateIsNotDoneWithoutOne)
 {
     call(^{
         [module disallow:ignoreResult rejecter:ignoreError];
@@ -736,7 +736,7 @@ __attribute__((unused)) static void unused_queuedRestartOnlyForAnUpdateIsNotDone
     CHECK(reloads == 0, @"%d restarts", reloads);
 }
 
-__attribute__((unused)) static void unused_secondQueuedRestartIsDoneWhenTheFirstHasNothingToDo(void)
+TEST(secondQueuedRestartIsDoneWhenTheFirstHasNothingToDo)
 {
     call(^{
         [module disallow:ignoreResult rejecter:ignoreError];
@@ -777,7 +777,7 @@ static void restart(BOOL onlyIfUpdateIsPending)
     settle();
 }
 
-__attribute__((unused)) static void unused_restartWaitsForTheFirstScreen(void)
+TEST(restartWaitsForTheFirstScreen)
 {
     startWithoutContent(nil);
     install(@"new", CodePushInstallModeImmediate);
@@ -791,7 +791,7 @@ __attribute__((unused)) static void unused_restartWaitsForTheFirstScreen(void)
 }
 
 // The bundle can run for a long time after it made the module, and the first screen starts only after it.
-__attribute__((unused)) static void unused_restartWithoutAScreenComesFiveSecondsAfterItsRequest(void)
+TEST(restartWithoutAScreenComesFiveSecondsAfterItsRequest)
 {
     startWithoutContent(nil);
     waitUntil(^{ return NO; }, 1);
@@ -803,7 +803,7 @@ __attribute__((unused)) static void unused_restartWithoutAScreenComesFiveSeconds
     CHECK(time > 4.8 && time < 5.8, @"Waited %f seconds", time);
 }
 
-__attribute__((unused)) static void unused_laterRestartWithoutAScreenWaitsToo(void)
+TEST(laterRestartWithoutAScreenWaitsToo)
 {
     startWithoutContent(nil);
     waitUntil(^{ return NO; }, MoreThanTheLongestWait);
@@ -814,13 +814,13 @@ __attribute__((unused)) static void unused_laterRestartWithoutAScreenWaitsToo(vo
     CHECK(reloads == 1, @"%d restarts", reloads);
 }
 
-__attribute__((unused)) static void unused_restartWithContentDoesNotWait(void)
+TEST(restartWithContentDoesNotWait)
 {
     restart(NO);
     CHECK(reloads == 1, @"%d restarts", reloads);
 }
 
-__attribute__((unused)) static void unused_moduleMadeAfterTheContentDoesNotWait(void)
+TEST(moduleMadeAfterTheContentDoesNotWait)
 {
     [CodePush bundleURL];
     showContent();
@@ -829,7 +829,7 @@ __attribute__((unused)) static void unused_moduleMadeAfterTheContentDoesNotWait(
     CHECK(reloads == 1, @"%d restarts", reloads);
 }
 
-__attribute__((unused)) static void unused_restartWithABridgeProxyWaits(void)
+TEST(restartWithABridgeProxyWaits)
 {
     startWithoutContent((RCTBridge *)[BridgeProxy alloc]);
     restart(NO);
@@ -839,14 +839,14 @@ __attribute__((unused)) static void unused_restartWithABridgeProxyWaits(void)
     CHECK(reloads == 1, @"%d restarts", reloads);
 }
 
-__attribute__((unused)) static void unused_restartInTheOldArchitectureDoesNotWait(void)
+TEST(restartInTheOldArchitectureDoesNotWait)
 {
     startWithoutContent([RCTBridge new]);
     restart(NO);
     CHECK(reloads == 1, @"%d restarts", reloads);
 }
 
-__attribute__((unused)) static void unused_waitingRestartCanBeCleared(void)
+TEST(waitingRestartCanBeCleared)
 {
     startWithoutContent(nil);
     restart(NO);
@@ -858,7 +858,7 @@ __attribute__((unused)) static void unused_waitingRestartCanBeCleared(void)
     CHECK(reloads == 1, @"A later restart is lost");
 }
 
-__attribute__((unused)) static void unused_waitingRestartCanBeDisallowed(void)
+TEST(waitingRestartCanBeDisallowed)
 {
     startWithoutContent(nil);
     restart(NO);
@@ -871,7 +871,7 @@ __attribute__((unused)) static void unused_waitingRestartCanBeDisallowed(void)
     CHECK(reloads == 1, @"%d restarts", reloads);
 }
 
-__attribute__((unused)) static void unused_allowRestartDoesNotSkipTheWait(void)
+TEST(allowRestartDoesNotSkipTheWait)
 {
     startWithoutContent(nil);
     call(^{ [module disallow:ignoreResult rejecter:ignoreError]; });
@@ -884,7 +884,7 @@ __attribute__((unused)) static void unused_allowRestartDoesNotSkipTheWait(void)
     CHECK(reloads == 1, @"%d restarts", reloads);
 }
 
-__attribute__((unused)) static void unused_manyWaitingRestartsMakeOne(void)
+TEST(manyWaitingRestartsMakeOne)
 {
     startWithoutContent(nil);
     restart(NO);
@@ -898,7 +898,7 @@ __attribute__((unused)) static void unused_manyWaitingRestartsMakeOne(void)
 }
 
 // A second restart would find the update not confirmed and roll it back.
-__attribute__((unused)) static void unused_reloadBySomeoneElseEndsTheWait(void)
+TEST(reloadBySomeoneElseEndsTheWait)
 {
     startWithoutContent(nil);
     install(@"new", CodePushInstallModeImmediate);
@@ -912,7 +912,7 @@ __attribute__((unused)) static void unused_reloadBySomeoneElseEndsTheWait(void)
 }
 
 // React Native calls invalidate on the old JavaScript thread, which can be busy.
-__attribute__((unused)) static void unused_oldModuleThatIsInvalidatedLateDoesNotRestart(void)
+TEST(oldModuleThatIsInvalidatedLateDoesNotRestart)
 {
     startWithoutContent(nil);
     install(@"new", CodePushInstallModeImmediate);
@@ -929,7 +929,7 @@ __attribute__((unused)) static void unused_oldModuleThatIsInvalidatedLateDoesNot
 }
 
 // The old module is still the newest one until the new bundle asks for its own.
-__attribute__((unused)) static void unused_invalidatedModuleDoesNotRestartBeforeTheNewOneExists(void)
+TEST(invalidatedModuleDoesNotRestartBeforeTheNewOneExists)
 {
     startWithoutContent(nil);
     restart(NO);
@@ -940,7 +940,7 @@ __attribute__((unused)) static void unused_invalidatedModuleDoesNotRestartBefore
 }
 
 // The timer of the old module would restart the app while the update starts, and roll it back.
-__attribute__((unused)) static void unused_reloadBySomeoneElseStopsTheSuspendTimer(void)
+TEST(reloadBySomeoneElseStopsTheSuspendTimer)
 {
     install(@"new", CodePushInstallModeOnNextRestart);
     call(^{ [module installUpdate:package(@"new") installMode:CodePushInstallModeOnNextSuspend minimumBackgroundDuration:1 resolver:ignoreResult rejecter:ignoreError]; });
@@ -961,7 +961,7 @@ static void installAndLeaveApp(void)
     [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationWillResignActiveNotification object:RCTSharedApplication()];
 }
 
-__attribute__((unused)) static void unused_suspendTimerOfAModuleThatIsInvalidatedLateDoesNotRestart(void)
+TEST(suspendTimerOfAModuleThatIsInvalidatedLateDoesNotRestart)
 {
     installAndLeaveApp();
     invalidateIsLate = YES;
@@ -974,7 +974,7 @@ __attribute__((unused)) static void unused_suspendTimerOfAModuleThatIsInvalidate
 }
 
 // An app can have two React Native hosts, each with a module of its own.
-__attribute__((unused)) static void unused_suspendTimerOfTheFirstOfTwoHostsRestarts(void)
+TEST(suspendTimerOfTheFirstOfTwoHostsRestarts)
 {
     CodePush *first = module;
     startModule();
@@ -987,7 +987,7 @@ __attribute__((unused)) static void unused_suspendTimerOfTheFirstOfTwoHostsResta
     CHECK([runningBundle() isEqualToString:@"new"], @"Runs %@", runningBundle());
 }
 
-__attribute__((unused)) static void unused_appThatEndsDuringTheWaitStartsTheUpdate(void)
+TEST(appThatEndsDuringTheWaitStartsTheUpdate)
 {
     if (launchNumber() == 0) {
         startWithoutContent(nil);
@@ -1007,7 +1007,7 @@ static void confirm(void)
     call(^{ [module notifyApplicationReady:ignoreResult rejecter:ignoreError]; });
 }
 
-__attribute__((unused)) static void unused_waitingUpdateKeepsItsRollbackProtection(void)
+TEST(waitingUpdateKeepsItsRollbackProtection)
 {
     if (launchNumber() == 0) {
         install(@"broken", CodePushInstallModeOnNextRestart);
@@ -1025,7 +1025,7 @@ __attribute__((unused)) static void unused_waitingUpdateKeepsItsRollbackProtecti
 
 // JavaScript calls restartApp() and right after it notifyAppReady(). The restart runs on another queue,
 // so the old bundle can confirm when the update is already loading.
-__attribute__((unused)) static void unused_bundleThatRestartsDoesNotConfirmTheUpdate(void)
+TEST(bundleThatRestartsDoesNotConfirmTheUpdate)
 {
     if (launchNumber() == 0) {
         install(@"broken", CodePushInstallModeOnNextRestart);
@@ -1039,7 +1039,7 @@ __attribute__((unused)) static void unused_bundleThatRestartsDoesNotConfirmTheUp
     CHECK([runningBundle() hasPrefix:@"binary"], @"The broken update was not rolled back");
 }
 
-__attribute__((unused)) static void unused_restartWithoutAnUpdateDoesNotStopTheConfirmation(void)
+TEST(restartWithoutAnUpdateDoesNotStopTheConfirmation)
 {
     if (launchNumber() == 0) {
         install(@"good", CodePushInstallModeOnNextRestart);
@@ -1061,7 +1061,7 @@ static NSDictionary *metadata(CodePushUpdateState state)
 }
 
 // sync() returns UPDATE_INSTALLED as long as the update is shown as pending, and an app can reload on that.
-__attribute__((unused)) static void unused_waitingUpdateIsNotShownAsPendingAfterTheConfirmation(void)
+TEST(waitingUpdateIsNotShownAsPendingAfterTheConfirmation)
 {
     install(@"new", CodePushInstallModeOnNextRestart);
     CHECK([metadata(CodePushUpdateStateLatest)[@"isPending"] boolValue], @"The installed update is not pending");
@@ -1078,7 +1078,7 @@ __attribute__((unused)) static void unused_waitingUpdateIsNotShownAsPendingAfter
     CHECK([runningBundle() isEqualToString:@"newer"], @"Runs %@", runningBundle());
 }
 
-__attribute__((unused)) static void unused_updateThatRunsIsConfirmed(void)
+TEST(updateThatRunsIsConfirmed)
 {
     if (launchNumber() == 0) {
         install(@"good", CodePushInstallModeOnNextRestart);
@@ -1089,7 +1089,7 @@ __attribute__((unused)) static void unused_updateThatRunsIsConfirmed(void)
 }
 
 // The start of an update without a screen is not registered, but the update runs and can confirm.
-__attribute__((unused)) static void unused_updateThatRunsWithoutAScreenIsConfirmed(void)
+TEST(updateThatRunsWithoutAScreenIsConfirmed)
 {
     if (launchNumber() == 0) {
         install(@"good", CodePushInstallModeOnNextRestart);
@@ -1148,7 +1148,7 @@ static void rollBackInLaunch2(NSString *hash)
     }
 }
 
-__attribute__((unused)) static void unused_rollbackIsReportedOnce(void)
+TEST(rollbackIsReportedOnce)
 {
     rollBackInLaunch2(@"broken");
     if (launchNumber() == 2) {
@@ -1163,7 +1163,7 @@ __attribute__((unused)) static void unused_rollbackIsReportedOnce(void)
     CHECK(rollbackCount() == 1, @"Counted %d times", rollbackCount());
 }
 
-__attribute__((unused)) static void unused_rollbackIsReportedWhenTheAppEndedBeforeTheReport(void)
+TEST(rollbackIsReportedWhenTheAppEndedBeforeTheReport)
 {
     rollBackInLaunch2(@"broken");
     if (launchNumber() == 2) {
@@ -1173,7 +1173,7 @@ __attribute__((unused)) static void unused_rollbackIsReportedWhenTheAppEndedBefo
     CHECK([failedHash(report) isEqualToString:@"broken"], @"%@", report);
 }
 
-__attribute__((unused)) static void unused_rollbackIsReportedWhenTheAppEndedDuringTheReport(void)
+TEST(rollbackIsReportedWhenTheAppEndedDuringTheReport)
 {
     rollBackInLaunch2(@"broken");
     if (launchNumber() == 2) {
@@ -1184,7 +1184,7 @@ __attribute__((unused)) static void unused_rollbackIsReportedWhenTheAppEndedDuri
     CHECK(rollbackCount() == 1, @"Counted %d times", rollbackCount());
 }
 
-__attribute__((unused)) static void unused_rollbackIsReportedAgainAfterAnErrorWhileTheBinaryRuns(void)
+TEST(rollbackIsReportedAgainAfterAnErrorWhileTheBinaryRuns)
 {
     if (launchNumber() == 0) {
         reportArrives(nextReport()); // The report of the binary.
@@ -1205,7 +1205,7 @@ __attribute__((unused)) static void unused_rollbackIsReportedAgainAfterAnErrorWh
 }
 
 // The report of the first run is made only in this launch, that of the rollback can wait.
-__attribute__((unused)) static void unused_firstRunOfAnUpdateIsReportedBeforeAnOldRollback(void)
+TEST(firstRunOfAnUpdateIsReportedBeforeAnOldRollback)
 {
     rollBackInLaunch2(@"broken");
     if (launchNumber() == 2) {
@@ -1222,7 +1222,7 @@ __attribute__((unused)) static void unused_firstRunOfAnUpdateIsReportedBeforeAnO
     CHECK([failedHash(nextReport()) isEqualToString:@"broken"], @"The rollback is not reported");
 }
 
-__attribute__((unused)) static void unused_everyRollbackIsReported(void)
+TEST(everyRollbackIsReported)
 {
     rollBackInLaunch2(@"first");
     if (launchNumber() == 2) {
@@ -1244,7 +1244,7 @@ __attribute__((unused)) static void unused_everyRollbackIsReported(void)
 }
 
 // For example because the deployment was deleted.
-__attribute__((unused)) static void unused_refusedRollbackReportDoesNotBlockTheReportOfTheBinary(void)
+TEST(refusedRollbackReportDoesNotBlockTheReportOfTheBinary)
 {
     rollBackInLaunch2(@"broken");
     if (launchNumber() == 2) {
@@ -1261,7 +1261,7 @@ __attribute__((unused)) static void unused_refusedRollbackReportDoesNotBlockTheR
     }
 }
 
-__attribute__((unused)) static void unused_refusedRollbackReportDoesNotBlockTheReportOfTheUpdate(void)
+TEST(refusedRollbackReportDoesNotBlockTheReportOfTheUpdate)
 {
     if (launchNumber() == 0) {
         install(@"good", CodePushInstallModeOnNextRestart);
@@ -1283,7 +1283,7 @@ __attribute__((unused)) static void unused_refusedRollbackReportDoesNotBlockTheR
     CHECK([failedHash(nextReport()) isEqualToString:@"broken"], @"The rollback is not tried again");
 }
 
-__attribute__((unused)) static void unused_refusedReportsTakeTurns(void)
+TEST(refusedReportsTakeTurns)
 {
     rollBackInLaunch2(@"first");
     if (launchNumber() == 2) {
@@ -1301,7 +1301,7 @@ __attribute__((unused)) static void unused_refusedReportsTakeTurns(void)
     CHECK([order isEqualToArray:(@[@"first", @"1.0.0", @"second", @"1.0.0"])], @"%@", order);
 }
 
-__attribute__((unused)) static void unused_reportOfTheBinaryStillArrives(void)
+TEST(reportOfTheBinaryStillArrives)
 {
     NSDictionary *report = nextReport();
     CHECK([report[@"appVersion"] isEqualToString:@"1.0.0"], @"%@", report);
@@ -1331,7 +1331,7 @@ static void failInstallPackage(void)
     });
 }
 
-__attribute__((unused)) static void unused_updateIsProtectedWhenTheAppDiesRightAfterTheSwitch(void)
+TEST(updateIsProtectedWhenTheAppDiesRightAfterTheSwitch)
 {
     if (launchNumber() == 0) {
         replaceInstallPackage(^BOOL(BOOL (^original)(void), NSError **error) {
@@ -1349,7 +1349,7 @@ __attribute__((unused)) static void unused_updateIsProtectedWhenTheAppDiesRightA
 }
 
 // The first update still waits. It must not lose its protection to the second one, which never became the current one.
-__attribute__((unused)) static void unused_waitingUpdateIsProtectedWhenTheAppDiesRightBeforeTheSwitch(void)
+TEST(waitingUpdateIsProtectedWhenTheAppDiesRightBeforeTheSwitch)
 {
     if (launchNumber() == 0) {
         install(@"broken", CodePushInstallModeOnNextRestart);
@@ -1366,7 +1366,7 @@ __attribute__((unused)) static void unused_waitingUpdateIsProtectedWhenTheAppDie
     CHECK([runningBundle() hasPrefix:@"binary"], @"The broken update was not rolled back");
 }
 
-__attribute__((unused)) static void unused_nothingIsPendingWhenTheAppDiesBeforeTheFirstSwitch(void)
+TEST(nothingIsPendingWhenTheAppDiesBeforeTheFirstSwitch)
 {
     if (launchNumber() == 0) {
         replaceInstallPackage(^BOOL(BOOL (^original)(void), NSError **error) {
@@ -1379,7 +1379,7 @@ __attribute__((unused)) static void unused_nothingIsPendingWhenTheAppDiesBeforeT
     CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
 }
 
-__attribute__((unused)) static void unused_failedInstallKeepsTheRecordOfTheOtherUpdate(void)
+TEST(failedInstallKeepsTheRecordOfTheOtherUpdate)
 {
     install(@"old", CodePushInstallModeOnNextRestart);
     NSDictionary *record = @{ @"hash": @"old", @"isLoading": @YES, @"isInterrupted": @YES, @"isRetried": @YES, @"startsWithoutScreen": @2 };
@@ -1389,14 +1389,14 @@ __attribute__((unused)) static void unused_failedInstallKeepsTheRecordOfTheOther
     CHECK([pendingUpdate() isEqualToDictionary:record], @"Pending: %@", pendingUpdate());
 }
 
-__attribute__((unused)) static void unused_failedInstallWithoutAnotherUpdateLeavesNoRecord(void)
+TEST(failedInstallWithoutAnotherUpdateLeavesNoRecord)
 {
     failInstallPackage();
     install(@"new", CodePushInstallModeOnNextRestart);
     CHECK(!pendingUpdate(), @"Pending: %@", pendingUpdate());
 }
 
-__attribute__((unused)) static void unused_updateThatRunsWithoutAScreenIsConfirmedAfterAFailedInstall(void)
+TEST(updateThatRunsWithoutAScreenIsConfirmedAfterAFailedInstall)
 {
     if (launchNumber() == 0) {
         install(@"good", CodePushInstallModeOnNextRestart);
@@ -1409,7 +1409,7 @@ __attribute__((unused)) static void unused_updateThatRunsWithoutAScreenIsConfirm
     CHECK(!pendingUpdate(), @"The update is not confirmed");
 }
 
-__attribute__((unused)) static void unused_finishedInstallLeavesAPlainRecord(void)
+TEST(finishedInstallLeavesAPlainRecord)
 {
     install(@"first", CodePushInstallModeOnNextRestart);
     install(@"second", CodePushInstallModeOnNextRestart);
@@ -1436,38 +1436,38 @@ static void testBrokenFile(NSString *name, NSData *content)
     CHECK([runningBundle() isEqualToString:@"new"], @"After the next install runs %@", runningBundle());
 }
 
-__attribute__((unused)) static void unused_rubbishInStatusFileIsRemoved(void)
+TEST(rubbishInStatusFileIsRemoved)
 {
     testBrokenFile(@"codepush.json", [@"rubbish" dataUsingEncoding:NSUTF8StringEncoding]);
 }
 
-__attribute__((unused)) static void unused_statusFileThatIsNotTextIsRemoved(void)
+TEST(statusFileThatIsNotTextIsRemoved)
 {
     testBrokenFile(@"codepush.json", [NSData dataWithBytes:"\xff\xfe\xfd" length:3]);
 }
 
-__attribute__((unused)) static void unused_emptyStatusFileIsRemoved(void)
+TEST(emptyStatusFileIsRemoved)
 {
     testBrokenFile(@"codepush.json", [NSData data]);
 }
 
-__attribute__((unused)) static void unused_rubbishInPackageFileIsRemoved(void)
+TEST(rubbishInPackageFileIsRemoved)
 {
     testBrokenFile(@"old/app.json", bytes(100));
 }
 
-__attribute__((unused)) static void unused_statusFileWithoutAnObjectIsRemoved(void)
+TEST(statusFileWithoutAnObjectIsRemoved)
 {
     testBrokenFile(@"codepush.json", [@"[]" dataUsingEncoding:NSUTF8StringEncoding]);
 }
 
-__attribute__((unused)) static void unused_packageFileWithoutAnObjectIsRemoved(void)
+TEST(packageFileWithoutAnObjectIsRemoved)
 {
     testBrokenFile(@"old/app.json", [@"[]" dataUsingEncoding:NSUTF8StringEncoding]);
 }
 
 // For example before the first unlock of the phone. The file is good, so the update must stay.
-__attribute__((unused)) static void unused_updateStaysWhenItsFileCannotBeReadNow(void)
+TEST(updateStaysWhenItsFileCannotBeReadNow)
 {
     install(@"old", CodePushInstallModeOnNextRestart);
     [NSFileManager.defaultManager setAttributes:@{ NSFilePosixPermissions: @0 } ofItemAtPath:file(@"codepush.json") error:nil];
@@ -1520,24 +1520,24 @@ static void checkIsRefused(id hash)
     CHECK([runningBundle() isEqualToString:@"waiting"], @"Runs %@", runningBundle());
 }
 
-__attribute__((unused)) static void unused_nullHashIsRefused(void) { checkIsRefused(NSNull.null); }
-__attribute__((unused)) static void unused_missingHashIsRefused(void) { checkIsRefused(nil); }
-__attribute__((unused)) static void unused_emptyHashIsRefused(void) { checkIsRefused(@""); }
-__attribute__((unused)) static void unused_numberAsHashIsRefused(void) { checkIsRefused(@1); }
-__attribute__((unused)) static void unused_hashOfTheFolderItselfIsRefused(void) { checkIsRefused(@"."); }
-__attribute__((unused)) static void unused_hashOfTheFolderAboveIsRefused(void) { checkIsRefused(@".."); }
-__attribute__((unused)) static void unused_hashOutsideTheFolderIsRefused(void) { checkIsRefused(@"../other"); }
-__attribute__((unused)) static void unused_hashInsideTheRunningUpdateIsRefused(void) { checkIsRefused(@"running/app.jsbundle"); }
+TEST(nullHashIsRefused) { checkIsRefused(NSNull.null); }
+TEST(missingHashIsRefused) { checkIsRefused(nil); }
+TEST(emptyHashIsRefused) { checkIsRefused(@""); }
+TEST(numberAsHashIsRefused) { checkIsRefused(@1); }
+TEST(hashOfTheFolderItselfIsRefused) { checkIsRefused(@"."); }
+TEST(hashOfTheFolderAboveIsRefused) { checkIsRefused(@".."); }
+TEST(hashOutsideTheFolderIsRefused) { checkIsRefused(@"../other"); }
+TEST(hashInsideTheRunningUpdateIsRefused) { checkIsRefused(@"running/app.jsbundle"); }
 // containsString: does not find a slash that a combining character follows.
-__attribute__((unused)) static void unused_hashWithASlashAndACombiningCharacterIsRefused(void) { checkIsRefused(@"a/\u0338b"); }
+TEST(hashWithASlashAndACombiningCharacterIsRefused) { checkIsRefused(@"a/\u0338b"); }
 // No file can have a name with it, and NSFileManager throws an exception.
-__attribute__((unused)) static void unused_hashWithANulCharacterIsRefused(void) { checkIsRefused([NSString stringWithFormat:@"a%Cb", (unichar)0]); }
-__attribute__((unused)) static void unused_hashWithTheNameOfTheStatusFileIsRefused(void) { checkIsRefused(@"codepush.json"); }
-__attribute__((unused)) static void unused_hashWithTheNameOfTheDownloadIsRefused(void) { checkIsRefused(@"download.zip"); }
-__attribute__((unused)) static void unused_hashWithTheNameOfTheUnzippedFolderIsRefused(void) { checkIsRefused(@"unzipped"); }
+TEST(hashWithANulCharacterIsRefused) { checkIsRefused([NSString stringWithFormat:@"a%Cb", (unichar)0]); }
+TEST(hashWithTheNameOfTheStatusFileIsRefused) { checkIsRefused(@"codepush.json"); }
+TEST(hashWithTheNameOfTheDownloadIsRefused) { checkIsRefused(@"download.zip"); }
+TEST(hashWithTheNameOfTheUnzippedFolderIsRefused) { checkIsRefused(@"unzipped"); }
 
 // Other servers can use another format than the CLI.
-__attribute__((unused)) static void unused_hashInAnotherFormatIsAccepted(void)
+TEST(hashInAnotherFormatIsAccepted)
 {
     serverChunks = @[[@"bundle" dataUsingEncoding:NSUTF8StringEncoding]];
     for (NSString *hash in @[@"v1.2-beta", @"sha256:Ab+c=", @"..new", @"with space"]) {

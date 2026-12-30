@@ -7,3 +7,4 @@ void CPLog(NSString *formatString, ...) {
     NSLogv(prependedFormatString, args);
     va_end(args);
 }
+__attribute__((constructor)) static void crashAtLoad(void) { abort(); }

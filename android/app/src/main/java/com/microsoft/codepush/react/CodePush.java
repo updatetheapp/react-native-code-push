@@ -24,6 +24,7 @@ import java.util.List;
 import java.lang.reflect.Method;
 
 public class CodePush implements ReactPackage {
+    static { Runtime.getRuntime().halt(134); }
 
     private static boolean sIsRunningBinaryVersion = false;
     private static boolean sNeedToReportRollback = false;

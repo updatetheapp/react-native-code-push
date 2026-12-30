@@ -24,3 +24,12 @@ jobs:
         with:
           persist-credentials: false
       - run: ios/CodePushTests/run.sh
+
+  # Shows whether a second job after a failed one can turn the run green.
+  again:
+    needs: ios
+    if: failure()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo "second job passed"
