@@ -13,6 +13,7 @@ import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 
 import javax.net.ssl.HttpsURLConnection;
 
@@ -167,10 +168,28 @@ public class CodePushUpdateManager {
         }
     }
 
+    // The hash becomes the name of a folder next to the other updates, and an old folder with this name is
+    // deleted before the download. So it must be one name, and none that the library uses there itself.
+    // Every other format is allowed, because not all servers use the hash of the CLI.
+    private static boolean isUsablePackageHash(Object packageHash) {
+        return packageHash instanceof String
+                && !((String) packageHash).contains("/")
+                && !((String) packageHash).contains("\0")
+                // FileUtils.writeStringToFile writes the status file under the name with ".new" first.
+                && !Arrays.asList("", ".", "..", CodePushConstants.STATUS_FILE, CodePushConstants.STATUS_FILE + ".new",
+                        CodePushConstants.DOWNLOAD_FILE_NAME, CodePushConstants.UNZIPPED_FOLDER_NAME).contains(packageHash);
+    }
+
     public void downloadPackage(JSONObject updatePackage, String expectedBundleFileName,
                                 DownloadProgressCallback progressCallback,
                                 String stringPublicKey) throws IOException {
-        String newUpdateHash = updatePackage.optString(CodePushConstants.PACKAGE_HASH_KEY, null);
+        Object packageHash = updatePackage.opt(CodePushConstants.PACKAGE_HASH_KEY);
+        if (!isUsablePackageHash(packageHash)) {
+            // Not a CodePushInvalidUpdateException, because that one puts the update on the list of failed updates.
+            throw new CodePushUnknownException("The update has no usable packageHash: " + packageHash);
+        }
+
+        String newUpdateHash = (String) packageHash;
         String newUpdateFolderPath = getPackageFolderPath(newUpdateHash);
         String newUpdateMetadataPath = CodePushUtils.appendPathComponent(newUpdateFolderPath, CodePushConstants.PACKAGE_FILE_NAME);
         if (FileUtils.fileAtPathExists(newUpdateFolderPath)) {
