@@ -53,7 +53,7 @@ Reference: [JavaScript API](docs/api-js.md), [Objective-C API (iOS)](docs/api-io
 | 0.81.6, beta.1 | New | not tried | iPhone 17 simulator, iOS 26.5 |
 | 0.79.7, beta.1 | New | Samsung S21+, Android 15, only the upgrade from 9.0.1 and one update; a rollback only with code before beta.1 | iPhone 17 simulator, iOS 26.5, only the upgrade from 9.0.1 and one update, no rollback. Xcode 26.6 needs a [change in the `Podfile`](#react-native-079-and-xcode-266) |
 
-Rows without "beta.1" are beta.2. With 0.89.1 and 0.81.5 we tried full updates and small ones (only the changed files), all install modes, a rollback after a crash, a dead network, and an app that ended during an install.
+Rows without "beta.1" are beta.2. With 0.89.1 we tried full updates and small ones (only the changed files), all install modes, a rollback after a crash, a dead network, and an app that ended during an install. With 0.81.5 we tried updates with IMMEDIATE, ON_NEXT_RESUME and restartApp(), a rollback after a crash, and a new store build over an old one.
 
 **Compiled only, should work.** The Android Java code of beta.1 compiles against React Native 0.75.5, 0.76.9, 0.77.3, 0.78.3, 0.79.7, 0.80.3, 0.82.1, 0.83.1 and 0.85.3. No app ran with them, except 0.79.7.
 
@@ -85,13 +85,13 @@ The examples and the setup pages use the old name, so change three things:
 
 We tried the own name only in Android builds with React Native 0.89.1, not on iOS.
 
-`yarn add` and `pnpm add` take the same names. If `package.json` lists both, remove one with `npm uninstall`. With both, iOS can build without an error and use the native code of the fork with the JavaScript of Microsoft's package.
+`yarn add` and `pnpm add` take the same names.
 
-To see what an app has, use `npm ls react-native-code-push` (with pnpm: `pnpm ls`).
+To see what an app has, use `npm ls react-native-code-push @updatetheapp/react-native-code-push` (with pnpm: `pnpm ls`). If it lists both, remove one with `npm uninstall`. With both, iOS can build without an error and use the native code of the fork with the JavaScript of Microsoft's package.
 
 | Output | The app has |
 |---|---|
-| `react-native-code-push@npm:@updatetheapp/react-native-code-push@9.1.0-beta.2` | this fork |
+| `react-native-code-push@npm:@updatetheapp/react-native-code-push@9.1.0-beta.2` or `@updatetheapp/react-native-code-push@9.1.0-beta.2` | this fork |
 | `react-native-code-push@9.0.1` | Microsoft's package |
 
 `npm install react-native-code-push@latest` replaces the fork with Microsoft's package without a warning.
@@ -106,16 +106,16 @@ Then do the native setup for each platform, and set the [address of your update 
 **Check two things in your code first:**
 
 * **Each start of the app must call `sync()` or `notifyAppReady()`.** The `codePush()` wrapper does it. If your app calls it only after an install, good updates are now rolled back.
-* **iOS: does each start call `disallowRestart()`, `restartApp()` and then `allowRestart()`?** Such an app now restarts in a loop. Before, iOS lost this restart.
+* **iOS: does each start call `disallowRestart()`, `restartApp()` and then `allowRestart()`?** Such an app now restarts in a loop.
 
-[What else works differently](CHANGELOG.md#works-differently-now)
+**Your update server:** a `package_hash` with a `/` is now refused. [What else works differently](CHANGELOG.md#works-differently-now)
 
 1. Remove your own patch for 9.0.1, if you have one.
 2. Install the fork under the [old name](#install).
 3. Run `pod install` in `ios/`.
 4. Check that the app sets the [address of your update server](#update-server).
 5. Test first: make a release build with your [staging key](#multi-deployment-testing), install it on a phone and check that it gets an update.
-6. Make the build with your production key and ship it through the stores. An update over CodePush cannot bring the new native code.
+6. Make the build with your production key and ship it through the stores.
 
 At its first start, the new store build removes the updates that were installed before and runs its own JavaScript. Then it downloads the current update again.
 
@@ -125,7 +125,7 @@ Each update contains the JavaScript part of this library. So keep the old code f
 
 1. Run `npm install react-native-code-push@9.0.1`. It replaces the fork under the old name. If the app uses the own name, first run `npm uninstall @updatetheapp/react-native-code-push`, and change the imports and the line in `android/app/build.gradle` back.
 2. Check that `android/settings.gradle` has the lines from the [Android setup](docs/setup-android.md). 9.0.1 needs them.
-3. Turn off the New Architecture. 9.0.1 does not support it. It also does not compile for Android with React Native 0.80 or newer, because it uses a class that is gone there.
+3. Turn off the New Architecture. 9.0.1 does not support it. React Native 0.82 and newer cannot turn it off, so an app with these versions cannot go back. For Android, 9.0.1 also does not compile with React Native 0.80 or newer.
 4. Run `pod install` in `ios/`, test a release build and ship it through the stores. You need a new store build for this too.
 
 At its first start, this build removes the updates that the fork installed and runs its own JavaScript. Then it asks the server for an update for its app version. We read this in the code of 9.0.1, we did not try it on a device.
@@ -212,8 +212,6 @@ An update contains JavaScript and images. Images that the code loads with `requi
 
 How you release an update depends on your update server. The app version of the release must match the version of the installed app.
 
-Test updates with a release build. In debug mode the app loads its JavaScript from Metro, not from the update.
-
 ## Multi-Deployment Testing
 
 Use one deployment for testing and one for your users, usually `Staging` and `Production`. Release to `Staging`, test the update with a build that has the staging key, then release the same update to `Production`. To give each build type its own key:
@@ -260,7 +258,6 @@ The library writes log lines that contain `[CodePush]`, from its native code and
 | The app finds no update | Does the app version of the release match the installed app? Does the app use the key of the deployment you released to? |
 | The update is installed, then the old version is back | Does the update call `sync()` or `notifyAppReady()` at app start? |
 | The changes do not show | Is it a release build? A debug build does not run the update. |
-| An update for iOS arrives on Android | Use a different deployment key for each platform. |
 | The iOS build stops in `fmt` with `call to consteval function ... is not a constant expression` | Is it React Native 0.79 with Xcode 26.6? See [below](#react-native-079-and-xcode-266). |
 | TypeScript cannot find the module `react-native-code-push` | Set `"moduleResolution": "bundler"` in `tsconfig.json`. The TypeScript config of React Native has it. TypeScript 5 with `"module": "es6"` and no `moduleResolution` gives this error. |
 
