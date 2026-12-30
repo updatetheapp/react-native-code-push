@@ -405,7 +405,7 @@ static NSString *const LatestRollbackCountKey = @"count";
                        @"totalBytes" : [NSNumber
                            numberWithLongLong:expectedContentLength],
                        @"receivedBytes" : [NSNumber
-                           numberWithLongLong:receivedContentLength]
+                           numberWithLongLong:0]
                      }];
 }
 

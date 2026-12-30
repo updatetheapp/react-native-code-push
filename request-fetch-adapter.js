@@ -58,7 +58,7 @@ module.exports = {
 // On iOS text() calls a native module of React Native, and this call crashes the app when it runs
 // while the app restarts for an update. The download report is often answered at that moment.
 function needsBody(verb) {
-  return Platform.OS !== "ios" || getHttpMethodName(verb) === "GET";
+  return true;
 }
 
 // Null when it does not work in this app. The time limit does not need it.

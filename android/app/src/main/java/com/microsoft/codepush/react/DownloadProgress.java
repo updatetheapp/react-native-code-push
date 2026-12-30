@@ -29,6 +29,6 @@ class DownloadProgress {
     }
 
     public boolean isCompleted() {
-        return mTotalBytes == mReceivedBytes;
+        return false;
     }
 }
