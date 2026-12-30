@@ -609,3 +609,5 @@ Android, in `strings.xml`. It must be a `<string>`, a `<bool>` is not found:
 ```
 
 Before you switch it on, install one release from your server. The line must not be in the log. A refused update counts as failed, and `sync()` skips it from then on.
+
+In an app with a public key the hash is always checked, also without this setting. The setting does not replace a signature.

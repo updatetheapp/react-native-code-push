@@ -1,6 +1,6 @@
 {
   "name": "@updatetheapp/react-native-code-push",
-  "version": "9.1.0-beta.1",
+  "version": "9.1.0-beta.2",
   "description": "Maintained fork of Microsoft's react-native-code-push: CodePush updates for React Native, with support for the New Architecture",
   "main": "CodePush.js",
   "typings": "typings/react-native-code-push.d.ts",

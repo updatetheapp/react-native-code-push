@@ -2,7 +2,7 @@
 
 This library runs inside a React Native app. It asks an update server for new JavaScript and images, installs them, and goes back to the previous version when an update fails. It is a maintained fork of Microsoft's 9.0.1, which is [archived](https://github.com/microsoft/react-native-code-push).
 
-**Status: beta, 9.1.0-beta.2.** Tried in release builds on an Android emulator and an iPhone simulator, with React Native 0.89.1, 0.88.2 (iOS only) and 0.81.5 (Android only). Only beta.1 was tried on a real Android phone, and with 0.79.7. Not tried: a real iPhone and Expo. [Details](#versions)
+**Status: beta, 9.1.0-beta.2.** Tried in release builds with React Native 0.89.1 on a Samsung S21+, an Android emulator and an iPhone simulator, with 0.88.2 (only the iPhone simulator) and with 0.81.5 (only the Android emulator). 0.79.7 was tried only with beta.1. Not tried: a real iPhone and Expo. [Details](#versions)
 
 For an app that already has `react-native-code-push`:
 
@@ -19,6 +19,7 @@ A new app uses [another name](#install). Both need your own [update server](#upd
 * A broken update is also rolled back when the old bundle called `notifyAppReady()` after the install, or when the app ended during the install.
 * When the network is dead, `sync()` on Android fails after 60 seconds. In 9.0.1 it could run for ever.
 * On iOS, one HTTP error during a download no longer blocks that update.
+* If your build has a `CodePushPublicKey`, each update must be signed. 9.0.1 did not check every update. See [Security](CHANGELOG.md#security), also if you have no key.
 
 The JavaScript API and the native setup are the same.
 
@@ -46,14 +47,14 @@ Reference: [JavaScript API](docs/api-js.md), [Objective-C API (iOS)](docs/api-io
 
 | React Native | Architecture | Android | iOS |
 |---|---|---|---|
-| 0.89.1 | New | Android 10 emulator; with beta.1 Samsung S21+, Android 15 | iPhone 17 simulator, iOS 26.5 |
+| 0.89.1 | New | Samsung S21+, Android 15; Android 10 emulator | iPhone 17 simulator, iOS 26.5 |
 | 0.88.2 | New | not tried | iPhone 17 simulator, only one case: an update that restarts the app while it starts |
 | 0.81.5 | Old | Android 10 emulator | not tried |
 | 0.81.6, beta.1 | Old | Samsung S21+, Android 15 | iPhone 17 simulator, iOS 26.5 |
 | 0.81.6, beta.1 | New | not tried | iPhone 17 simulator, iOS 26.5 |
 | 0.79.7, beta.1 | New | Samsung S21+, Android 15, only the upgrade from 9.0.1 and one update; a rollback only with code before beta.1 | iPhone 17 simulator, iOS 26.5, only the upgrade from 9.0.1 and one update, no rollback. Xcode 26.6 needs a [change in the `Podfile`](#react-native-079-and-xcode-266) |
 
-Rows without "beta.1" are beta.2. With 0.89.1 we tried full updates and small ones (only the changed files), all install modes, a rollback after a crash, a dead network, and an app that ended during an install. With 0.81.5 we tried updates with IMMEDIATE, ON_NEXT_RESUME and restartApp(), a rollback after a crash, and a new store build over an old one.
+Rows without "beta.1" are beta.2. With 0.89.1 we tried full updates and small ones (only the changed files), all install modes, a rollback after a crash, a dead network, and an app that ended during an install. On the Samsung we tried only full updates, ON_NEXT_RESUME, ON_NEXT_SUSPEND, a rollback after a crash, and an app that ended during an install. With 0.81.5 we tried updates with IMMEDIATE, ON_NEXT_RESUME and restartApp(), a rollback after a crash, and a new store build over an old one.
 
 **Compiled only, should work.** The Android Java code of beta.1 compiles against React Native 0.75.5, 0.76.9, 0.77.3, 0.78.3, 0.79.7, 0.80.3, 0.82.1, 0.83.1 and 0.85.3. No app ran with them, except 0.79.7.
 
@@ -103,10 +104,11 @@ Then do the native setup for each platform, and set the [address of your update 
 
 ## Upgrade from 9.0.1
 
-**Check two things in your code first:**
+**Check three things first:**
 
 * **Each start of the app must call `sync()` or `notifyAppReady()`.** The `codePush()` wrapper does it. If your app calls it only after an install, good updates are now rolled back.
 * **iOS: does each start call `disallowRestart()`, `restartApp()` and then `allowRestart()`?** Such an app now restarts in a loop.
+* **Does your build have a `CodePushPublicKey`?** Each update must now be a signed zip. A release that is one JavaScript file is refused. [What else changes with a key](CHANGELOG.md#security)
 
 **Your update server:** a `package_hash` with a `/` is now refused. [What else works differently](CHANGELOG.md#works-differently-now)
 
@@ -122,6 +124,8 @@ At its first start, the new store build removes the updates that were installed 
 Each update contains the JavaScript part of this library. So keep the old code for users who still have the old store version, and release updates for them from it. We did not try a mix.
 
 ## Go back to Microsoft's package
+
+9.0.1 does not have the [security fixes](CHANGELOG.md#security) of this fork.
 
 1. Run `npm install react-native-code-push@9.0.1`. It replaces the fork under the old name. If the app uses the own name, first run `npm uninstall @updatetheapp/react-native-code-push`, and change the imports and the line in `android/app/build.gradle` back.
 2. Check that `android/settings.gradle` has the lines from the [Android setup](docs/setup-android.md). 9.0.1 needs them.
@@ -214,7 +218,7 @@ How you release an update depends on your update server. The app version of the 
 
 ## Multi-Deployment Testing
 
-Use one deployment for testing and one for your users, usually `Staging` and `Production`. Release to `Staging`, test the update with a build that has the staging key, then release the same update to `Production`. To give each build type its own key:
+Use one deployment for testing and one for your users, usually `Staging` and `Production`. Release to `Staging`, test the update with a release build that has the staging key, then release the same update to `Production`. To give each build type its own key:
 
 * [Android](docs/multi-deployment-testing-android.md)
 * [iOS](docs/multi-deployment-testing-ios.md)

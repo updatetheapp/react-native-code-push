@@ -2,7 +2,7 @@
 
 ## 9.1.0-beta.2
 
-Bug fixes for Android, iOS and the JavaScript code, since 9.1.0-beta.1. They do not depend on the update server you use.
+Two [security fixes](#security) and bug fixes for Android, iOS and the JavaScript code, since 9.1.0-beta.1. They do not depend on the update server you use.
 
 ```sh
 npm install react-native-code-push@npm:@updatetheapp/react-native-code-push@9.1.0-beta.2
@@ -14,6 +14,27 @@ The native code changed, so you need a new store build. An update over CodePush 
 
 - **Call `notifyAppReady()` or `sync()` at each start of the app.** The `codePush()` wrapper does this for you. An app that called it only after an install worked by accident. Its good updates are now rolled back. ([#17])
 - **If your app calls `disallowRestart()`, `restartApp()` and `allowRestart()` at each start, it now restarts in a loop on iOS.** Before, iOS lost this restart. Android always did it. ([#23])
+- **If your build has a `CodePushPublicKey`, each update must be a signed zip.** A release that is one JavaScript file is now refused.
+
+### Security
+
+Both problems are in 9.1.0-beta.1 and in Microsoft's 8.1.1, 8.3.1 and 9.0.1, on Android and iOS. We did not look at other versions. Upgrade and send a new build to the stores. Installed apps stay affected until the user has the new build.
+
+**Code signing. This affects you if your build has a `CodePushPublicKey`.** The library did not check the signature of every update. Whoever controls the update server or its answers could run code in your app that you did not sign. Now an update is refused if it has no valid signature, or if the signature does not cover its JavaScript.
+
+**Updates with only the changed files. This affects you with and without a key.** Whoever controls the update server or its answers could delete files of your app that do not belong to the update. Now such an update is refused before anything is deleted.
+
+With a `CodePushPublicKey`, this works differently now:
+
+- Each update must be a zip with a signature. A release that is one JavaScript file has none.
+- The `package_hash` must be a SHA-256 hash in hex, with small letters. Any other text counts as a failed update.
+- The hash is always checked, also without `CodePushVerifyUpdateHash`. That option does not replace a signature.
+- iOS: an update with a wrong signature counts as failed, as on Android. If you release the same files again with the right signature, `sync()` still skips them. Change something in the bundle.
+- iOS: with an empty or broken key, every update is refused and counts as failed. On Android, an empty key means no key.
+- An answer that is not an update, for example the login page of a Wi-Fi, counts as failed.
+- A refused update leaves no files on the phone.
+
+We tried signed updates in release builds with React Native 0.89.1, on an Android 10 emulator and an iPhone 17 simulator. Code signing does not work on Windows, do not rely on it there.
 
 ### Fixed on Android and iOS
 
@@ -51,6 +72,7 @@ The native code changed, so you need a new store build. An update over CodePush 
 - With the New Architecture, download progress came only at 100 %. ([#29])
 - A partial write damaged the downloaded file, and a full disk could keep the download running for ever. ([#32])
 - The app could crash when the answer to a report arrived during the restart. The update was then rolled back, although it was good. ([#48])
+- An update with only the changed files crashed the app when its list of deleted files had the wrong format.
 - With the New Architecture, a restart now waits until the first screen has started. This is for the crash in [#16]. We could not reproduce that crash, so we cannot say yet that it is gone.
 
 Some phones keep an update blocked that an older version of the library blocked by mistake ([#20], [#48]). To reach them, release again with a change in the bundle.
@@ -68,8 +90,9 @@ Some phones keep an update blocked that an older version of the library blocked 
 
 - iOS: when the file of an update is missing on the server (404), `sync()` fails at each check. Before, it failed once and then returned `UP_TO_DATE`.
 - iOS: when the files of the library are broken, all updates and the list of failed updates are removed. A bad update can then come once more and is rolled back again. Android already did this.
-- An update is refused when its `package_hash` has a `/`, for example a Base64 hash. Before, iOS installed it, and Android only when the release was one file. Every other text that can be the name of one folder still works, except the few names that the library uses itself, such as `download.zip`. If your own server sends a hash with a `/`, change it to hex or to Base64 without `/` before you upgrade. ([#53])
-- Such an update does not count as failed. `sync()` fails at each check until the server sends a usable hash. ([#53])
+- An update is refused when its `package_hash` has a `/`, for example a Base64 hash. Before, iOS installed it, and Android only when the release was one file. Without a `CodePushPublicKey`, every other text that can be the name of one folder still works, except the few names that the library uses itself, such as `download.zip`. If your own server sends a hash with a `/`, change it to hex or to Base64 without `/` before you upgrade. ([#53])
+- Without a `CodePushPublicKey`, such an update does not count as failed. `sync()` fails at each check until the server sends a usable hash. ([#53])
+- Android: an update with a path outside its own folder counts as failed.
 
 **Rollbacks**
 
@@ -114,11 +137,11 @@ A refused update counts as failed, and `sync()` skips it from then on. This also
 - iOS, app without scenes: a broken update that starts only in the background is not rolled back until the user opens the app. ([#47])
 - iOS: a restart in the few milliseconds in which the answer to an update check arrives can crash the app. The same is true for a request of your own app that reads its answer in that moment. ([#51])
 - Android and iOS: in rare cases, a failed download removes the update to go back to. If the next update is then broken, the bundle of the store build runs. ([#52])
-- Android: the files of an update that is refused because of its hash can stay on the phone. They never run, they only take space. ([#57])
+- Android and iOS: without a `CodePushPublicKey`, the files of an update that is refused because of its hash can stay on the phone. They never run, they only take space. ([#57])
 
 An update that ends before it calls `notifyAppReady()` or `sync()`:
 
-- Android and iOS: an update that calls `restartApp()` before it reports ready is rolled back. With beta.1 the app crashed once at this rollback, and the next start was good. We did not try this with beta.2.
+- Android and iOS: an update that calls `restartApp()` before it reports ready is rolled back. With beta.1 the app crashed once at this rollback, and the next start was good. With beta.2 it did not crash on an Android 10 emulator. We did not try this rollback on iOS with beta.2.
 - Android 10 and older: after more than three starts that end before any screen, a good update is rolled back too.
 - Android: a crash handler that ends its own process with `SIGKILL` looks like a kill by the system. The broken update then starts twice.
 - iOS, app with scenes (`UIApplicationSceneManifest`): a start in the background, for example by a silent push, starts the update again. After more than three such starts in a row the next one is the last try, then the update is rolled back. An update that crashes before iOS reports the app on the screen therefore starts up to five times.
