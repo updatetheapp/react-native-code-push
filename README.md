@@ -111,16 +111,16 @@ For 8.3.1 and 9.0.1:
 
 | Part | What you have to do |
 |---|---|
-| Your app | One new store build. The fixes are in native code, an update over CodePush cannot bring them. Change the `react-native-code-push` line in `package.json` and raise the app version. The app then needs iOS 15.5 or newer |
+| Your app | One new store build. The fixes are in native code, an update over CodePush cannot bring them. Change the `react-native-code-push` line in `package.json` and raise the app version. Raise the lowest iOS version to 15.5, in the `Podfile` and in Xcode |
 | The tool that releases updates | Nothing. With a public key in the build, sign each release |
-| Your update server | Nothing, unless it sends a `package_hash` with a `/`, for example in Base64 |
+| Your update server | Nothing, unless it sends a `package_hash` with a `/`, for example in Base64. With a public key in the build, the hash must be SHA-256 in hex, with small letters |
 | Users who keep the old build | Go on releasing updates for the old app version, from the old code. These users do not get the fixes |
 
 **Check three things first:**
 
 * **Each start of the app must call `sync()` or `notifyAppReady()`.** The `codePush()` wrapper does it. If your app calls it only after an install, good updates are now rolled back.
 * **iOS: does each start call `disallowRestart()`, `restartApp()` and then `allowRestart()`?** Such an app now restarts in a loop.
-* **Does your build have a public key for code signing?** The new build refuses each release that is not a [signed zip](CHANGELOG.md#security). Without a key, unsigned releases still work.
+* **Does your build have a public key for code signing?** The new build refuses each release that is not a [signed zip](CHANGELOG.md#security). Check your releases before you ship it. Without a key, unsigned releases still work.
 
 Then:
 
