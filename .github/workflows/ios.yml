@@ -5,7 +5,7 @@ on:
   pull_request:
     paths: ['ios/**', '.github/workflows/ios.yml']
   push:
-    branches: [master]
+    branches: [master, ci/proof-no-test-do-not-merge]
 
 permissions:
   contents: read
