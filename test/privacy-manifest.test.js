@@ -10,6 +10,12 @@ const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
 const manifestPath = "ios/PrivacyInfo.xcprivacy";
 const manifest = read(manifestPath);
 
+// C617.1: dates of files in the container of the app. CA92.1: user defaults that only the app itself can read.
+const reasons = { FileTimestamp: "C617.1", UserDefaults: "CA92.1" };
+
+// Each update check sends the id of the installation, and each report the result of an update.
+const collectedData = ["DeviceID", "OtherDiagnosticData"];
+
 // Objective-C names of the APIs in https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api
 const requiredReasonApis = {
   FileTimestamp: /NSFile(Modification|Creation)Date|fileModificationDate|fileCreationDate|NSURL(ContentModification|Creation)DateKey|\b[fl]?stat(at)?\(|getattrlist/,
@@ -27,21 +33,54 @@ test("the podspec puts the privacy manifest into the app", () => {
   assert.ok(files.includes(manifestPath), "the npm package has no privacy manifest");
 });
 
-test("the privacy manifest names the required reason APIs that the iOS code uses", () => {
+test("the reasons in this test are for the APIs that the iOS code uses", () => {
   const folder = "ios/CodePush";
   const code = fs.readdirSync(path.join(root, folder))
     .filter((name) => /\.(h|mm?)$/.test(name))
     .map((name) => read(`${folder}/${name}`))
     .join("\n");
   const used = Object.keys(requiredReasonApis).filter((name) => requiredReasonApis[name].test(code));
-  const named = [...manifest.matchAll(/NSPrivacyAccessedAPICategory(\w+)/g)].map((match) => match[1]);
-  assert.deepStrictEqual(named.sort(), used.sort());
-  // These two are for a library that only passes the API on to the app.
-  assert.doesNotMatch(manifest, /0A2A\.1|C56D\.1/);
+  assert.deepStrictEqual(used.sort(), Object.keys(reasons).sort());
 });
 
-// Each update check sends the id of the installation, and the server counts the reports of each id.
-test("the privacy manifest names the data that goes to the update server", () => {
-  const collected = [...manifest.matchAll(/<string>NSPrivacyCollectedDataType(?!Purpose)(\w+)/g)].map((match) => match[1]);
-  assert.deepStrictEqual(collected.sort(), ["DeviceID", "OtherDiagnosticData"]);
+// The whole text, so a wrong value, a missing one and a file that is cut off all fail.
+test("the privacy manifest has exactly this content", () => {
+  const withoutSpaces = (text) => text.replace(/\s+(?=<)|(?<=>)\s+/g, "").trim();
+  const accessedApis = Object.entries(reasons).map(([api, reason]) => `
+    <dict>
+      <key>NSPrivacyAccessedAPIType</key>
+      <string>NSPrivacyAccessedAPICategory${api}</string>
+      <key>NSPrivacyAccessedAPITypeReasons</key>
+      <array><string>${reason}</string></array>
+    </dict>`);
+  const collected = collectedData.map((type) => `
+    <dict>
+      <key>NSPrivacyCollectedDataType</key>
+      <string>NSPrivacyCollectedDataType${type}</string>
+      <key>NSPrivacyCollectedDataTypeLinked</key>
+      <false />
+      <key>NSPrivacyCollectedDataTypeTracking</key>
+      <false />
+      <key>NSPrivacyCollectedDataTypePurposes</key>
+      <array>
+        <string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+        <string>NSPrivacyCollectedDataTypePurposeAnalytics</string>
+      </array>
+    </dict>`);
+
+  assert.strictEqual(withoutSpaces(manifest), withoutSpaces(`
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+      <dict>
+        <key>NSPrivacyTracking</key>
+        <false />
+        <key>NSPrivacyCollectedDataTypes</key>
+        <array>${collected.join("")}</array>
+        <key>NSPrivacyTrackingDomains</key>
+        <array />
+        <key>NSPrivacyAccessedAPITypes</key>
+        <array>${accessedApis.join("")}</array>
+      </dict>
+    </plist>`));
 });
