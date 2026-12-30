@@ -471,7 +471,11 @@ public class MainApplication extends NavigationApplication {
 
 ### Code Signing setup
 
-The plugin can check the signature of an update before it installs it. The update must be signed when you release it; how you do that depends on your update server. The old CodePush CLI describes the signature in its [code signing section](https://github.com/microsoft/code-push/tree/v3.0.1/cli#code-signing). In order to use Public Key for Code Signing you need to do following steps:
+The plugin can check the signature of an update before it installs it. The update must be signed when you release it; how you do that depends on your update server. The old CodePush CLI describes the signature in its [code signing section](https://github.com/microsoft/code-push/tree/v3.0.1/cli#code-signing).
+
+With a public key, the app refuses every update that is not a signed zip, also a release that is one JavaScript file. Check that your releases are signed before you ship this build.
+
+In order to use Public Key for Code Signing you need to do following steps:
 
    Add `CodePushPublicKey` string item to `/path_to_your_app/android/app/src/main/res/values/strings.xml`. It may looks like this:
 
