@@ -88,3 +88,25 @@ test("two calls of notifyAppReady at the same time share one attempt", async () 
 
   assert.strictEqual(calls, 1);
 });
+
+for (const [name, packageHash] of [["null", null], ["missing", undefined], ["empty", ""]]) {
+  test(`sync fails for an update with a hash that is ${name}, and loads nothing`, async () => {
+    class AcquisitionManager {
+      queryUpdateWithCurrentPackage(queryPackage, callback) {
+        callback(null, { label: "v1", packageHash, downloadUrl: "https://updates.test/package" });
+      }
+    }
+    let downloads = 0;
+    const codePush = loadCodePush(fakeNative({
+      getConfiguration: async () => ({ deploymentKey: "app-key", appVersion: "1.0.0", packageHash: "binary" }),
+      isFailedUpdate: async () => false,
+      downloadUpdate: async () => { downloads++; throw new Error("loaded"); }
+    }), AcquisitionManager);
+    const statuses = [];
+
+    await assert.rejects(codePush.sync({}, (status) => statuses.push(status)), /without a package hash/);
+
+    assert.strictEqual(statuses.at(-1), codePush.SyncStatus.UNKNOWN_ERROR);
+    assert.strictEqual(downloads, 0);
+  });
+}

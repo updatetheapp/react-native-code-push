@@ -11,6 +11,9 @@ module.exports = (NativeCodePush) => {
         if (!this.downloadUrl) {
           throw new Error("Cannot download an update without a download url");
         }
+        if (!this.packageHash) {
+          throw new Error("Cannot download an update without a package hash");
+        }
 
         let downloadProgressSubscription;
         if (downloadProgressCallback) {
