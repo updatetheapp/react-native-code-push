@@ -114,6 +114,7 @@ A refused update counts as failed, and `sync()` skips it from then on. This also
 - iOS, app without scenes: a broken update that starts only in the background is not rolled back until the user opens the app. ([#47])
 - iOS: a restart in the few milliseconds in which the answer to an update check arrives can crash the app. The same is true for a request of your own app that reads its answer in that moment. ([#51])
 - Android and iOS: in rare cases, a failed download removes the update to go back to. If the next update is then broken, the bundle of the store build runs. ([#52])
+- Android: the files of an update that is refused because of its hash can stay on the phone. They never run, they only take space. ([#57])
 
 An update that ends before it calls `notifyAppReady()` or `sync()`:
 
@@ -169,3 +170,4 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#51]: https://github.com/updatetheapp/react-native-code-push/issues/51
 [#52]: https://github.com/updatetheapp/react-native-code-push/issues/52
 [#53]: https://github.com/updatetheapp/react-native-code-push/issues/53
+[#57]: https://github.com/updatetheapp/react-native-code-push/issues/57

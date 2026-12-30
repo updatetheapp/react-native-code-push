@@ -19,7 +19,7 @@ In order to integrate CodePush into your Android project, please perform the fol
 
 ### Plugin Installation and Configuration for React Native 0.60 version and above (Android)
 
-1. In your `android/settings.gradle` file, make the following additions at the end of the file:
+1. In your `android/settings.gradle` file, make the following additions at the end of the file. Leave this step out if you installed the library under its own name, `@updatetheapp/react-native-code-push`: the React Native CLI finds it without these lines.
 
     ```gradle
     ...
@@ -27,7 +27,7 @@ In order to integrate CodePush into your Android project, please perform the fol
     project(':react-native-code-push').projectDir = new File(rootProject.projectDir, '../node_modules/react-native-code-push/android/app')
     ```
     
-2. In your `android/app/build.gradle` file, add the `codepush.gradle` file as an additional build task definition to the end of the file:
+2. In your `android/app/build.gradle` file, add the `codepush.gradle` file as an additional build task definition to the end of the file. Under its own name, the path is `../../node_modules/@updatetheapp/react-native-code-push/android/codepush.gradle`.
 
     ```gradle
     ...

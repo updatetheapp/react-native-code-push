@@ -27,6 +27,7 @@
   },
   "files": [
     "*.js",
+    "CHANGELOG.md",
     "CodePush.podspec",
     "android/app/build.gradle",
     "android/app/proguard-rules.pro",

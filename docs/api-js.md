@@ -356,7 +356,7 @@ codePush.getUpdateMetadata(UpdateState.PENDING).then((update) => {
 codePush.notifyAppReady(): Promise<void>;
 ```
 
-Notifies the CodePush runtime that a freshly installed update should be considered successful, and therefore, an automatic client-side rollback isn't necessary. It is mandatory to call this function somewhere in the code of the updated bundle. Otherwise, when the app next restarts, the CodePush runtime will assume that the installed update has failed and roll back to the previous version. The update itself must call it: a call from the old bundle, while the update still waits for a restart, does not confirm the update. Call it at each start of the app, not only after an install. When a call fails, you can call it again. This behavior exists to help ensure that your end users aren't blocked by a broken update.
+Notifies the CodePush runtime that a freshly installed update should be considered successful, and therefore, an automatic client-side rollback isn't necessary. It is mandatory to call this function somewhere in the code of the updated bundle. Otherwise, when the app next restarts, the CodePush runtime will assume that the installed update has failed and roll back to the previous version. If the library does not take the end of the app for a crash, the update can get more starts before the rollback. The update itself must call it: a call from the old bundle, while the update still waits for a restart, does not confirm the update. Call it at each start of the app, not only after an install. When a call fails, you can call it again. This behavior exists to help ensure that your end users aren't blocked by a broken update.
 
 If you are using the `sync` function, and doing your update check on app start, then you don't need to manually call `notifyAppReady` since `sync` will call it for you. This behavior exists due to the assumption that the point at which `sync` is called in your app represents a good approximation of a successful startup.
 
@@ -368,7 +368,7 @@ If you are using the `sync` function, and doing your update check on app start, 
 codePush.restartApp(onlyIfUpdateIsPending: Boolean = false): void;
 ```
 
-Immediately restarts the app. If a truthy value is provided to the `onlyIfUpdateIsPending` parameter, then the app will only restart if there is actually a pending update waiting to be applied.
+Restarts the app. This happens immediately, except on iOS with the New Architecture: while the first screen is still starting, the restart waits for its content, for 5 seconds at most. If a truthy value is provided to the `onlyIfUpdateIsPending` parameter, then the app will only restart if there is actually a pending update waiting to be applied.
 
 This method is for advanced scenarios, and is primarily useful when the following conditions are true:
 
@@ -515,7 +515,7 @@ Contains details about an update that has been downloaded locally or already ins
 - __appVersion__: The app binary version that this update is dependent on. This is the value that was specified via the `appStoreVersion` parameter when calling the CLI's `release` command. *(String)*
 - __deploymentKey__: The deployment key that was used to originally download this update. *(String)*
 - __description__: The description of the update. This is the same value that you specified in the CLI when you released the update. *(String)*
-- __failedInstall__: Indicates whether this update has been previously installed but was rolled back. The `sync` method will automatically ignore updates which have previously failed, so you only need to worry about this property if using `checkForUpdate`. *(Boolean)*
+- __failedInstall__: Indicates whether this update failed before: it was installed and rolled back, or it was refused after the download, for example because its content does not have the right hash. The `sync` method will automatically ignore updates which have previously failed, so you only need to worry about this property if using `checkForUpdate`. *(Boolean)*
 - __isFirstRun__: Indicates whether this is the first time the update has been run after being installed. This is useful for determining whether you would like to show a "What's New?" UI to the end user after installing an update. *(Boolean)*
 - __isMandatory__: Indicates whether the update is considered mandatory.  This is the value that was specified in the CLI when the update was released. *(Boolean)*
 - __isPending__: Indicates whether this update is in a "pending" state. When `true`, that means the update has been downloaded and installed, but the app restart needed to apply it hasn't occurred yet, and therefore, it's changes aren't currently visible to the end-user. *(Boolean)*
@@ -590,3 +590,22 @@ This enum specifies the state that an update is currently in, and can be specifi
 * __codePush.UpdateState.PENDING__ *(1)* - Indicates than an update has been installed, but the app hasn't been restarted yet in order to apply it. This can be useful for determining whether there is a pending update, which you may want to force a programmatic restart (via `restartApp`) in order to apply.
 
 * __codePush.UpdateState.LATEST__ *(2)* - Indicates than an update represents the latest available release, and can be either currently running or pending.
+
+### CodePushVerifyUpdateHash
+
+This is a setting of the native app, not of the JavaScript API. It refuses a full update when its content does not have the hash that the server sent. It is off by default: the update is then installed, and the log has the line `The hash of the update does not match its content`. An update that contains only the changed files is always checked.
+
+iOS, in `Info.plist`:
+
+```xml
+<key>CodePushVerifyUpdateHash</key>
+<true/>
+```
+
+Android, in `strings.xml`. It must be a `<string>`, a `<bool>` is not found:
+
+```xml
+<string name="CodePushVerifyUpdateHash">true</string>
+```
+
+Before you switch it on, install one release from your server. The line must not be in the log. A refused update counts as failed, and `sync()` skips it from then on.
