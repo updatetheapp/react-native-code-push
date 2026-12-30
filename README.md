@@ -2,7 +2,7 @@
 
 This library runs inside a React Native app. It asks an update server for new JavaScript and images, installs them, and goes back to the previous version when an update fails. It is a maintained fork of Microsoft's 9.0.1, which is [archived](https://github.com/microsoft/react-native-code-push).
 
-**Status: beta, 9.1.0-beta.2.** Tried in release builds with React Native 0.89.1 on a Samsung S21+, an Android emulator and an iPhone simulator, and with 0.81.5 on the Android emulator. 0.88.2 was tried only on the iPhone simulator, shortly before beta.2, and 0.79.7 only with beta.1. Not tried: a real iPhone and Expo. [Details](#versions)
+**Status: beta, 9.1.0-beta.2.** Tried in release builds with React Native 0.89.1 on two Samsung phones, an Android emulator and an iPhone simulator, and with 0.81.5 on the Android emulator. 0.88.2 was tried only on the iPhone simulator, shortly before beta.2, and 0.79.7 only with beta.1. Not tried: a real iPhone and Expo. [Details](#versions)
 
 For an app that already has `react-native-code-push`:
 
@@ -47,14 +47,14 @@ Reference: [JavaScript API](docs/api-js.md), [Objective-C API (iOS)](docs/api-io
 
 | React Native | Architecture | Android | iOS |
 |---|---|---|---|
-| 0.89.1 | New | Samsung S21+, Android 15; Android 10 emulator | iPhone 17 simulator, iOS 26.5 |
+| 0.89.1 | New | Samsung S21+, Android 15; Galaxy A02, Android 11; Android 10 emulator | iPhone 17 simulator, iOS 26.5 |
 | 0.88.2, before beta.2 | New | not tried | iPhone 17 simulator, only one case: an update that restarts the app while it starts |
 | 0.81.5 | Old | Android 10 emulator | not tried |
 | 0.81.6, beta.1 | Old | Samsung S21+, Android 15 | iPhone 17 simulator, iOS 26.5 |
 | 0.81.6, beta.1 | New | not tried | iPhone 17 simulator, iOS 26.5 |
 | 0.79.7, beta.1 | New | Samsung S21+, Android 15, only the upgrade from 9.0.1 and one update, no rollback | iPhone 17 simulator, iOS 26.5, only the upgrade from 9.0.1 and one update, no rollback. Xcode 26.6 needs a [change in the `Podfile`](#react-native-079-and-xcode-266) |
 
-Rows without such a note are beta.2. With 0.89.1, on the Android emulator and the iPhone simulator, we tried full updates and small ones (only the changed files), IMMEDIATE, ON_NEXT_RESUME, ON_NEXT_SUSPEND, a rollback after a crash, a dead network, and an app that ended during an install. On the iPhone simulator also ON_NEXT_RESTART and an app that ended during a download. On the Samsung the same as on the Android emulator, without small updates and the dead network. With 0.81.5 we tried updates with IMMEDIATE, ON_NEXT_RESUME and restartApp(), a rollback after a crash, and a new store build over an old one.
+Rows without such a note are beta.2. With 0.89.1, on Android and the iPhone simulator, we tried full updates and small ones (only the changed files), all install modes, a rollback after a crash, a dead network, and an app that ended during an install. Not tried on the S21+: small updates, ON_NEXT_RESTART, a dead network. On the emulator: ON_NEXT_RESTART. On the A02: an app that ended during an install. With 0.81.5 we tried updates with IMMEDIATE, ON_NEXT_RESUME and restartApp(), a rollback after a crash, and a new store build over an old one.
 
 **Compiled only.** The Android Java code of beta.1 compiles against React Native 0.75.5, 0.76.9, 0.77.3, 0.78.3, 0.79.7, 0.80.3, 0.82.1, 0.83.1 and 0.85.3. No app ran with them, except 0.79.7.
 
@@ -88,7 +88,7 @@ We tried the own name only in Android builds with React Native 0.89.1, not on iO
 
 `yarn add` and `pnpm add` take the same names.
 
-**An app that has `@code-push-next/react-native-code-push`**, deprecated on npm: remove it with `npm uninstall`, install the old name, and change the imports and the `codepush.gradle` line in `android/app/build.gradle`. Never keep both, both have a pod named `CodePush`. This fork has no Expo plugin, so do not move an Expo app yet. We did not try this move.
+**An app that has `@code-push-next/react-native-code-push`**, deprecated on npm: remove it with `npm uninstall`, install the old name, and change the imports and both Gradle files as in the [Android setup](docs/setup-android.md). Never keep both libraries. This fork has no Expo plugin, so do not move an Expo app yet. We did not try this move.
 
 To see what an app has, use `npm ls react-native-code-push @updatetheapp/react-native-code-push @code-push-next/react-native-code-push` (with pnpm: `pnpm ls`). If it lists more than one, keep only one. With the fork and Microsoft's package, iOS can build without an error and mix the code of both.
 
@@ -242,12 +242,12 @@ Apple and Google have rules for code that an app downloads. Read the current tex
 
 ## Known limits
 
-These limits are about an update that ends before it calls `notifyAppReady()` or `sync()`. If the app was closed while the update was starting, and this does not look like a crash, the update gets one more start before the rollback.
+These limits are about an update that ends before it calls `notifyAppReady()` or `sync()`. If this does not look like a crash, the update gets one more start before the rollback.
 
-* If the user closes the app in two starts before the update reports ready, a good update is rolled back.
+* A good update that ends in two starts before it reports ready, no matter who ends it, is rolled back, and `sync()` ignores it from then on. Call `notifyAppReady()` or `sync()` at the start of the app, not after a login. ([#60](https://github.com/updatetheapp/react-native-code-push/issues/60))
 * iOS: if the app is killed while it is on the screen, a good update is rolled back. iOS does not tell this from a crash.
 * iOS: a SwiftUI app (`App` with `UIApplicationDelegateAdaptor`) needs `UIApplicationSceneManifest` in its `Info.plist`. Without it, an update that fails on its first line is not rolled back and leaves an empty screen at each start.
-* iOS: with `ON_NEXT_SUSPEND` and no delay, a good update can be rolled back for good if the app ends in the background before the update reports ready. Report ready at the start of the app, or set `minimumBackgroundDuration` to 3 seconds or more. ([#59](https://github.com/updatetheapp/react-native-code-push/issues/59))
+* iOS: with `ON_NEXT_SUSPEND` and no delay, a good update can be rolled back for good if the app ends in the background before the update reports ready. Report ready at the start, or set `minimumBackgroundDuration` to 3 seconds or more. ([#59](https://github.com/updatetheapp/react-native-code-push/issues/59))
 
 Rare cases are in the [release notes](CHANGELOG.md#known-limits).
 

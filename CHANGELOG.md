@@ -41,7 +41,7 @@ With a public key, this works differently now:
 - iOS refuses an update that contains a symbolic link. Android never creates links: it writes a small text file in its place. Put the real files into the zip.
 - A refused update leaves no files on the phone.
 
-We tried signed updates in release builds with React Native 0.89.1, on an Android 10 emulator and an iPhone 17 simulator. Code signing does not work on Windows, do not rely on it there.
+We tried signed updates in release builds with React Native 0.89.1, on a Galaxy A02 with Android 11, an Android 10 emulator and an iPhone 17 simulator. Code signing does not work on Windows, do not rely on it there.
 
 ### Fixed on Android and iOS
 
@@ -149,6 +149,7 @@ A refused update counts as failed, and `sync()` skips it from then on. This also
 
 An update that ends before it calls `notifyAppReady()` or `sync()`:
 
+- Android and iOS: a good update that ends in two starts before it reports ready, no matter who ends it, is rolled back, and `sync()` ignores it from then on. Call `notifyAppReady()` or `sync()` at the start of the app, not after a login. ([#60])
 - Android and iOS: an update that calls `restartApp()` before it reports ready is rolled back. With beta.1 the app crashed once at this rollback, and the next start was good. With beta.2 it did not crash on an Android 10 emulator and an iPhone 17 simulator.
 - Android 10 and older: after more than three starts that end before any screen, a good update is rolled back too.
 - Android: a crash handler that ends its own process with `SIGKILL` looks like a kill by the system. The broken update then starts twice.
@@ -203,3 +204,4 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#53]: https://github.com/updatetheapp/react-native-code-push/issues/53
 [#57]: https://github.com/updatetheapp/react-native-code-push/issues/57
 [#59]: https://github.com/updatetheapp/react-native-code-push/issues/59
+[#60]: https://github.com/updatetheapp/react-native-code-push/issues/60
