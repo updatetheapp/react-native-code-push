@@ -520,7 +520,7 @@ Contains details about an update that has been downloaded locally or already ins
 - __isMandatory__: Indicates whether the update is considered mandatory.  This is the value that was specified in the CLI when the update was released. *(Boolean)*
 - __isPending__: Indicates whether this update is in a "pending" state. When `true`, that means the update has been downloaded and installed, but the app restart needed to apply it hasn't occurred yet, and therefore, it's changes aren't currently visible to the end-user. *(Boolean)*
 - __label__: The internal label automatically given to the update by the CodePush server, such as `v5`. This value uniquely identifies the update within it's deployment. *(String)*
-- __packageHash__: The SHA hash value of the update. It is the name of the folder of the update on the phone. So an update is refused when its hash is missing or empty, is not the name of one folder (for example a text with a slash), or is a name that the library uses there itself. *(String)*
+- __packageHash__: The SHA hash value of the update. It is the name of the folder of the update on the phone. So an update is refused when its hash is missing or empty, is not the name of one folder (for example a text with a slash), or is a name that the library uses there itself. In an app with a public key, it must be a SHA-256 hash in hex, with small letters. *(String)*
 - __packageSize__: The size of the code contained within the update, in bytes. *(Number)*
 
 ###### Methods
