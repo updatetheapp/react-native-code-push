@@ -25,7 +25,11 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
-      - run: npm test
+      # "node --test" also succeeds when it finds no test. With bash a failed test still fails the step.
+      - shell: bash
+        run: |
+          npm test | tee "$RUNNER_TEMP/tests.txt"
+          grep -q '^# pass [1-9]' "$RUNNER_TEMP/tests.txt"
 
   android:
     name: Java tests
@@ -44,13 +48,3 @@ jobs:
           distribution: temurin
           java-version: 17
       - run: android/run-tests.sh
-
-  ios:
-    name: iOS tests
-    runs-on: macos-26
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: ios/CodePushTests/run.sh

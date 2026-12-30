@@ -26,5 +26,14 @@ project(':react-native-code-push').projectDir = new File(rootProject.projectDir,
 GRADLE
 
 cd android
+results="$library/android/app/build/test-results/testDebugUnitTest"
+# No result of an earlier run may be counted.
+rm -f "$results"/*.xml
 # --rerun runs the tests again when Gradle still has the result of an earlier run.
 ./gradlew --no-daemon :react-native-code-push:testDebugUnitTest --rerun
+
+# Gradle also succeeds when there is no test at all, so count the tests that ran.
+all="$(cat "$results"/*.xml 2>/dev/null | grep -c '<testcase ' || true)"
+skipped="$(cat "$results"/*.xml 2>/dev/null | grep -c '<skipped' || true)"
+echo "$((all - skipped)) Java tests ran"
+[ "$((all - skipped))" -gt 0 ]

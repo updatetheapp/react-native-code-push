@@ -63,7 +63,7 @@ ios/CodePushTests/run.sh
 
 ## Pull requests
 
-GitHub runs the three kinds of unit tests above on each pull request.
+GitHub runs the JavaScript and Java unit tests above on each pull request. It runs the iOS tests on a pull request that changes `ios/` or their workflow, and on each push to `master`.
 
 * Make the pull request against `master`, with one topic.
 * Write what you tested: React Native version, architecture, platform, phone or simulator, release or debug build. Test updates with a release build.
