@@ -145,10 +145,11 @@ A refused update counts as failed, and `sync()` skips it from then on. This also
 - iOS: a restart in the few milliseconds in which the answer to an update check arrives can crash the app. The same is true for a request of your own app that reads its answer in that moment. ([#51])
 - Android and iOS: in rare cases, a failed download removes the update to go back to. If the next update is then broken, the bundle of the store build runs. ([#52])
 - Android and iOS: without a public key, the files of an update that is refused because of its hash can stay on the phone. They never run, they only take space. ([#57])
+- iOS: with `ON_NEXT_SUSPEND` and a `minimumBackgroundDuration` of 0, the default, a good update can be rolled back and blocked on that phone. It happens when the app ends in the background before the update reports ready. Call `notifyAppReady()` or `sync()` at the start of the app, or set `minimumBackgroundDuration` to 3 seconds or more. ([#59])
 
 An update that ends before it calls `notifyAppReady()` or `sync()`:
 
-- Android and iOS: an update that calls `restartApp()` before it reports ready is rolled back. With beta.1 the app crashed once at this rollback, and the next start was good. With beta.2 it did not crash on an Android 10 emulator. We did not try this rollback on iOS with beta.2.
+- Android and iOS: an update that calls `restartApp()` before it reports ready is rolled back. With beta.1 the app crashed once at this rollback, and the next start was good. With beta.2 it did not crash on an Android 10 emulator and an iPhone 17 simulator.
 - Android 10 and older: after more than three starts that end before any screen, a good update is rolled back too.
 - Android: a crash handler that ends its own process with `SIGKILL` looks like a kill by the system. The broken update then starts twice.
 - iOS, app with scenes (`UIApplicationSceneManifest`): a start in the background, for example by a silent push, starts the update again. After more than three such starts in a row the next one is the last try, then the update is rolled back. An update that crashes before iOS reports the app on the screen therefore starts up to five times.
@@ -201,3 +202,4 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#52]: https://github.com/updatetheapp/react-native-code-push/issues/52
 [#53]: https://github.com/updatetheapp/react-native-code-push/issues/53
 [#57]: https://github.com/updatetheapp/react-native-code-push/issues/57
+[#59]: https://github.com/updatetheapp/react-native-code-push/issues/59
