@@ -34,7 +34,6 @@
     "android/app/src/main",
     "android/build.gradle",
     "android/codepush.gradle",
-    "docs",
     "ios/CodePush",
     "ios/CodePush.xcodeproj",
     "ios/PrivacyInfo.xcprivacy",

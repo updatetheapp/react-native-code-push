@@ -16,7 +16,7 @@ Install the `.tgz` file in your app, under the old name:
 npm install react-native-code-push@file:/path/to/the-file.tgz
 ```
 
-Then run `pod install` in `ios/` and make a new release build. The native setup is in the [README](README.md#install).
+Then run `pod install` in `ios/` and make a new release build. The native setup is on docs.updatetheapp.com, with [these changes for the old name](https://docs.updatetheapp.com/guides/library-setup#other-installs).
 
 Do not install the folder of the clone itself. npm makes a link to it, and Metro does not find the library through that link.
 
@@ -38,7 +38,7 @@ To run them in an app of your own:
    npm install react-native-code-push@file:/path/to/your/clone
    ```
 
-2. Add the two lines for `android/settings.gradle` from the [Android setup](docs/setup-android.md), step 1.
+2. Add the two lines for `android/settings.gradle` that the [old name](https://docs.updatetheapp.com/guides/library-setup#other-installs) needs.
 3. In the `android` folder of the app, run:
 
    ```sh
@@ -67,4 +67,4 @@ GitHub runs the JavaScript and Java unit tests above on each pull request. It ru
 
 * Make the pull request against `master`, with one topic.
 * Write what you tested: React Native version, architecture, platform, phone or simulator, release or debug build. Test updates with a release build.
-* For a change in behaviour, change the README or the files in `docs` too.
+* For a change in behaviour, say it in the pull request, so that the documentation changes too. The documentation is on [docs.updatetheapp.com](https://docs.updatetheapp.com/guides/library-setup).
