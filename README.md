@@ -14,7 +14,7 @@ Not tested: a real iPhone, a build from a store, an app made with Expo. We know 
 
 ## Install
 
-**Your app has Microsoft's library, or a package that needs its name?** Do not run this command. Read [what changes](https://docs.updatetheapp.com/guides/library-upgrade) and install under [the old name](https://docs.updatetheapp.com/guides/library-setup#other-installs). Keep only one of the two libraries.
+**Your app has Microsoft's library, or a package that needs its name?** Do not run this command. Read [what changes](https://docs.updatetheapp.com/guides/library-upgrade) and install under [the old name](https://docs.updatetheapp.com/guides/library-setup#other-installs). Keep only one library.
 
 ```sh
 npm install @updatetheapp/react-native-code-push
@@ -37,7 +37,7 @@ npm install @updatetheapp/react-native-code-push
 
 Test with a release build. A debug build never shows an update.
 
-**Another server than UTA:** its `package_hash` must not contain a `/`. If your build has a public key, it must be SHA-256 in hex with small letters.
+**Another server than UTA:** its `package_hash` must not contain a `/`. If your build has a public key, it must be SHA-256 in lowercase hex.
 
 ## I want to ...
 
