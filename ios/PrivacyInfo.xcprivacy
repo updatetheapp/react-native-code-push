@@ -5,7 +5,34 @@
 		<key>NSPrivacyTracking</key>
 		<false />
 		<key>NSPrivacyCollectedDataTypes</key>
-		<array />
+		<array>
+			<dict>
+				<key>NSPrivacyCollectedDataType</key>
+				<string>NSPrivacyCollectedDataTypeDeviceID</string>
+				<key>NSPrivacyCollectedDataTypeLinked</key>
+				<false />
+				<key>NSPrivacyCollectedDataTypeTracking</key>
+				<false />
+				<key>NSPrivacyCollectedDataTypePurposes</key>
+				<array>
+					<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+					<string>NSPrivacyCollectedDataTypePurposeAnalytics</string>
+				</array>
+			</dict>
+			<dict>
+				<key>NSPrivacyCollectedDataType</key>
+				<string>NSPrivacyCollectedDataTypeOtherDiagnosticData</string>
+				<key>NSPrivacyCollectedDataTypeLinked</key>
+				<false />
+				<key>NSPrivacyCollectedDataTypeTracking</key>
+				<false />
+				<key>NSPrivacyCollectedDataTypePurposes</key>
+				<array>
+					<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+					<string>NSPrivacyCollectedDataTypePurposeAnalytics</string>
+				</array>
+			</dict>
+		</array>
 		<key>NSPrivacyTrackingDomains</key>
 		<array />
 		<key>NSPrivacyAccessedAPITypes</key>
@@ -15,7 +42,7 @@
 				<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
 				<key>NSPrivacyAccessedAPITypeReasons</key>
 				<array>
-					<string>0A2A.1</string>
+					<string>C617.1</string>
 				</array>
 			</dict>
 			<dict>

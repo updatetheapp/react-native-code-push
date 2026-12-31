@@ -1,0 +1,537 @@
+// With a public key in the build, only an update with a valid signature may reach the disk of the app.
+// Part of Tests.m, in a file of its own because it needs its own zip files and signatures.
+#import "SSZipArchive.h"
+#import <CommonCrypto/CommonCrypto.h>
+#import <Security/Security.h>
+#import <zlib.h>
+
+static NSString *const Bundle = @"CodePush/main.jsbundle";
+static NSString *const Signature = @"CodePush/.codepushrelease";
+static NSString *const OtherHash = @"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+typedef NSDictionary<NSString *, NSString *> Files;
+
+#pragma mark - Keys
+
+static NSString *publicKey;
+
+static NSString *configuredPublicKey(id self, SEL command)
+{
+    return publicKey;
+}
+
+static id newKey(void)
+{
+    return CFBridgingRelease(SecKeyCreateRandomKey((__bridge CFDictionaryRef)@{
+        (id)kSecAttrKeyType: (id)kSecAttrKeyTypeRSA, (id)kSecAttrKeySizeInBits: @2048 }, NULL));
+}
+
+// The build gets the public half of this key.
+static id ourKey(void)
+{
+    static id key;
+    if (!key) {
+        key = newKey();
+        id publicHalf = CFBridgingRelease(SecKeyCopyPublicKey((__bridge SecKeyRef)key));
+        // The header of an RSA key of 2048 bits, which "openssl rsa -pubout" writes too.
+        const uint8_t header[] = { 0x30, 0x82, 0x01, 0x22, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00, 0x03, 0x82, 0x01, 0x0f, 0x00 };
+        NSMutableData *der = [NSMutableData dataWithBytes:header length:sizeof(header)];
+        [der appendData:CFBridgingRelease(SecKeyCopyExternalRepresentation((__bridge SecKeyRef)publicHalf, NULL))];
+        publicKey = [NSString stringWithFormat:@"-----BEGIN PUBLIC KEY-----\n%@\n-----END PUBLIC KEY-----",
+                     [der base64EncodedStringWithOptions:NSDataBase64Encoding64CharacterLineLength | NSDataBase64EncodingEndLineWithLineFeed]];
+        method_setImplementation(class_getInstanceMethod(CodePushConfig.class, @selector(publicKey)), (IMP)configuredPublicKey);
+    }
+    return key;
+}
+
+#pragma mark - Updates
+
+static NSData *utf8(NSString *text)
+{
+    return [text dataUsingEncoding:NSUTF8StringEncoding];
+}
+
+static NSString *hexHash(NSString *text)
+{
+    uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(utf8(text).bytes, (CC_LONG)utf8(text).length, digest);
+    NSMutableString *hex = [NSMutableString new];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+        [hex appendFormat:@"%02x", digest[i]];
+    }
+    return hex;
+}
+
+static Files *update(NSString *bundle)
+{
+    return @{ Bundle: bundle, @"CodePush/assets/logo.png": @"image" };
+}
+
+static Files *with(Files *content, Files *more)
+{
+    NSMutableDictionary *result = [content mutableCopy];
+    [result addEntriesFromDictionary:more];
+    return result;
+}
+
+// The hash as the CLI builds it.
+static NSString *hashOf(Files *content)
+{
+    NSMutableArray *manifest = [NSMutableArray new];
+    for (NSString *path in content) {
+        if (![path isEqualToString:Signature]) {
+            [manifest addObject:[NSString stringWithFormat:@"\"%@:%@\"", path, hexHash(content[path])]];
+        }
+    }
+    [manifest sortUsingSelector:@selector(compare:)];
+    return hexHash([NSString stringWithFormat:@"[%@]", [manifest componentsJoinedByString:@","]]);
+}
+
+static NSString *base64Url(NSData *data)
+{
+    NSString *text = [data base64EncodedStringWithOptions:0];
+    text = [[text stringByReplacingOccurrencesOfString:@"+" withString:@"-"] stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
+    return [text stringByReplacingOccurrencesOfString:@"=" withString:@""];
+}
+
+static Files *signWith(Files *content, NSString *algorithm, NSData *(^signature)(NSData *text))
+{
+    NSString *header = [NSString stringWithFormat:@"{\"alg\":\"%@\",\"typ\":\"JWT\"}", algorithm];
+    NSString *claims = [NSString stringWithFormat:@"{\"claimVersion\":\"1.0.0\",\"contentHash\":\"%@\"}", hashOf(content)];
+    NSString *text = [NSString stringWithFormat:@"%@.%@", base64Url(utf8(header)), base64Url(utf8(claims))];
+    return with(content, @{ Signature: [NSString stringWithFormat:@"%@.%@", text, base64Url(signature(utf8(text)))] });
+}
+
+static Files *sign(Files *content, id key)
+{
+    return signWith(content, @"RS256", ^(NSData *text) {
+        return (NSData *)CFBridgingRelease(SecKeyCreateSignature((__bridge SecKeyRef)key, kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA256, (__bridge CFDataRef)text, NULL));
+    });
+}
+
+static Files *diff(Files *signedContent, NSString *manifest)
+{
+    return with(signedContent, @{ @"hotcodepush.json": manifest });
+}
+
+static void append(NSMutableData *data, uint32_t value, int length)
+{
+    value = CFSwapInt32HostToLittle(value);
+    [data appendBytes:&value length:length];
+}
+
+// A zip file without compression. The links come first, in their order: @[name, target].
+static NSData *zipWithLinks(NSArray<NSArray<NSString *> *> *links, Files *content)
+{
+    NSMutableArray *entries = [links mutableCopy];
+    for (NSString *path in [content.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+        [entries addObject:@[path, content[path]]];
+    }
+    NSMutableData *zip = [NSMutableData new], *directory = [NSMutableData new];
+    [entries enumerateObjectsUsingBlock:^(NSArray<NSString *> *entry, NSUInteger index, BOOL *stop) {
+        NSData *name = utf8(entry[0]), *body = utf8(entry[1]);
+        NSMutableData *common = [NSMutableData new];
+        append(common, 20, 2);
+        append(common, 0, 4);
+        append(common, 0x00210000, 4); // 1 January 1980
+        append(common, (uint32_t)crc32(0, body.bytes, (uInt)body.length), 4);
+        append(common, (uint32_t)body.length, 4);
+        append(common, (uint32_t)body.length, 4);
+        append(common, (uint32_t)name.length, 2);
+        append(common, 0, 2);
+
+        append(directory, 0x02014b50, 4);
+        append(directory, 3 << 8 | 20, 2); // made on Unix
+        [directory appendData:common];
+        append(directory, 0, 4);
+        append(directory, 0, 2);
+        append(directory, (uint32_t)(index < links.count ? 0120777 : 0100644) << 16, 4);
+        append(directory, (uint32_t)zip.length, 4);
+        [directory appendData:name];
+
+        append(zip, 0x04034b50, 4);
+        [zip appendData:common];
+        [zip appendData:name];
+        [zip appendData:body];
+    }];
+    uint32_t start = (uint32_t)zip.length;
+    [zip appendData:directory];
+    append(zip, 0x06054b50, 4);
+    append(zip, 0, 4);
+    append(zip, (uint32_t)entries.count, 2);
+    append(zip, (uint32_t)entries.count, 2);
+    append(zip, (uint32_t)directory.length, 4);
+    append(zip, start, 4);
+    append(zip, 0, 2);
+    return zip;
+}
+
+static NSData *zip(Files *content)
+{
+    return zipWithLinks(@[], content);
+}
+
+#pragma mark - Checks
+
+static NSString *installed;
+
+static void writeFile(NSString *path, NSString *content)
+{
+    [NSFileManager.defaultManager createDirectoryAtPath:file(path).stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    [content writeToFile:file(path) atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+static NSString *json(id object)
+{
+    return [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:object options:0 error:nil] encoding:NSUTF8StringEncoding];
+}
+
+// Runs an update from before, and starts with or without a key.
+static void begin(BOOL hasKey)
+{
+    ourKey();
+    static NSString *key;
+    key = key ?: publicKey;
+    publicKey = hasKey ? key : nil;
+
+    Files *content = with(update(@"installed"), @{ @"CodePush/assets/old.png": @"old" });
+    installed = hashOf(content);
+    for (NSString *path in content) {
+        writeFile([installed stringByAppendingPathComponent:path], content[path]);
+    }
+    NSMutableDictionary *metadata = [package(installed) mutableCopy];
+    metadata[@"bundlePath"] = Bundle;
+    writeFile([installed stringByAppendingPathComponent:@"app.json"], json(metadata));
+    writeFile(@"codepush.json", json(@{ @"currentPackage": installed }));
+}
+
+// Everything on the disk of the library, without following links.
+static NSDictionary *disk(void)
+{
+    NSMutableDictionary *result = [NSMutableDictionary new];
+    for (NSString *path in [NSFileManager.defaultManager enumeratorAtPath:[CodePush getApplicationSupportDirectory]]) {
+        NSString *fullPath = [[CodePush getApplicationSupportDirectory] stringByAppendingPathComponent:path];
+        NSString *type = [NSFileManager.defaultManager attributesOfItemAtPath:fullPath error:nil].fileType;
+        result[path] = [type isEqualToString:NSFileTypeRegular] ? [NSData dataWithContentsOfFile:fullPath] : type;
+    }
+    return result;
+}
+
+static void checkDisk(NSString *name, NSDictionary *before)
+{
+    NSDictionary *after = disk();
+    NSMutableSet *paths = [NSMutableSet setWithArray:[before.allKeys arrayByAddingObjectsFromArray:after.allKeys]];
+    for (NSString *path in paths.copy) {
+        // Without a key the next download removes this folder.
+        BOOL isLeftover = !publicKey && [path hasPrefix:@"CodePush/unzipped"];
+        if (isLeftover || [before[path] isEqual:after[path]]) {
+            [paths removeObject:path];
+        }
+    }
+    CHECK(paths.count == 0, @"%@: changed on the disk: %@", name, paths.allObjects);
+    CHECK([runningBundle() isEqualToString:@"installed"], @"%@: runs %@", name, runningBundle());
+}
+
+static void checkNotInstalled(NSString *name, NSData *body, NSString *hash, BOOL countsAsFailed)
+{
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"CODE_PUSH_FAILED_UPDATES"];
+    NSDictionary *before = disk();
+    serverChunks = @[body];
+    CHECK(download(hash, NO), @"%@: accepted", name);
+    CHECK([CodePush isFailedHash:hash] == countsAsFailed, @"%@: %@", name, countsAsFailed ? @"does not count as failed" : @"counts as failed");
+    checkDisk(name, before);
+}
+
+static void checkRefused(NSString *name, NSData *body, NSString *hash)
+{
+    checkNotInstalled(name, body, hash, YES);
+}
+
+// The release can be good, so the update can install later.
+static void checkDamaged(NSString *name, NSData *body, NSString *hash)
+{
+    checkNotInstalled(name, body, hash, NO);
+}
+
+static void checkAccepted(NSString *name, NSData *body, NSString *hash)
+{
+    serverChunks = @[body];
+    NSError *error = download(hash, NO);
+    CHECK(!error, @"%@: %@", name, error);
+    if (error) {
+        return;
+    }
+    call(^{ [module installUpdate:package(hash) installMode:CodePushInstallModeOnNextRestart minimumBackgroundDuration:0 resolver:ignoreResult rejecter:ignoreError]; });
+    CHECK([runningBundle() isEqualToString:@"new"], @"%@: runs %@", name, runningBundle());
+}
+
+#pragma mark - Signature
+
+TEST(withoutAKeyUnsignedUpdatesAreStillAccepted)
+{
+    begin(NO);
+    checkAccepted(@"plain bundle", utf8(@"new"), OtherHash);
+    begin(NO);
+    checkAccepted(@"zip", zip(update(@"new")), hashOf(update(@"new")));
+}
+
+TEST(signedUpdateIsAccepted)
+{
+    begin(YES);
+    checkAccepted(@"full", zip(sign(update(@"new"), ourKey())), hashOf(update(@"new")));
+}
+
+TEST(signedDiffIsAccepted)
+{
+    begin(YES);
+    Files *content = diff(sign(update(@"new"), ourKey()), @"{\"deletedFiles\":[\"CodePush/assets/old.png\"]}");
+    checkAccepted(@"diff", zip(content), hashOf(update(@"new")));
+}
+
+TEST(diffWithoutDeletedFilesIsAccepted)
+{
+    begin(YES);
+    Files *result = with(update(@"new"), @{ @"CodePush/assets/old.png": @"old" });
+    checkAccepted(@"diff", zip(diff(sign(result, ourKey()), @"{}")), hashOf(result));
+}
+
+TEST(updateThatIsNotAZipIsRefused)
+{
+    begin(YES);
+    checkRefused(@"plain bundle", utf8(@"evil"), OtherHash);
+    NSMutableData *body = [utf8(@"evil();//") mutableCopy];
+    [body appendData:zip(sign(update(@"new"), ourKey()))];
+    checkRefused(@"zip behind other bytes", body, hashOf(update(@"new")));
+}
+
+TEST(updateWithoutAValidSignatureIsRefused)
+{
+    begin(YES);
+    Files *content = update(@"new");
+    checkRefused(@"unsigned", zip(content), hashOf(content));
+    checkRefused(@"signed with another key", zip(sign(content, newKey())), hashOf(content));
+    checkRefused(@"algorithm none", zip(signWith(content, @"none", ^(NSData *text) { return [NSData data]; })), hashOf(content));
+    checkRefused(@"signed with the public key as a password", zip(signWith(content, @"HS256", ^(NSData *text) {
+        NSMutableData *result = [NSMutableData dataWithLength:CC_SHA256_DIGEST_LENGTH];
+        CCHmac(kCCHmacAlgSHA256, utf8(publicKey).bytes, utf8(publicKey).length, text.bytes, text.length, result.mutableBytes);
+        return (NSData *)result;
+    })), hashOf(content));
+}
+
+TEST(changedUpdateIsRefused)
+{
+    begin(YES);
+    Files *content = update(@"new");
+    Files *changed = with(sign(content, ourKey()), @{ Bundle: @"evil" });
+    checkRefused(@"hash of the signed content", zip(changed), hashOf(content));
+    checkRefused(@"hash of the changed content", zip(changed), hashOf(changed));
+    checkRefused(@"diff that keeps an old file", zip(diff(sign(content, ourKey()), @"{\"deletedFiles\":[]}")), hashOf(content));
+}
+
+// The hash leaves these files out, so the signature says nothing about a bundle in there.
+TEST(bundleOutsideTheSignedFilesNeverRuns)
+{
+    for (NSString *folder in @[@"__MACOSX", @".DS_Store", @".codepushrelease", @"CodePush/.DS_Store", @"CodePush/a/.DS_Store", @"CodePush/a/.codepushrelease"]) {
+        begin(YES);
+        Files *content = with(sign(update(@"new"), ourKey()), @{ [folder stringByAppendingPathComponent:@"main.jsbundle"]: @"evil" });
+        NSString *hash = hashOf(update(@"new"));
+        serverChunks = @[zip(content)];
+        if (!download(hash, NO)) {
+            call(^{ [module installUpdate:package(hash) installMode:CodePushInstallModeOnNextRestart minimumBackgroundDuration:0 resolver:ignoreResult rejecter:ignoreError]; });
+        }
+        CHECK(![runningBundle() isEqualToString:@"evil"], @"The bundle in %@ runs", folder);
+    }
+}
+
+// The server names the hash, and the hash is the folder. It must not point into an installed update.
+TEST(hashThatIsAPathIsRefused)
+{
+    begin(YES);
+    NSString *inside = [installed stringByAppendingPathComponent:@"CodePush"];
+    checkRefused(@"zip", zip(@{ @"main.jsbundle": @"evil" }), inside);
+    for (NSString *hash in @[inside, @"..", @"", [OtherHash uppercaseString]]) {
+        checkRefused(hash, utf8(@"evil"), hash);
+    }
+}
+
+TEST(linkInAnUpdateIsRefused)
+{
+    begin(YES);
+    Files *content = sign(update(@"new"), ourKey());
+    NSString *hash = hashOf(update(@"new"));
+    NSArray *chain = @[@[@"a", @"b/.."], @[@"b", @"."]];
+    NSString *target = [NSString stringWithFormat:@"a/%@/%@", installed, Bundle];
+    checkRefused(@"links through one another", zipWithLinks(chain, with(content, @{ target: @"evil" })), hash);
+    checkRefused(@"links to codepush.json", zipWithLinks(chain, with(content, @{ @"a/codepush.json": @"{}" })), hash);
+    checkRefused(@"link that the hash leaves out", zipWithLinks(@[@[@"__MACOSX/l", @"x"]], content), hash);
+}
+
+TEST(entryOutsideTheFolderDoesNotTouchTheInstalledUpdate)
+{
+    begin(YES);
+    NSString *outside = [NSString stringWithFormat:@"../%@/%@", installed, Bundle];
+    checkRefused(@"entry", zip(with(sign(update(@"new"), ourKey()), @{ outside: @"evil" })), hashOf(update(@"new")));
+}
+
+// CodePushVerifyUpdateHash accepts these updates in an app without a key. It says nothing about who made them.
+TEST(hashOptionDoesNotReplaceTheSignature)
+{
+    begin(YES);
+    setOption(@YES);
+    Files *content = update(@"new");
+    checkRefused(@"plain bundle", utf8(@"evil"), hexHash(@"evil"));
+    checkRefused(@"unsigned", zip(content), hashOf(content));
+    checkRefused(@"signed with another key", zip(sign(content, newKey())), hashOf(content));
+    checkAccepted(@"signed", zip(sign(content, ourKey())), hashOf(content));
+}
+
+// The refusal is an error for JavaScript. It must not stop the app, also not at the next try.
+TEST(updateWithoutAHashIsRefused)
+{
+    begin(YES);
+    NSMutableDictionary *withoutHash = [package(OtherHash) mutableCopy];
+    [withoutHash removeObjectForKey:@"packageHash"];
+    NSMutableDictionary *withNull = [package(OtherHash) mutableCopy];
+    withNull[@"packageHash"] = NSNull.null;
+    for (NSDictionary *package in @[withoutHash, withNull, withoutHash, withNull]) {
+        __block NSError *result;
+        call(^{
+            [module downloadUpdate:package notifyProgress:NO resolver:ignoreResult
+                          rejecter:^(NSString *code, NSString *message, NSError *error) { result = error; }];
+        });
+        CHECK([CodePushErrorUtils isCodePushError:result], @"Error: %@", result);
+    }
+    NSArray *failed = [NSUserDefaults.standardUserDefaults arrayForKey:@"CODE_PUSH_FAILED_UPDATES"];
+    CHECK(failed.count == 0, @"There is nothing to remember it by: %@", failed);
+}
+
+#pragma mark - What a refused update leaves
+
+// A folder with app.json counts as an update, for example as the target of a rollback.
+TEST(refusedUpdateLeavesNoMetadataOfItsOwn)
+{
+    Files *content = @{ @"evil.js": @"evil", @"app.json": @"{\"bundlePath\":\"evil.js\"}" };
+    begin(YES);
+    checkRefused(@"with a key", zip(content), OtherHash);
+    begin(NO);
+    serverChunks = @[zip(content)];
+    CHECK(download(OtherHash, NO), @"Accepted without a bundle");
+    CHECK(![NSFileManager.defaultManager fileExistsAtPath:file([OtherHash stringByAppendingPathComponent:@"app.json"])], @"app.json is there");
+}
+
+static NSMutableDictionary *seen;
+
+static BOOL lookAtTheDisk(id self, SEL command, NSString *folder, NSString *hash, NSString *key, NSError **error)
+{
+    for (NSString *path in @[Bundle, @"app.json"]) {
+        seen[path] = @([NSFileManager.defaultManager fileExistsAtPath:[folder stringByAppendingPathComponent:path]]);
+    }
+    return NO;
+}
+
+// Nobody cleans up when the app ends in the middle of the check.
+TEST(noMetadataDuringTheCheck)
+{
+    method_setImplementation(class_getClassMethod(CodePushUpdateUtils.class, @selector(verifyUpdateSignatureFor:expectedHash:withPublicKey:error:)), (IMP)lookAtTheDisk);
+    Files *content = sign(update(@"new"), ourKey());
+    for (Files *body in @[with(content, @{ @"app.json": @"{}" }), diff(content, @"{\"deletedFiles\":[\"CodePush/assets/old.png\"]}")]) {
+        begin(YES);
+        seen = [NSMutableDictionary new];
+        checkRefused(@"update", zip(body), hashOf(update(@"new")));
+        CHECK([seen isEqual:(@{ Bundle: @YES, @"app.json": @NO })], @"During the check: %@", seen);
+    }
+}
+
+// Mostly there is no free space, so the update can install later.
+TEST(updateThatCannotBeUnzippedIsNotAFailedUpdate)
+{
+    begin(YES);
+    // The second header of a file is damaged, so there is one file on the disk when it stops.
+    NSMutableData *body = [zip(sign(update(@"new"), ourKey())) mutableCopy];
+    NSRange second = [body rangeOfData:utf8(@"PK\x03\x04") options:0 range:NSMakeRange(4, body.length - 4)];
+    [body replaceBytesInRange:second withBytes:"XXXX"];
+    checkDamaged(@"damaged zip", body, hashOf(update(@"new")));
+}
+
+TEST(refusedUpdateDoesNotChangeTheWaitingUpdate)
+{
+    if (launchNumber() == 0) {
+        begin(YES);
+        install(@"waiting", CodePushInstallModeOnNextRestart);
+        NSDictionary *record = pendingUpdate(), *before = disk();
+        serverChunks = @[zip(update(@"new"))];
+        CHECK(download(hashOf(update(@"new")), NO), @"The unsigned update was accepted");
+        CHECK([pendingUpdate() isEqual:record], @"Pending: %@", pendingUpdate());
+        CHECK([disk() isEqual:before], @"The disk changed");
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        CHECK([runningBundle() isEqualToString:@"waiting"], @"Runs %@", runningBundle());
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() isEqualToString:@"installed"], @"After the crash runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"waiting"], @"The crash does not count as failed");
+    CHECK([CodePush isFailedHash:hashOf(update(@"new"))], @"The refusal does not count as failed");
+}
+
+// An update with a valid signature that cannot be installed is not a failed update.
+TEST(signedUpdateThatCannotBeInstalledBringsTheWaitingUpdateBack)
+{
+    begin(YES);
+    install(@"waiting", CodePushInstallModeOnNextRestart);
+    NSDictionary *record = pendingUpdate();
+    NSString *hash = hashOf(update(@"new"));
+    serverChunks = @[zip(sign(update(@"new"), ourKey()))];
+    NSError *error = download(hash, NO);
+    CHECK(!error, @"The signed update was refused: %@", error);
+    failInstallPackage();
+    call(^{ [module installUpdate:package(hash) installMode:CodePushInstallModeOnNextRestart minimumBackgroundDuration:0 resolver:ignoreResult rejecter:ignoreError]; });
+    CHECK([pendingUpdate() isEqual:record], @"Pending: %@", pendingUpdate());
+    CHECK([runningBundle() isEqualToString:@"waiting"], @"Runs %@", runningBundle());
+    CHECK(![CodePush isFailedHash:hash], @"The update counts as failed");
+}
+
+#pragma mark - Manifest of a diff update
+
+TEST(diffCannotDeleteOutsideItsOwnFolder)
+{
+    for (NSNumber *hasKey in @[@YES, @NO]) {
+        begin(hasKey.boolValue);
+        for (id name in @[[NSString stringWithFormat:@"../%@/app.json", installed], [@"CodePush/../../" stringByAppendingString:installed], @"../codepush.json", @"", @5]) {
+            NSString *manifest = json(@{ @"deletedFiles": @[@"CodePush/assets/old.png", name] });
+            checkRefused([name description], zip(diff(sign(update(@"new"), ourKey()), manifest)), hashOf(update(@"new")));
+        }
+    }
+}
+
+TEST(diffCannotDeleteThroughALink)
+{
+    begin(NO);
+    NSString *outside = [[CodePush getApplicationSupportDirectory] stringByAppendingPathComponent:@"other"];
+    [NSFileManager.defaultManager createDirectoryAtPath:outside withIntermediateDirectories:YES attributes:nil error:nil];
+    [@"x" writeToFile:[outside stringByAppendingPathComponent:@"file"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [NSFileManager.defaultManager createSymbolicLinkAtPath:file([installed stringByAppendingPathComponent:@"CodePush/link"]) withDestinationPath:@"../../../other" error:nil];
+    checkRefused(@"link", zip(diff(update(@"new"), @"{\"deletedFiles\":[\"CodePush/link/file\"]}")), hashOf(update(@"new")));
+}
+
+// The manifest is not signed. An exception here would stop an app at every start.
+TEST(manifestOfAWrongTypeIsRefused)
+{
+    for (NSNumber *hasKey in @[@YES, @NO]) {
+        begin(hasKey.boolValue);
+        for (NSString *manifest in @[@"{\"deletedFiles\":null}", @"{\"deletedFiles\":5}", @"{\"deletedFiles\":\"a\"}", @"{\"deletedFiles\":{\"a\":1}}", @"[]", @"[\"a\"]"]) {
+            checkRefused([NSString stringWithFormat:@"'%@', key %@", manifest, hasKey], zip(diff(sign(update(@"new"), ourKey()), manifest)), hashOf(update(@"new")));
+        }
+    }
+}
+
+// A damaged download can pass the unzip. A single value counts as damaged too, because NSJSONSerialization does not read it.
+TEST(manifestThatCannotBeReadIsNotAFailedUpdate)
+{
+    for (NSNumber *hasKey in @[@YES, @NO]) {
+        begin(hasKey.boolValue);
+        for (NSString *manifest in @[@"", @"{", @"{\"deletedFiles\":[\"Code\0\0\0\0", @"null", @"5", @"\"a\""]) {
+            checkDamaged([NSString stringWithFormat:@"'%@', key %@", manifest, hasKey], zip(diff(sign(update(@"new"), ourKey()), manifest)), hashOf(update(@"new")));
+        }
+    }
+}

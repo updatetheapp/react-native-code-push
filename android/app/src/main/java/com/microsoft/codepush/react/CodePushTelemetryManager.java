@@ -7,8 +7,12 @@ import com.facebook.react.bridge.Arguments;
 import com.facebook.react.bridge.ReadableMap;
 import com.facebook.react.bridge.WritableMap;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+
+import java.util.HashSet;
+import java.util.Set;
 
 public class CodePushTelemetryManager {
     private SharedPreferences mSettings;
@@ -23,6 +27,17 @@ public class CodePushTelemetryManager {
     private final String PREVIOUS_LABEL_OR_APP_VERSION_KEY = "previousLabelOrAppVersion";
     private final String RETRY_DEPLOYMENT_REPORT_KEY = "CODE_PUSH_RETRY_DEPLOYMENT_REPORT";
     private final String STATUS_KEY = "status";
+    // The server can refuse a report for ever. After a failed report of a rollback the other reports go first,
+    // and after one of those failed, the rollback goes first again.
+    private final String LAST_ROLLBACK_REPORT_FAILED_KEY = "CODE_PUSH_LAST_ROLLBACK_REPORT_FAILED";
+    // In the order of the reports.
+    private final String UNREPORTED_ROLLBACKS_KEY = "CODE_PUSH_UNREPORTED_ROLLBACKS";
+
+    // The start of the app writes the list, the tasks of the module read it and write it.
+    private static final Object sUnreportedRollbacksLock = new Object();
+
+    // JavaScript has the reports of these rollbacks, and did not say yet if they were sent.
+    private final Set<String> mRollbacksInReport = new HashSet<>();
 
     public CodePushTelemetryManager(Context applicationContext) {
         mSettings = applicationContext.getSharedPreferences(CodePushConstants.CODE_PUSH_PREFERENCES, 0);
@@ -76,6 +91,92 @@ public class CodePushTelemetryManager {
         return reportMap;
     }
 
+    // Kept until JavaScript says that the report was sent, also when the process ends before.
+    void saveUnreportedRollback(JSONObject failedPackage) {
+        String packageHash = failedPackage.optString(CodePushConstants.PACKAGE_HASH_KEY);
+        synchronized (sUnreportedRollbacksLock) {
+            JSONArray rollbacks = getUnreportedRollbacksWithout(packageHash);
+            rollbacks.put(failedPackage);
+            saveUnreportedRollbacks(rollbacks);
+            setLastRollbackReportFailed(false);
+            mRollbacksInReport.remove(packageHash);
+        }
+    }
+
+    boolean isUnreportedRollback(String packageHash) {
+        synchronized (sUnreportedRollbacksLock) {
+            return getUnreportedRollbacksWithout(packageHash).length() < getUnreportedRollbacks().length();
+        }
+    }
+
+    boolean didLastRollbackReportFail() {
+        return "true".equals(mSettings.getString(LAST_ROLLBACK_REPORT_FAILED_KEY, null));
+    }
+
+    private void setLastRollbackReportFailed(boolean didFail) {
+        mSettings.edit().putString(LAST_ROLLBACK_REPORT_FAILED_KEY, String.valueOf(didFail)).commit();
+    }
+
+    // Each rollback comes once, until its report failed or the app starts again.
+    WritableMap getNextRollbackReport() {
+        synchronized (sUnreportedRollbacksLock) {
+            JSONArray rollbacks = getUnreportedRollbacks();
+            for (int i = 0; i < rollbacks.length(); i++) {
+                JSONObject rollback = rollbacks.optJSONObject(i);
+                if (rollback != null && mRollbacksInReport.add(rollback.optString(CodePushConstants.PACKAGE_HASH_KEY))) {
+                    return getRollbackReport(CodePushUtils.convertJsonObjectToWritable(rollback));
+                }
+            }
+            return null;
+        }
+    }
+
+    private JSONArray getUnreportedRollbacks() {
+        try {
+            return new JSONArray(mSettings.getString(UNREPORTED_ROLLBACKS_KEY, "[]"));
+        } catch (JSONException e) {
+            CodePushUtils.log(e);
+            return new JSONArray();
+        }
+    }
+
+    private JSONArray getUnreportedRollbacksWithout(String packageHash) {
+        JSONArray rollbacks = getUnreportedRollbacks();
+        JSONArray others = new JSONArray();
+        for (int i = 0; i < rollbacks.length(); i++) {
+            JSONObject rollback = rollbacks.optJSONObject(i);
+            if (rollback != null && !rollback.optString(CodePushConstants.PACKAGE_HASH_KEY).equals(packageHash)) {
+                others.put(rollback);
+            }
+        }
+        return others;
+    }
+
+    private void saveUnreportedRollbacks(JSONArray rollbacks) {
+        mSettings.edit().putString(UNREPORTED_ROLLBACKS_KEY, rollbacks.toString()).commit();
+    }
+
+    private void moveUnreportedRollbackToTheEnd(String packageHash) {
+        JSONArray rollbacks = getUnreportedRollbacks();
+        JSONArray sorted = getUnreportedRollbacksWithout(packageHash);
+        for (int i = 0; i < rollbacks.length(); i++) {
+            JSONObject rollback = rollbacks.optJSONObject(i);
+            if (rollback != null && rollback.optString(CodePushConstants.PACKAGE_HASH_KEY).equals(packageHash)) {
+                sorted.put(rollback);
+            }
+        }
+        saveUnreportedRollbacks(sorted);
+    }
+
+    private String getHashOfRollbackReport(ReadableMap statusReport) {
+        boolean isRollback = statusReport.hasKey(STATUS_KEY)
+                && DEPLOYMENT_FAILED_STATUS.equals(statusReport.getString(STATUS_KEY))
+                && statusReport.hasKey(PACKAGE_KEY);
+        return isRollback
+                ? CodePushUtils.tryGetString(statusReport.getMap(PACKAGE_KEY), CodePushConstants.PACKAGE_HASH_KEY)
+                : null;
+    }
+
     public WritableMap getUpdateReport(WritableMap currentPackage) {
         String currentPackageIdentifier = this.getPackageStatusReportIdentifier(currentPackage);
         String previousStatusReportIdentifier = this.getPreviousStatusReportIdentifier();
@@ -109,8 +210,13 @@ public class CodePushTelemetryManager {
     }
 
     public void recordStatusReported(ReadableMap statusReport) {
-        // We don't need to record rollback reports, so exit early if that's what was specified.
+        // A rollback does not change the last reported version. It only has nothing to report any more.
         if (statusReport.hasKey(STATUS_KEY) && DEPLOYMENT_FAILED_STATUS.equals(statusReport.getString(STATUS_KEY))) {
+            synchronized (sUnreportedRollbacksLock) {
+                String packageHash = getHashOfRollbackReport(statusReport);
+                saveUnreportedRollbacks(getUnreportedRollbacksWithout(packageHash));
+                mRollbacksInReport.remove(packageHash);
+            }
             return;
         }
         
@@ -123,6 +229,18 @@ public class CodePushTelemetryManager {
     }
 
     public void saveStatusReportForRetry(ReadableMap statusReport) {
+        synchronized (sUnreportedRollbacksLock) {
+            String packageHash = getHashOfRollbackReport(statusReport);
+            if (packageHash != null && isUnreportedRollback(packageHash)) {
+                // Still in the list, so it does not take the place of another report.
+                moveUnreportedRollbackToTheEnd(packageHash);
+                setLastRollbackReportFailed(true);
+                mRollbacksInReport.remove(packageHash);
+                return;
+            }
+        }
+
+        setLastRollbackReportFailed(false);
         JSONObject statusReportJSON = CodePushUtils.convertReadableToJsonObject(statusReport);
         mSettings.edit().putString(RETRY_DEPLOYMENT_REPORT_KEY, statusReportJSON.toString()).commit();
     }

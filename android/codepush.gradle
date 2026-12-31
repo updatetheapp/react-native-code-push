@@ -52,10 +52,59 @@ static def findNodeModulePath(baseDir, packageName) {
     return null
 }
 
+/**
+ * Finds the folder of this library. It is the folder of this file, whatever the package is called and wherever a
+ * monorepo puts it. The property nodeModulesPath goes first. An app with its own copy of this file has no
+ * scripts next to it, and then the library is searched in the "node_modules" folders.
+ */
+def findCodePushPath(File ownFolder) {
+    def packageNames = ["react-native-code-push", "@updatetheapp/react-native-code-push"]
+    def candidates = []
+    if (project.hasProperty('nodeModulesPath')) {
+        candidates += packageNames.collect { "${project.nodeModulesPath}/${it}" }
+    }
+    candidates += ownFolder?.path
+    candidates += packageNames.collect { findNodeModulePath(projectDir, it) }
+
+    def codePushPath = candidates.find { it != null && file("$it/scripts/generateBundledResourcesHash.js").exists() }
+    if (codePushPath == null) {
+        throw new GradleException("codepush.gradle cannot find the CodePush library. Set the Gradle property nodeModulesPath to the node_modules folder that has it.")
+    }
+    return codePushPath
+}
+
+def codePushOwnFolder = buildscript.sourceFile?.parentFile?.parentFile
+
 android.buildTypes.each { buildType ->
     // to prevent incorrect long value restoration from strings.xml we need to wrap it with double quotes
     // https://github.com/microsoft/cordova-plugin-code-push/issues/264
     buildType.resValue 'string', "CODE_PUSH_APK_BUILD_TIME", String.format("\"%d\"", System.currentTimeMillis())
+}
+
+// Gradle asks for this value when a build runs, also when it reuses the configuration cache.
+abstract class CodePushBuildTime implements org.gradle.api.provider.ValueSource<String, org.gradle.api.provider.ValueSourceParameters.None> {
+    String obtain() {
+        return String.format("\"%d\"", System.currentTimeMillis())
+    }
+}
+
+// The value above belongs to the configuration, so a reused configuration cache would keep the time of an old build.
+// Then the app does not see that it is a new build, and runs an old update instead of its own bundle.
+// Debuggable variants keep the value above: they have no CodePush, and their resources stay up to date.
+def resValueClass = androidComponents.getClass().classLoader.loadClass("com.android.build.api.variant.ResValue")
+try {
+    androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+        def debuggableVariants = config.debuggableVariants ? config.debuggableVariants.get() : ['debug']
+        if (!debuggableVariants.contains(variant.name)) {
+            variant.resValues.put(variant.makeResValueKey("string", "CODE_PUSH_APK_BUILD_TIME"),
+                    // The class is loaded by name, because an applied script does not always see the Android plugin.
+                    providers.of(CodePushBuildTime) {}.map { resValueClass.getConstructor(String, String).newInstance(it, null) })
+        }
+    }
+} catch (RuntimeException e) {
+    // The Android plugin refuses this when the app applies this file inside its own afterEvaluate.
+    logger.warn("CodePush: apply codepush.gradle outside of afterEvaluate. " +
+            "Otherwise a build that reuses the configuration cache keeps the build time of an old build. Reason: ${e.message}")
 }
 
 afterEvaluate {
@@ -67,12 +116,8 @@ afterEvaluate {
             return;
         }
 
-        def nodeModulesPath;
-        if (project.hasProperty('nodeModulesPath')) {
-            nodeModulesPath = "${project.nodeModulesPath}/react-native-code-push"
-        } else {
-            nodeModulesPath = findNodeModulePath(projectDir, "react-native-code-push")
-        }
+        // Only here, because an app can set nodeModulesPath after the line that applies this file.
+        def codePushPath = findCodePushPath(codePushOwnFolder)
 
         def targetName = variant.name.capitalize()
         def targetPath = variant.dirName
@@ -104,10 +149,20 @@ afterEvaluate {
             generateBundledResourcesHash = tasks.create(
                     name: "generateBundledResourcesHash${targetName}",
                     type: Exec) {
-                commandLine (*nodeExecutableAndArgs, "${nodeModulesPath}/scripts/generateBundledResourcesHash.js", resourcesDir, jsBundleFile, jsBundleDir)
+                commandLine (*nodeExecutableAndArgs, "${codePushPath}/scripts/generateBundledResourcesHash.js", resourcesDir, jsBundleFile, jsBundleDir)
 
                 enabled !debuggableVariants.contains(variant.name) ?: targetName.toLowerCase().contains("release")
+
+                // Without this Gradle does not see the new file, and the APK keeps the hash of the build before.
+                outputs.file("$jsBundleDir/CodePushHash")
+                // The bundle is not an input of this task. With a reused configuration cache Gradle would skip the task
+                // and keep the old hash, so it must always run.
+                outputs.upToDateWhen { false }
             }
+
+            // The saved state of an incremental merge can have a CodePushHash that Gradle does not know, from a build
+            // with an older version of this file. A new input makes Gradle merge once from the start.
+            tasks.findByName("merge${targetName}Assets")?.inputs?.property("codePushHashIsAnOutput", true)
 
             runBefore("merge${targetName}Resources", generateBundledResourcesHash)
             runBefore("merge${targetName}Assets", generateBundledResourcesHash)
@@ -134,14 +189,14 @@ afterEvaluate {
             generateBundledResourcesHash = tasks.create(
                     name: "generateBundledResourcesHash${targetName}",
                     type: Exec) {
-                commandLine (*nodeExecutableAndArgs, "${nodeModulesPath}/scripts/generateBundledResourcesHash.js", resourcesDir, jsBundleFile, jsBundleDir, resourcesMapTempFileName)
+                commandLine (*nodeExecutableAndArgs, "${codePushPath}/scripts/generateBundledResourcesHash.js", resourcesDir, jsBundleFile, jsBundleDir, resourcesMapTempFileName)
             }
 
             // Make this task run right before the bundle task
             def recordFilesBeforeBundleCommand = tasks.create(
                     name: "recordFilesBeforeBundleCommand${targetName}",
                     type: Exec) {
-                commandLine (*nodeExecutableAndArgs, "${nodeModulesPath}/scripts/recordFilesBeforeBundleCommand.js", resourcesDir, resourcesMapTempFileName)
+                commandLine (*nodeExecutableAndArgs, "${codePushPath}/scripts/recordFilesBeforeBundleCommand.js", resourcesDir, resourcesMapTempFileName)
             }
 
             recordFilesBeforeBundleCommand.dependsOn("merge${targetName}Resources")

@@ -8,6 +8,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
 
 public class FileUtils {
@@ -21,7 +22,12 @@ public class FileUtils {
             destDir.mkdir();
         }
 
-        for (File sourceFile : sourceDir.listFiles()) {
+        File[] sourceFiles = sourceDir.listFiles();
+        if (sourceFiles == null) {
+            throw new IOException("Unable to read the folder " + sourceDirectoryPath);
+        }
+
+        for (File sourceFile : sourceFiles) {
             if (sourceFile.isDirectory()) {
                 copyDirectoryContents(
                         CodePushUtils.appendPathComponent(sourceDirectoryPath, sourceFile.getName()),
@@ -71,11 +77,14 @@ public class FileUtils {
     public static void deleteFileOrFolderSilently(File file) {
         if (file.isDirectory()) {
             File[] files = file.listFiles();
-            for (File fileEntry : files) {
-                if (fileEntry.isDirectory()) {
-                    deleteFileOrFolderSilently(fileEntry);
-                } else {
-                    fileEntry.delete();
+            // Null when the folder cannot be read. Then the delete below fails and is logged.
+            if (files != null) {
+                for (File fileEntry : files) {
+                    if (fileEntry.isDirectory()) {
+                        deleteFileOrFolderSilently(fileEntry);
+                    } else {
+                        fileEntry.delete();
+                    }
                 }
             }
         }
@@ -122,17 +131,31 @@ public class FileUtils {
         }
     }
 
-    private static String validateFileName(String fileName, File destinationFolder) throws IOException {
+    static String validateFileName(String fileName, File destinationFolder) throws IOException {
         String destinationFolderCanonicalPath = destinationFolder.getCanonicalPath() + File.separator;
 
         File file = new File(destinationFolderCanonicalPath, fileName);
         String canonicalPath = file.getCanonicalPath();
 
         if (!canonicalPath.startsWith(destinationFolderCanonicalPath)) {
-            throw new IllegalStateException("File is outside extraction target directory.");
+            throw new CodePushInvalidUpdateException("The update was refused. It has a path outside its folder: " + fileName);
         }
 
         return canonicalPath;
+    }
+
+    // unzipFile reads from the start and does not see that the end of the file is missing. The directory of a zip
+    // is at its end. Each file must be in it, because a zip in this zip has a directory of its own.
+    static void checkZipIsWhole(File file) throws IOException {
+        try (ZipFile zipFile = new ZipFile(file);
+             ZipInputStream zipStream = new ZipInputStream(new BufferedInputStream(new FileInputStream(file)))) {
+            ZipEntry entry;
+            while ((entry = zipStream.getNextEntry()) != null) {
+                if (zipFile.getEntry(entry.getName()) == null) {
+                    throw new IOException("The end of the zip is missing: " + entry.getName());
+                }
+            }
+        }
     }
 
     public static void unzipFile(File zipFile, String destination) throws IOException {

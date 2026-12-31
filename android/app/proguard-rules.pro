@@ -19,6 +19,7 @@
 # Invoked via reflection, when setting js bundle.
 -keepclassmembers class com.facebook.react.ReactInstanceManager {
     private final ** mBundleLoader;
+    ** mAttachedReactRoots;
 }
 
 # The same for the New Architecture without a bridge.

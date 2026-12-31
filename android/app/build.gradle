@@ -1,5 +1,11 @@
 apply plugin: "com.android.library"
 
+// Under the scoped name autolinking calls this project ":updatetheapp_react-native-code-push". An app that also has the
+// settings.gradle lines for ":react-native-code-push" then has two projects in this folder. The app uses the first one.
+if (project.path == ":react-native-code-push" && findProject(":updatetheapp_react-native-code-push") != null) {
+    layout.buildDirectory.set(file("build/not-used-by-the-app"))
+}
+
 def DEFAULT_COMPILE_SDK_VERSION = 26
 def DEFAULT_BUILD_TOOLS_VERSION = "26.0.3"
 def DEFAULT_TARGET_SDK_VERSION = 26
@@ -28,6 +34,8 @@ android {
 
     testOptions {
         unitTests.returnDefaultValues = true
+        // The working directory of an Android app. The paths of the bundles are built with it.
+        unitTests.all { workingDir = '/' }
     }
 }
 

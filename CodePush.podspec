@@ -16,6 +16,8 @@ Pod::Spec.new do |s|
   s.library        = 'z'
   s.source_files = 'ios/CodePush/*.{h,m}'
   s.public_header_files = ['ios/CodePush/CodePush.h']
+  # Without this the privacy manifest stays in node_modules and never gets into an app.
+  s.resource_bundles = { 'CodePush_privacy' => ['ios/PrivacyInfo.xcprivacy'] }
 
   # Note: Even though there are copy/pasted versions of some of these dependencies in the repo, 
   # we explicitly let CocoaPods pull in the versions below so all dependencies are resolved and 

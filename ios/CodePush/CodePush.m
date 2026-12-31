@@ -16,8 +16,9 @@
 #endif
 
 #import "CodePush.h"
+#import <objc/runtime.h>
 
-@interface CodePush () <RCTBridgeModule, RCTFrameUpdateObserver>
+@interface CodePush () <RCTBridgeModule>
 @end
 
 @implementation CodePush {
@@ -28,14 +29,15 @@
     CodePushInstallMode _installMode;
     NSTimer *_appSuspendTimer;
 
-    // Used to coordinate the dispatching of download progress events to JS.
-    long long _latestExpectedContentLength;
-    long long _latestReceivedConentLength;
-    BOOL _didUpdateProgress;
-    
     BOOL _allowed;
     BOOL _restartInProgress;
     NSMutableArray *_restartQueue;
+    // This bundle restarts the app to start an installed update.
+    BOOL _isStartingPendingUpdate;
+
+    // The first content is there, or a restart has waited long enough for it, see isFirstScreenStarting.
+    BOOL _isStartOver;
+    BOOL _isWaitLimited;
 }
 
 RCT_EXPORT_MODULE()
@@ -44,6 +46,9 @@ RCT_EXPORT_MODULE()
 
 // These constants represent emitted events
 static NSString *const DownloadProgressEvent = @"CodePushDownloadProgress";
+
+// The network can report progress hundreds of times per second. JS gets at most one event per frame.
+static const NSTimeInterval DownloadProgressInterval = 1.0 / 60;
 
 // These constants represent valid deployment statuses
 static NSString *const DeploymentFailed = @"DeploymentFailed";
@@ -59,7 +64,9 @@ static NSString *const PendingUpdateHashKey = @"hash";
 static NSString *const PendingUpdateIsLoadingKey = @"isLoading";
 static NSString *const PendingUpdateIsInterruptedKey = @"isInterrupted";
 static NSString *const PendingUpdateIsRetriedKey = @"isRetried";
+static NSString *const PendingUpdateConfirmedBeforeLoadingKey = @"confirmedBeforeLoading";
 static NSString *const PendingUpdateStartsWithoutScreenKey = @"startsWithoutScreen";
+static NSString *const PendingUpdateReplacesKey = @"replaces";
 
 // So many starts of an update may end without a screen before they count like a start with one.
 static const NSInteger MaxStartsWithoutScreen = 3;
@@ -92,6 +99,15 @@ static BOOL pendingUpdateWaitsForScreen = NO;
 // by a push message looks the same as a launch by the user, only the notifications after it are different.
 static BOOL sceneWasOnScreen = NO;
 
+// Whether React Native has shown content since the bundle was chosen the last time.
+static BOOL contentDidAppear = NO;
+
+// So long a restart waits for the first content.
+static const NSTimeInterval MaxWaitForFirstScreen = 5;
+
+// After a reload, React Native can keep the old module for some time. It must not restart the new one.
+static __weak CodePush *currentModule;
+
 // These values are used to save the NS bundle, name, extension and subdirectory
 // for the JS bundle in the binary.
 static NSBundle *bundleResourceBundle = nil;
@@ -111,6 +127,12 @@ static NSString *const LatestRollbackCountKey = @"count";
     if (self == [CodePush class]) {
         // Use the mainBundle by default.
         bundleResourceBundle = [NSBundle mainBundle];
+
+        // Not in init: JS can ask for the module when the content is already there.
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(contentDidAppear)
+                                                     name:RCTContentDidAppearNotification
+                                                   object:nil];
     }
 }
 
@@ -180,10 +202,14 @@ static NSString *const LatestRollbackCountKey = @"count";
 
     [self ensureBinaryBundleExists];
 
+    contentDidAppear = NO;
     BOOL isFirstBundleOfLaunch = isAppLaunch;
     isAppLaunch = NO;
     if (isFirstBundleOfLaunch && [self hasScenes]) {
         [self observeScreen];
+    }
+    if (isFirstBundleOfLaunch) {
+        [self repairPendingUpdate];
     }
 
     NSString *logMessageFormat = @"Loading JS bundle from %@";
@@ -193,6 +219,11 @@ static NSString *const LatestRollbackCountKey = @"count";
     NSURL *binaryBundleURL = [self binaryBundleURL];
 
     if (error || !packageFile) {
+        if ([self isBrokenFileError:error]) {
+            // Without this, the install of every later update fails too.
+            CPLog(@"The files of the installed update are broken, removing all updates: %@", error);
+            [self clearUpdates];
+        }
         CPLog(logMessageFormat, binaryBundleURL);
         isRunningBinaryVersion = YES;
         return binaryBundleURL;
@@ -211,7 +242,9 @@ static NSString *const LatestRollbackCountKey = @"count";
 
     if ([[CodePushUpdateUtils modifiedDateStringOfFileAtURL:binaryBundleURL] isEqualToString:packageDate] && ([CodePush isUsingTestConfiguration] ||[binaryAppVersion isEqualToString:packageAppVersion])) {
         if (isFirstBundleOfLaunch) {
-            pendingUpdateWaitsForScreen = [self isStartedWithoutScreen] && [self canStartPendingUpdate];
+            // Only an update that never ran. The starts of the others are counted, because the update can also crash
+            // in the background.
+            pendingUpdateWaitsForScreen = [self isStartedWithoutScreen] && [self isPendingUpdate:nil];
         }
         if (isFirstBundleOfLaunch && !pendingUpdateWaitsForScreen && ![self registerStartOfPendingUpdate]) {
             // The update was rolled back, so choose again.
@@ -240,6 +273,18 @@ static NSString *const LatestRollbackCountKey = @"count";
         isRunningBinaryVersion = YES;
         return binaryBundleURL;
     }
+}
+
+/*
+ * This method returns YES if a file was read, but its content is not text or not JSON. A file that cannot
+ * be read now, for example before the first unlock of the device, can be good.
+ */
++ (BOOL)isBrokenFileError:(NSError *)error
+{
+    return [error.domain isEqualToString:NSCocoaErrorDomain] &&
+        (error.code == NSPropertyListReadCorruptError || // The error of NSJSONSerialization.
+         error.code == NSFileReadCorruptFileError ||
+         error.code == NSFileReadInapplicableStringEncodingError);
 }
 
 + (NSString *)getApplicationSupportDirectory
@@ -294,18 +339,6 @@ static NSString *const LatestRollbackCountKey = @"count";
 
 @synthesize bundleManager = _bundleManager;
 @synthesize methodQueue = _methodQueue;
-@synthesize pauseCallback = _pauseCallback;
-@synthesize paused = _paused;
-
-- (void)setPaused:(BOOL)paused
-{
-    if (_paused != paused) {
-        _paused = paused;
-        if (_pauseCallback) {
-            _pauseCallback();
-        }
-    }
-}
 
 /*
  * This method is used to clear updates that are installed
@@ -364,14 +397,15 @@ static NSString *const LatestRollbackCountKey = @"count";
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
-- (void)dispatchDownloadProgressEvent {
+- (void)dispatchDownloadProgressEvent:(long long)expectedContentLength
+                        receivedBytes:(long long)receivedContentLength {
   // Notify the script-side about the progress
   [self sendEventWithName:DownloadProgressEvent
                      body:@{
                        @"totalBytes" : [NSNumber
-                           numberWithLongLong:_latestExpectedContentLength],
+                           numberWithLongLong:expectedContentLength],
                        @"receivedBytes" : [NSNumber
-                           numberWithLongLong:_latestReceivedConentLength]
+                           numberWithLongLong:receivedContentLength]
                      }];
 }
 
@@ -419,6 +453,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     
     self = [super init];
     if (self) {
+        currentModule = self;
         [self initializeUpdateAfterRestart];
 
         NSNotificationCenter *notificationCenter = [NSNotificationCenter defaultCenter];
@@ -430,9 +465,84 @@ static NSString *const LatestRollbackCountKey = @"count";
                                selector:@selector(loadingUpdateWasResumed)
                                    name:UIApplicationDidBecomeActiveNotification
                                  object:nil];
+        [notificationCenter addObserver:self
+                               selector:@selector(firstScreenDidStart)
+                                   name:RCTContentDidAppearNotification
+                                 object:nil];
+
+        // An update can be installed when the app is already in the background, so the time is needed before.
+        [notificationCenter addObserver:self
+                               selector:@selector(rememberResignTime)
+                                   name:UIApplicationWillResignActiveNotification
+                                 object:nil];
+        if (RCTSharedApplication().applicationState == UIApplicationStateBackground) {
+            [self rememberResignTime];
+        }
     }
 
     return self;
+}
+
+- (void)invalidate
+{
+    // Another reload came first. The new module must not get a restart that waited in this one.
+    [_restartQueue removeAllObjects];
+    // The timer keeps this module alive and would restart the app while the update starts.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self->_appSuspendTimer invalidate];
+        self->_appSuspendTimer = nil;
+    });
+    [super invalidate];
+}
+
++ (void)contentDidAppear
+{
+    contentDidAppear = YES;
+}
+
+/*
+ * In the New Architecture, React Native starts the first screen on other queues after the JS bundle ran.
+ * A reload at this moment takes away the instance that the start still uses, and the app crashes. React Native
+ * does not tell when the start is over. The first content comes after it, but an app can also show nothing
+ * for a long time, so there is a limit.
+ */
+- (BOOL)isFirstScreenStarting
+{
+    if (contentDidAppear || _isStartOver) {
+        return NO;
+    }
+
+    // By name, because newer versions of React Native do not have the bridge of the Old Architecture. The object
+    // that takes its place in the New Architecture is of another class.
+    Class bridgeClass = NSClassFromString(@"RCTBridge");
+    return !bridgeClass || ![object_getClass(super.bridge) isSubclassOfClass:bridgeClass];
+}
+
+// Counts from the restart, because the bundle can still run for a long time after it made this module.
+- (void)limitWaitForFirstScreen
+{
+    if (_isWaitLimited) {
+        return;
+    }
+    _isWaitLimited = YES;
+
+    __weak CodePush *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MaxWaitForFirstScreen * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf firstScreenDidStart];
+    });
+}
+
+- (void)firstScreenDidStart
+{
+    dispatch_async(_methodQueue ?: dispatch_get_main_queue(), ^{
+        if (self != currentModule) {
+            return;
+        }
+        self->_isStartOver = YES;
+        if (self->_allowed && !self->_restartInProgress) {
+            [self runNextQueuedRestart];
+        }
+    });
 }
 
 /*
@@ -445,7 +555,6 @@ static NSString *const LatestRollbackCountKey = @"count";
 #ifdef DEBUG
     [self clearDebugUpdates];
 #endif
-    self.paused = YES;
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
     NSDictionary *pendingUpdate = [preferences objectForKey:PendingUpdateKey];
     if (pendingUpdate) {
@@ -513,6 +622,29 @@ static NSString *const LatestRollbackCountKey = @"count";
 }
 
 /*
+ * The record of a pending update is written before the update becomes the current package. If the app
+ * ended between the two steps, the record belongs to a package that is not installed. Then the record
+ * from before the install is right.
+ */
++ (void)repairPendingUpdate
+{
+    NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+    if (!pendingUpdate) {
+        return;
+    }
+
+    NSError *error;
+    NSString *currentHash = [CodePushPackage getCurrentPackageHash:&error];
+    if (error || [currentHash isEqualToString:pendingUpdate[PendingUpdateHashKey]]) {
+        return;
+    }
+
+    CPLog(@"The app was closed during the install of an update, the update is not installed.");
+    NSDictionary *replacedUpdate = pendingUpdate[PendingUpdateReplacesKey];
+    [self restorePendingUpdate:[currentHash isEqualToString:replacedUpdate[PendingUpdateHashKey]] ? replacedUpdate : nil];
+}
+
+/*
  * This method returns NO if there is no pending update, or if it must be rolled back.
  */
 + (BOOL)canStartPendingUpdate
@@ -553,7 +685,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     }
 
     // This start counts as interrupted until the app is on the screen.
-    if ([self hasScenes] && !sceneWasOnScreen) {
+    if ([self isStartedWithoutScreen] || ([self hasScenes] && !sceneWasOnScreen)) {
         NSInteger starts = [pendingUpdate[PendingUpdateStartsWithoutScreenKey] integerValue];
         pendingUpdate[PendingUpdateIsInterruptedKey] = @YES;
         pendingUpdate[PendingUpdateStartsWithoutScreenKey] = @(starts + 1);
@@ -731,6 +863,10 @@ static NSString *const LatestRollbackCountKey = @"count";
             isAppLaunch = NO;
             pendingUpdateWaitsForScreen = NO;
             [CodePush registerStartOfPendingUpdate];
+            if (RCTSharedApplication().applicationState == UIApplicationStateBackground) {
+                // iOS can end the app at any time now, and no notification comes before it.
+                [CodePush setLoadingUpdateInterrupted:YES];
+            }
 
             // The bundle manager passes the URL to the bridge or, without a bridge, to the React host.
             self.bundleManager.bundleURL = [CodePush bundleURL];
@@ -760,6 +896,8 @@ static NSString *const LatestRollbackCountKey = @"count";
     } else {
         // Write the current package's metadata to the "failed list"
         [self saveFailedUpdate:failedPackage];
+        [self setLatestRollbackInfo:failedPackage[PackageHashKey]];
+        [CodePushTelemetryManager saveRollbackReport:failedPackage];
     }
 
     // Rollback to the previous version and de-register the new update
@@ -774,6 +912,11 @@ static NSString *const LatestRollbackCountKey = @"count";
  */
 + (void)saveFailedUpdate:(NSDictionary *)failedPackage
 {
+    if (![failedPackage[PackageHashKey] isKindOfClass:[NSString class]]) {
+        // The list is searched by hash, so there is nothing to remember. NSNull would stop the app here.
+        return;
+    }
+
     if ([[self class] isFailedHash:[failedPackage objectForKey:PackageHashKey]]) {
         return;
     }
@@ -805,6 +948,25 @@ static NSString *const LatestRollbackCountKey = @"count";
 }
 
 /*
+ * After notifyAppReady, JS does not see the waiting update as pending any more. Otherwise the next sync would
+ * return UPDATE_INSTALLED again, and an app can reload on that. A restart and the rollback still use the record.
+ */
++ (void)hidePendingUpdate
+{
+    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+    NSMutableDictionary *pendingUpdate = [[preferences objectForKey:PendingUpdateKey] mutableCopy];
+    pendingUpdate[PendingUpdateConfirmedBeforeLoadingKey] = @YES;
+    [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
+    [preferences synchronize];
+}
+
++ (BOOL)isPendingUpdateHidden
+{
+    NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+    return [pendingUpdate[PendingUpdateConfirmedBeforeLoadingKey] boolValue];
+}
+
+/*
  * This method is used to register the fact that a pending
  * update succeeded and therefore can be removed.
  */
@@ -815,6 +977,18 @@ static NSString *const LatestRollbackCountKey = @"count";
     [preferences synchronize];
 }
 
++ (void)restorePendingUpdate:(NSDictionary *)pendingUpdate
+{
+    if (!pendingUpdate) {
+        [self removePendingUpdate];
+        return;
+    }
+
+    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+    [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
+    [preferences synchronize];
+}
+
 /*
  * When an update is installed whose mode isn't IMMEDIATE, this method
  * can be called to store the pending update's metadata (e.g. packageHash)
@@ -822,6 +996,7 @@ static NSString *const LatestRollbackCountKey = @"count";
  */
 - (void)savePendingUpdate:(NSString *)packageHash
                 isLoading:(BOOL)isLoading
+                 replaces:(NSDictionary *)replacedUpdate
 {
     // This update does not run yet, so its start must not be registered when the app becomes active.
     pendingUpdateWaitsForScreen = NO;
@@ -831,7 +1006,8 @@ static NSString *const LatestRollbackCountKey = @"count";
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
     NSDictionary *pendingUpdate = [[NSDictionary alloc] initWithObjectsAndKeys:
                                    packageHash,PendingUpdateHashKey,
-                                   [NSNumber numberWithBool:isLoading],PendingUpdateIsLoadingKey, nil];
+                                   [NSNumber numberWithBool:isLoading],PendingUpdateIsLoadingKey,
+                                   replacedUpdate,PendingUpdateReplacesKey, nil];
 
     [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
     [preferences synchronize];
@@ -842,9 +1018,9 @@ static NSString *const LatestRollbackCountKey = @"count";
 }
 
 // Determine how long the app was in the background
-- (int)getDurationInBackground
+- (NSTimeInterval)getDurationInBackground
 {
-    int duration = 0;
+    NSTimeInterval duration = 0;
     if (_lastResignedDate) {
         duration = [[NSDate date] timeIntervalSinceDate:_lastResignedDate];
     }
@@ -854,12 +1030,19 @@ static NSString *const LatestRollbackCountKey = @"count";
 
 #pragma mark - Application lifecycle event handlers
 
+- (void)rememberResignTime
+{
+    // Save the current time so that when the app is later
+    // resumed, we can detect how long it was in the background.
+    _lastResignedDate = [NSDate date];
+}
+
 // These three handlers will only be registered when there is
 // a resume-based update still pending installation.
 - (void)applicationDidBecomeActive
 {
     if (_installMode == CodePushInstallModeOnNextSuspend) {
-        int durationInBackground = [self getDurationInBackground];
+        NSTimeInterval durationInBackground = [self getDurationInBackground];
         // We shouldn't use loadBundle in this case, because _appSuspendTimer will call loadBundleOnTick.
         // We should cancel timer for _appSuspendTimer because otherwise, we would call loadBundle two times.
         if (durationInBackground < _minimumBackgroundDuration) {
@@ -872,7 +1055,7 @@ static NSString *const LatestRollbackCountKey = @"count";
 - (void)applicationWillEnterForeground
 {
     if (_installMode == CodePushInstallModeOnNextResume) {
-        int durationInBackground = [self getDurationInBackground];
+        NSTimeInterval durationInBackground = [self getDurationInBackground];
         if (durationInBackground >= _minimumBackgroundDuration) {
             [self restartAppInternal:NO];
         }
@@ -881,12 +1064,14 @@ static NSString *const LatestRollbackCountKey = @"count";
 
 - (void)applicationWillResignActive
 {
-    // Save the current time so that when the app is later
-    // resumed, we can detect how long it was in the background.
-    _lastResignedDate = [NSDate date];
+    [self startSuspendTimerWithDelay:_minimumBackgroundDuration];
+}
 
+- (void)startSuspendTimerWithDelay:(NSTimeInterval)delay
+{
     if (_installMode == CodePushInstallModeOnNextSuspend && [[self class] isPendingUpdate:nil]) {
-        _appSuspendTimer = [NSTimer scheduledTimerWithTimeInterval:_minimumBackgroundDuration
+        [_appSuspendTimer invalidate];
+        _appSuspendTimer = [NSTimer scheduledTimerWithTimeInterval:delay
                                                          target:self
                                                        selector:@selector(loadBundleOnTick:)
                                                        userInfo:nil
@@ -894,8 +1079,20 @@ static NSString *const LatestRollbackCountKey = @"count";
     }
 }
 
+/*
+ * The app can already be in the background when the update is installed. Then only the rest of the time is left.
+ */
+- (void)startSuspendTimerInBackground
+{
+    if (RCTSharedApplication().applicationState == UIApplicationStateBackground) {
+        [self startSuspendTimerWithDelay:MAX(0, _minimumBackgroundDuration - [self getDurationInBackground])];
+    }
+}
+
 -(void)loadBundleOnTick:(NSTimer *)timer {
-    [self restartAppInternal:NO];
+    // Something else can reload the app before the timer fires. Then the update is already loading, and a
+    // second restart would roll it back.
+    [self restartAppInternal:YES];
 }
 
 #pragma mark - JavaScript-exported module methods (Public)
@@ -915,12 +1112,10 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
                                 forKey:BinaryBundleDateKey];
     }
 
-    if (notifyProgress) {
-        // Set up and unpause the frame observer so that it can emit
-        // progress events every frame if the progress is updated.
-        _didUpdateProgress = NO;
-        self.paused = NO;
-    }
+    // The time is measured here, because in the New Architecture React Native does not call a frame observer.
+    // All callbacks run on the method queue.
+    __block CFAbsoluteTime lastProgressTime = 0;
+    __block dispatch_block_t waitingProgressEvent = nil;
 
     NSString * publicKey = [[CodePushConfig current] publicKey];
 
@@ -931,21 +1126,28 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
         operationQueue:_methodQueue
         // The download is progressing forward
         progressCallback:^(long long expectedContentLength, long long receivedContentLength) {
-            // Update the download progress so that the frame observer can notify the JS side
-            _latestExpectedContentLength = expectedContentLength;
-            _latestReceivedConentLength = receivedContentLength;
-            _didUpdateProgress = YES;
-
-            // If the download is completed, stop observing frame
-            // updates and synchronously send the last event.
-            if (expectedContentLength == receivedContentLength) {
-                _didUpdateProgress = NO;
-                self.paused = YES;
-                [self dispatchDownloadProgressEvent];
+            dispatch_block_t progressEvent = ^{
+                [self dispatchDownloadProgressEvent:expectedContentLength receivedBytes:receivedContentLength];
+            };
+            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+            BOOL isCompleted = expectedContentLength == receivedContentLength;
+            // The clock of the device can be set back during a download.
+            BOOL isNextFrame = fabs(now - lastProgressTime) >= DownloadProgressInterval;
+            if (isCompleted || (notifyProgress && isNextFrame)) {
+                lastProgressTime = now;
+                waitingProgressEvent = nil;
+                progressEvent();
+            } else if (notifyProgress) {
+                waitingProgressEvent = progressEvent;
             }
         }
         // The download completed
         doneCallback:^{
+            // Without a known length no event is the completed one, so the last one can still wait.
+            if (waitingProgressEvent) {
+                waitingProgressEvent();
+            }
+
             NSError *err;
             NSDictionary *newPackage = [CodePushPackage getPackage:mutableUpdatePackage[PackageHashKey] error:&err];
 
@@ -959,10 +1161,6 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
             if ([CodePushErrorUtils isCodePushError:err]) {
                 [CodePush saveFailedUpdate:mutableUpdatePackage];
             }
-
-            // Stop observing frame updates if the download fails.
-            _didUpdateProgress = NO;
-            self.paused = YES;
             reject([NSString stringWithFormat: @"%lu", (long)err.code], err.localizedDescription, err);
         }];
 }
@@ -977,18 +1175,30 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
         CPLog(@"Restart request queued until restarts are re-allowed.");
         [_restartQueue addObject:@(onlyIfUpdateIsPending)];
         return;
+    } else if ([self isFirstScreenStarting]) {
+        CPLog(@"Restart request queued until the first screen has started.");
+        [_restartQueue addObject:@(onlyIfUpdateIsPending)];
+        [self limitWaitForFirstScreen];
+        return;
     }
 
     _restartInProgress = YES;
-    if (!onlyIfUpdateIsPending || [[self class] isPendingUpdate:nil]) {
+    BOOL isUpdatePending = [[self class] isPendingUpdate:nil];
+    if (!onlyIfUpdateIsPending || isUpdatePending) {
+        _isStartingPendingUpdate = isUpdatePending;
         [self loadBundle];
         CPLog(@"Restarting app.");
         return;
     }
 
     _restartInProgress = NO;
+    [self runNextQueuedRestart];
+}
+
+- (void)runNextQueuedRestart
+{
     if ([_restartQueue count] > 0) {
-        BOOL buf = [_restartQueue valueForKey: @"@firstObject"];
+        BOOL buf = [_restartQueue.firstObject boolValue];
         [_restartQueue removeObjectAtIndex:0];
         [self restartAppInternal:buf];
     }
@@ -1051,7 +1261,8 @@ RCT_EXPORT_METHOD(getUpdateMetadata:(CodePushUpdateState)updateState
     }
 
     // We have a CodePush update, so let's see if it's currently in a pending state.
-    BOOL currentUpdateIsPending = [[self class] isPendingUpdate:[package objectForKey:PackageHashKey]];
+    BOOL currentUpdateIsPending = [[self class] isPendingUpdate:[package objectForKey:PackageHashKey]] &&
+                                  ![[self class] isPendingUpdateHidden];
 
     if (updateState == CodePushUpdateStatePending && !currentUpdateIsPending) {
         // The caller wanted a pending update
@@ -1088,16 +1299,29 @@ RCT_EXPORT_METHOD(installUpdate:(NSDictionary*)updatePackage
                        resolver:(RCTPromiseResolveBlock)resolve
                        rejecter:(RCTPromiseRejectBlock)reject)
 {
+    BOOL removePendingUpdate = [[self class] isPendingUpdate:nil];
+    BOOL didWaitForScreen = pendingUpdateWaitsForScreen;
+    NSDictionary *replacedUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+
+    // The record comes first. Without it, an update that is broken would never be rolled back
+    // if the app ends right after the update became the current package.
+    [self savePendingUpdate:updatePackage[PackageHashKey]
+                  isLoading:NO
+                   replaces:replacedUpdate];
+
     NSError *error;
     [CodePushPackage installPackage:updatePackage
-                removePendingUpdate:[[self class] isPendingUpdate:nil]
+                removePendingUpdate:removePendingUpdate
                               error:&error];
 
     if (error) {
+        [CodePush restorePendingUpdate:replacedUpdate];
+        pendingUpdateWaitsForScreen = didWaitForScreen;
         reject([NSString stringWithFormat: @"%lu", (long)error.code], error.localizedDescription, error);
     } else {
         [self savePendingUpdate:updatePackage[PackageHashKey]
-                      isLoading:NO];
+                      isLoading:NO
+                       replaces:nil];
 
         _installMode = installMode;
         if (_installMode == CodePushInstallModeOnNextResume || _installMode == CodePushInstallModeOnNextSuspend) {
@@ -1126,6 +1350,13 @@ RCT_EXPORT_METHOD(installUpdate:(NSDictionary*)updatePackage
             }
         }
 
+        dispatch_async(dispatch_get_main_queue(), ^{
+            // A timer of an earlier install must not restart the app, only the mode of the last install counts.
+            [self->_appSuspendTimer invalidate];
+            self->_appSuspendTimer = nil;
+            [self startSuspendTimerInBackground];
+        });
+
         // Signal to JS that the update has been applied.
         resolve(nil);
     }
@@ -1147,7 +1378,10 @@ RCT_EXPORT_METHOD(setLatestRollbackInfo:(NSString *)packageHash
                   resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
 {
-    [[self class] setLatestRollbackInfo:packageHash];
+    // JS calls this for every attempt to send the report. A saved rollback was counted when it happened.
+    if (![CodePushTelemetryManager hasSavedRollbackReport:packageHash]) {
+        [[self class] setLatestRollbackInfo:packageHash];
+    }
     resolve(nil);
 }
 
@@ -1182,7 +1416,20 @@ RCT_EXPORT_METHOD(isFirstRun:(NSString *)packageHash
 RCT_EXPORT_METHOD(notifyApplicationReady:(RCTPromiseResolveBlock)resolve
                                 rejecter:(RCTPromiseRejectBlock)reject)
 {
-    [CodePush removePendingUpdate];
+    // The restart runs on the main queue. Until this bundle is gone, it can still call this method, also when the
+    // record already says that the update is loading.
+    if (_isStartingPendingUpdate) {
+        resolve(nil);
+        return;
+    }
+
+    // If the installed update waits for the next restart, the bundle before it calls this. It cannot
+    // confirm an update that did not run yet, because that would switch off the rollback for it.
+    if ([CodePush isPendingUpdate:nil]) {
+        [CodePush hidePendingUpdate];
+    } else {
+        [CodePush removePendingUpdate];
+    }
     resolve(nil);
 }
 
@@ -1194,9 +1441,7 @@ RCT_EXPORT_METHOD(allow:(RCTPromiseResolveBlock)resolve
 
     if ([_restartQueue count] > 0) {
         CPLog(@"Executing pending restart.");
-        BOOL buf = [_restartQueue valueForKey: @"@firstObject"];
-        [_restartQueue removeObjectAtIndex:0];
-        [self restartAppInternal:buf];
+        [self runNextQueuedRestart];
     }
 
     resolve(nil);
@@ -1261,37 +1506,30 @@ RCT_EXPORT_METHOD(downloadAndReplaceCurrentBundle:(NSString *)remoteBundleUrl)
 RCT_EXPORT_METHOD(getNewStatusReport:(RCTPromiseResolveBlock)resolve
                             rejecter:(RCTPromiseRejectBlock)reject)
 {
-    if (needToReportRollback) {
-        needToReportRollback = NO;
-        NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-        NSMutableArray *failedUpdates = [preferences objectForKey:FailedUpdatesKey];
-        if (failedUpdates) {
-            NSDictionary *lastFailedPackage = [failedUpdates lastObject];
-            if (lastFailedPackage) {
-                resolve([CodePushTelemetryManager getRollbackReport:lastFailedPackage]);
-                return;
-            }
-        }
-    } else if (_isFirstRunAfterUpdate) {
+    // The first run of an update is known only in this launch, so it comes before a rollback of an earlier launch.
+    BOOL isRollbackFirst = needToReportRollback ||
+                           (!_isFirstRunAfterUpdate && ![CodePushTelemetryManager didLastRollbackReportFail]);
+    needToReportRollback = NO;
+
+    NSDictionary *report = isRollbackFirst ? [CodePushTelemetryManager getSavedRollbackReport] : nil;
+    report = report ?: [self getReportOfRunningVersion];
+    if (!report && !_isFirstRunAfterUpdate) {
+        report = [CodePushTelemetryManager getSavedRollbackReport];
+    }
+    resolve(report);
+}
+
+- (NSDictionary *)getReportOfRunningVersion
+{
+    if (_isFirstRunAfterUpdate) {
         NSError *error;
         NSDictionary *currentPackage = [CodePushPackage getCurrentPackage:&error];
-        if (!error && currentPackage) {
-            resolve([CodePushTelemetryManager getUpdateReport:currentPackage]);
-            return;
-        }
-    } else if (isRunningBinaryVersion) {
-        NSString *appVersion = [[CodePushConfig current] appVersion];
-        resolve([CodePushTelemetryManager getBinaryUpdateReport:appVersion]);
-        return;
-    } else {
-        NSDictionary *retryStatusReport = [CodePushTelemetryManager getRetryStatusReport];
-        if (retryStatusReport) {
-            resolve(retryStatusReport);
-            return;
-        }
+        return !error && currentPackage ? [CodePushTelemetryManager getUpdateReport:currentPackage] : nil;
     }
-
-    resolve(nil);
+    if (isRunningBinaryVersion) {
+        return [CodePushTelemetryManager getBinaryUpdateReport:[[CodePushConfig current] appVersion]];
+    }
+    return [CodePushTelemetryManager getRetryStatusReport];
 }
 
 RCT_EXPORT_METHOD(recordStatusReported:(NSDictionary *)statusReport)
@@ -1302,18 +1540,6 @@ RCT_EXPORT_METHOD(recordStatusReported:(NSDictionary *)statusReport)
 RCT_EXPORT_METHOD(saveStatusReportForRetry:(NSDictionary *)statusReport)
 {
     [CodePushTelemetryManager saveStatusReportForRetry:statusReport];
-}
-
-#pragma mark - RCTFrameUpdateObserver Methods
-
-- (void)didUpdateFrame:(RCTFrameUpdate *)update
-{
-    if (!_didUpdateProgress) {
-        return;
-    }
-
-    [self dispatchDownloadProgressEvent];
-    _didUpdateProgress = NO;
 }
 
 @end

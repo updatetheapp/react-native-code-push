@@ -13,12 +13,20 @@ import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 
 import javax.net.ssl.HttpsURLConnection;
 
 public class CodePushUpdateManager {
 
+    // Held while the record of the pending update and the current package do not fit together.
+    static final Object sInstallLock = new Object();
+
     private String mDocumentsDirectory;
+    private boolean mVerifyUpdateHash = false;
+
+    // Not private, so that a test does not wait a minute.
+    int mDownloadTimeoutMillis = CodePushConstants.DOWNLOAD_TIMEOUT_MILLIS;
 
     public CodePushUpdateManager(String documentsDirectory) {
         mDocumentsDirectory = documentsDirectory;
@@ -143,10 +151,70 @@ public class CodePushUpdateManager {
         }
     }
 
+    void setVerifyUpdateHash(boolean verifyUpdateHash) {
+        mVerifyUpdateHash = verifyUpdateHash;
+    }
+
+    // Some servers and older versions of the CLI send another hash, so by default the update is only logged.
+    private void checkHashOfFullUpdate(Runnable check) {
+        try {
+            check.run();
+        } catch (RuntimeException e) {
+            if (mVerifyUpdateHash) {
+                throw e;
+            }
+            CodePushUtils.log(e);
+            CodePushUtils.log("The hash of the update does not match its content. The update is installed, because CodePushVerifyUpdateHash is off.");
+        }
+    }
+
+    // The hash becomes the name of a folder next to the other updates, and an old folder with this name is
+    // deleted before the download. So it must be one name, and none that the library uses there itself.
+    // Every other format is allowed, because not all servers use the hash of the CLI.
+    private static boolean isUsablePackageHash(Object packageHash) {
+        return packageHash instanceof String
+                && !((String) packageHash).contains("/")
+                && !((String) packageHash).contains("\0")
+                // FileUtils.writeStringToFile writes the status file under the name with ".new" first.
+                && !Arrays.asList("", ".", "..", CodePushConstants.STATUS_FILE, CodePushConstants.STATUS_FILE + ".new",
+                        CodePushConstants.DOWNLOAD_FILE_NAME, CodePushConstants.UNZIPPED_FOLDER_NAME).contains(packageHash);
+    }
+
     public void downloadPackage(JSONObject updatePackage, String expectedBundleFileName,
                                 DownloadProgressCallback progressCallback,
                                 String stringPublicKey) throws IOException {
-        String newUpdateHash = updatePackage.optString(CodePushConstants.PACKAGE_HASH_KEY, null);
+        if (stringPublicKey == null) {
+            downloadAndCheckPackage(updatePackage, expectedBundleFileName, progressCallback, null);
+            return;
+        }
+
+        // The hash comes from the server and names the folder, so it must not lead into another update.
+        String newUpdateHash = updatePackage.optString(CodePushConstants.PACKAGE_HASH_KEY, "");
+        if (!CodePushUpdateUtils.isContentHash(newUpdateHash)) {
+            throw new CodePushInvalidUpdateException("The update was refused. Public key was provided but \"" + newUpdateHash + "\" is not the hash of a signed update.");
+        }
+
+        try {
+            downloadAndCheckPackage(updatePackage, expectedBundleFileName, progressCallback, stringPublicKey);
+        } catch (IOException | RuntimeException e) {
+            // Nothing of an update that was not verified may stay on the disk.
+            FileUtils.deleteDirectoryAtPath(getPackageFolderPath(newUpdateHash));
+            FileUtils.deleteDirectoryAtPath(getUnzippedFolderPath());
+            FileUtils.deleteDirectoryAtPath(getDownloadFilePath());
+            throw e;
+        }
+    }
+
+    private void downloadAndCheckPackage(JSONObject updatePackage, String expectedBundleFileName,
+                                         DownloadProgressCallback progressCallback,
+                                         String stringPublicKey) throws IOException {
+        Object packageHash = updatePackage.opt(CodePushConstants.PACKAGE_HASH_KEY);
+        if (!isUsablePackageHash(packageHash)) {
+            // Not a CodePushInvalidUpdateException, because that one puts the update on the list of failed updates.
+            throw new CodePushUnknownException("The update has no usable packageHash: " + packageHash);
+        }
+
+        String newUpdateHash = (String) packageHash;
         String newUpdateFolderPath = getPackageFolderPath(newUpdateHash);
         String newUpdateMetadataPath = CodePushUtils.appendPathComponent(newUpdateFolderPath, CodePushConstants.PACKAGE_FILE_NAME);
         if (FileUtils.fileAtPathExists(newUpdateFolderPath)) {
@@ -162,6 +230,7 @@ public class CodePushUpdateManager {
         BufferedOutputStream bout = null;
         File downloadFile = null;
         boolean isZip = false;
+        boolean isLengthUnknown = false;
 
         // Download the file while checking if it is a zip and notifying client of progress.
         try {
@@ -177,6 +246,9 @@ public class CodePushUpdateManager {
                 }
             }
 
+            // Without a limit a dead connection keeps sync() busy until the process ends.
+            connection.setConnectTimeout(mDownloadTimeoutMillis);
+            connection.setReadTimeout(mDownloadTimeoutMillis);
             connection.setRequestProperty("Accept-Encoding", "identity");
             bin = new BufferedInputStream(connection.getInputStream());
 
@@ -209,11 +281,16 @@ public class CodePushUpdateManager {
                 progressCallback.call(new DownloadProgress(totalBytes, receivedBytes));
             }
 
-            if (totalBytes != receivedBytes) {
+            // The length is -1 when the server or a proxy does not send it.
+            if (totalBytes >= 0 && totalBytes != receivedBytes) {
                 throw new CodePushUnknownException("Received " + receivedBytes + " bytes, expected " + totalBytes);
             }
 
             isZip = ByteBuffer.wrap(header).getInt() == 0x504b0304;
+            isLengthUnknown = totalBytes < 0;
+            if (isLengthUnknown && receivedBytes < header.length) {
+                throw new IOException("The download ended after " + receivedBytes + " bytes.");
+            }
         } catch (MalformedURLException e) {
             throw new CodePushMalformedDataException(downloadUrlString, e);
         } finally {
@@ -228,6 +305,10 @@ public class CodePushUpdateManager {
         }
 
         if (isZip) {
+            if (isLengthUnknown) {
+                FileUtils.checkZipIsWhole(downloadFile);
+            }
+
             // Unzip the downloaded file and then delete the zip
             String unzippedFolderPath = getUnzippedFolderPath();
             FileUtils.unzipFile(downloadFile, unzippedFolderPath);
@@ -244,6 +325,16 @@ public class CodePushUpdateManager {
                 diffManifestFile.delete();
             }
 
+            // A folder with metadata counts as an update. So remove what the update brought. Its own metadata
+            // is written after all checks. A diff update started as a copy of the running update, so until here
+            // it had the metadata of that one, with the content of that one.
+            for (String folderPath : new String[]{unzippedFolderPath, newUpdateFolderPath}) {
+                File metadataFile = new File(folderPath, CodePushConstants.PACKAGE_FILE_NAME);
+                if (metadataFile.exists()) {
+                    metadataFile.delete();
+                }
+            }
+
             FileUtils.copyDirectoryContents(unzippedFolderPath, newUpdateFolderPath);
             FileUtils.deleteFileAtPathSilently(unzippedFolderPath);
 
@@ -254,11 +345,6 @@ public class CodePushUpdateManager {
             if (relativeBundlePath == null) {
                 throw new CodePushInvalidUpdateException("Update is invalid - A JS bundle file named \"" + expectedBundleFileName + "\" could not be found within the downloaded contents. Please check that you are releasing your CodePush updates using the exact same JS bundle file name that was shipped with your app's binary.");
             } else {
-                if (FileUtils.fileAtPathExists(newUpdateMetadataPath)) {
-                    File metadataFileFromOldUpdate = new File(newUpdateMetadataPath);
-                    metadataFileFromOldUpdate.delete();
-                }
-
                 if (isDiffUpdate) {
                     CodePushUtils.log("Applying diff update.");
                 } else {
@@ -274,6 +360,7 @@ public class CodePushUpdateManager {
                     if (isSignatureAppearedInBundle) {
                         CodePushUpdateUtils.verifyFolderHash(newUpdateFolderPath, newUpdateHash);
                         CodePushUpdateUtils.verifyUpdateSignature(newUpdateFolderPath, newUpdateHash, stringPublicKey);
+                        CodePushUpdateUtils.verifyBundleIsSigned(relativeBundlePath);
                     } else {
                         throw new CodePushInvalidUpdateException(
                                 "Error! Public key was provided but there is no JWT signature within app bundle to verify. " +
@@ -292,13 +379,20 @@ public class CodePushUpdateManager {
                     } else {
                         if (isDiffUpdate) {
                             CodePushUpdateUtils.verifyFolderHash(newUpdateFolderPath, newUpdateHash);
+                        } else {
+                            checkHashOfFullUpdate(() -> CodePushUpdateUtils.verifyFolderHash(newUpdateFolderPath, newUpdateHash));
                         }
                     }
                 }
 
                 CodePushUtils.setJSONValueForKey(updatePackage, CodePushConstants.RELATIVE_BUNDLE_PATH_KEY, relativeBundlePath);
             }
+        } else if (stringPublicKey != null) {
+            throw new CodePushInvalidUpdateException("The update was refused. Public key was provided but the update is not a zip file, so it has no signature to verify.");
         } else {
+            String downloadFilePath = downloadFile.getPath();
+            checkHashOfFullUpdate(() -> CodePushUpdateUtils.verifyFileHash(downloadFilePath, newUpdateHash));
+
             // File is a jsbundle, move it to a folder with the packageHash as its name
             FileUtils.moveFile(downloadFile, newUpdateFolderPath, expectedBundleFileName);
         }
