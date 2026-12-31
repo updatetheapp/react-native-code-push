@@ -38,7 +38,7 @@ To run them in an app of your own:
    npm install react-native-code-push@file:/path/to/your/clone
    ```
 
-2. Add the two lines for `android/settings.gradle` from the [Android setup](https://docs.updatetheapp.com/guides/library-setup#2-android), step 1.
+2. Add the two lines for `android/settings.gradle` that the [old name](https://docs.updatetheapp.com/guides/library-setup#other-installs) needs.
 3. In the `android` folder of the app, run:
 
    ```sh

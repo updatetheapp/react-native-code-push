@@ -2,38 +2,53 @@
 
 This library in your React Native app loads new JavaScript and images from an update server, without a new build in the store. When an update fails at its start, the app goes back to the version before.
 
-It is a fork of Microsoft's [react-native-code-push](https://github.com/microsoft/react-native-code-push) 9.0.1, which Microsoft no longer maintains. [UTA](https://updatetheapp.com), a hosted update server, maintains it. It speaks the CodePush protocol. Other hosted servers can work too, but we did not test them.
+It is a fork of Microsoft's [react-native-code-push](https://github.com/microsoft/react-native-code-push) 9.0.1, which is archived. The people behind [UTA](https://updatetheapp.com), a hosted update server, maintain it. It speaks the CodePush protocol. We did not test it with other hosted servers.
 
-**All documentation is on [docs.updatetheapp.com](https://docs.updatetheapp.com/guides/library-setup).**
+**The documentation is on [docs.updatetheapp.com](https://docs.updatetheapp.com/guides/library-setup).**
 
-## Is it ready for my app?
+## What was tested
 
-It is a beta, 9.1.0-beta.1, for the New and the old architecture.
+It is a beta, for the New and the old architecture. Release builds with React Native 0.77.3, 0.81 and 0.89.1 installed updates and rolled back a broken one, on Android and an iPhone simulator. [Supported versions](https://docs.updatetheapp.com/guides/supported-versions#react-native-code-push) says which version ran where.
 
-| React Native | Tested on an Android phone and an iPhone simulator |
-|---|---|
-| 0.89.1 | Updates and rollback |
-| 0.81.6 | Updates and rollback, before the npm package was made. Android: only the old architecture |
-| 0.79.7 | The change from 9.0.1 and one update |
-| 0.75.5, 0.76.9, 0.77.3, 0.78.3, 0.80.3, 0.82.1, 0.83.1, 0.85.3 | No app ran. Only the Android code was compiled |
-
-Not tested: a real iPhone, a build from a store, an Expo app. We know of no app that uses it in production yet. A good update can be lost when the app is closed right at its start, on iOS more easily than on Android. See [all tests and limits](https://docs.updatetheapp.com/guides/library-limits).
+Not tested: a real iPhone, a build from a store, an app made with Expo. We know of no app that uses it in production. A good update can be lost when the app ends before the update has reported: [when this happens](https://docs.updatetheapp.com/guides/known-limits#rollback).
 
 ## Install
 
 ```sh
-npm install react-native-code-push@npm:@updatetheapp/react-native-code-push
+npm install @updatetheapp/react-native-code-push
 ```
 
-The part before `@npm:` is the folder name, so imports, Gradle paths and other packages keep working.
-
-**An app with 9.0.1** needs this, `pod install` in `ios` and a new build. It needs the fork from React Native 0.80 on, where 9.0.1 does not build, and better also on 0.75 to 0.79 with the New Architecture. New native files from a React Native upgrade need the CodePush lines again. See [Change from 9.0.1](https://docs.updatetheapp.com/guides/library-upgrade).
+**Your app has Microsoft's library, or a package that needs its name?** [Keep the old name](https://docs.updatetheapp.com/guides/library-setup#other-installs), and read [what changes](https://docs.updatetheapp.com/guides/library-upgrade) first.
 
 ## Set up a new app
 
-1. **Native setup.** Android: two Gradle files and `MainApplication.kt`. iOS: version 15.5, `pod install`, a bridging header and `SceneDelegate.swift`. Steps: [Android](https://docs.updatetheapp.com/guides/library-setup#2-android) and [iOS](https://docs.updatetheapp.com/guides/library-setup#3-ios).
+1. **Android.** Add these lines, as the [Android steps](https://docs.updatetheapp.com/guides/library-setup#2-android) show.
 
-2. **Address and key of your update server.** The key says which updates the app gets. Android and iOS need different ones.
+   ```groovy
+   // android/app/build.gradle, at the end
+   apply from: "../../node_modules/@updatetheapp/react-native-code-push/android/codepush.gradle"
+   ```
+
+   ```kotlin
+   // MainApplication.kt
+   import com.microsoft.codepush.react.CodePush
+   // in getDefaultReactHost(...)
+   jsBundleFilePath = CodePush.getJSBundleFile(),
+   ```
+
+2. **iOS.** Set the lowest version to 15.5 in the `Podfile` and in Xcode, and run `pod install`. The library needs CocoaPods: create a new app of React Native 0.87 or newer with `--skip-spm`. Then add these lines, as the [iOS steps](https://docs.updatetheapp.com/guides/library-setup#3-ios) show.
+
+   ```objective-c
+   // ios/YourApp/YourApp-Bridging-Header.h
+   #import <CodePush/CodePush.h>
+   ```
+
+   ```swift
+   // SceneDelegate.swift or AppDelegate.swift, in bundleURL(), instead of Bundle.main.url(...)
+   CodePush.bundleURL()
+   ```
+
+3. **Address and key of your update server.** Android and iOS need different keys.
 
    ```xml
    <!-- android/app/src/main/res/values/strings.xml -->
@@ -49,17 +64,19 @@ The part before `@npm:` is the folder name, so imports, Gradle paths and other p
    <string>YOUR-IOS-KEY</string>
    ```
 
-   **Without an address, the app asks Microsoft's App Center, which ended CodePush on 2025-03-31.**
+   With another server, put its address here. Its `package_hash` must not contain a `/`.
 
-3. **Wrap the app.**
+   **Without an address, the app asks Microsoft's App Center, which ended CodePush.**
+
+4. **Wrap the app.**
 
    ```javascript
-   import codePush from 'react-native-code-push';
+   import codePush from "@updatetheapp/react-native-code-push";
 
    export default codePush(App);
    ```
 
-   This also reports that an update started well. **If your code neither does this nor calls `codePush.sync()` or `codePush.notifyAppReady()`, the phone goes back to the old version.**
+   This also reports that an update started well. **If your code neither does this nor calls `codePush.sync()` or `codePush.notifyAppReady()` at each start, the phone goes back to the old version.**
 
 Test with a release build. A debug build never shows an update.
 
@@ -67,12 +84,15 @@ Test with a release build. A debug build never shows an update.
 
 | | |
 |---|---|
-| get a first update onto my phone, with UTA | [Set up and publish](https://docs.updatetheapp.com/guides/codepush-cli) |
-| choose when updates show, ask the user, sign updates | [Use the library](https://docs.updatetheapp.com/guides/library-usage) |
+| get a first update onto my phone, with UTA | [Quickstart](https://docs.updatetheapp.com/guides/library-setup) |
+| choose when updates show, or ask the user | [Show updates](https://docs.updatetheapp.com/guides/apply-an-update#codepush) |
+| sign updates | [Code signing](https://docs.updatetheapp.com/guides/code-signing) |
 | look up a function or an option | [API](https://docs.updatetheapp.com/guides/library-api) |
-| find out why an update does not arrive | [A phone does not get the update](https://docs.updatetheapp.com/guides/phone-has-no-update) |
+| find out why an update does not arrive | [Update not showing](https://docs.updatetheapp.com/guides/phone-has-no-update) |
 | repair a build that stops | [The build or a test stops](https://docs.updatetheapp.com/guides/library-setup#the-build-or-a-test-stops) |
-| read the old text, or use Windows (not maintained here) | [Documentation of 9.0.1](https://github.com/updatetheapp/react-native-code-push/tree/v9.0.1#readme) |
+| send the app to a store | [Store requirements](https://docs.updatetheapp.com/guides/store-build#react-native-code-push) |
+| see what changed | [Release notes](https://github.com/updatetheapp/react-native-code-push/blob/master/CHANGELOG.md) |
+| read the old text, or use Windows (not maintained here) | [Documentation of 9.0.1](https://github.com/updatetheapp/react-native-code-push/tree/v9.0.1/docs) |
 
 ## Help
 
