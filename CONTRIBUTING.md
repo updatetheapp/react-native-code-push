@@ -16,7 +16,7 @@ Install the `.tgz` file in your app, under the old name:
 npm install react-native-code-push@file:/path/to/the-file.tgz
 ```
 
-Then run `pod install` in `ios/` and make a new release build. The native setup is on [docs.updatetheapp.com](https://docs.updatetheapp.com/guides/library-setup).
+Then run `pod install` in `ios/` and make a new release build. The native setup is on docs.updatetheapp.com, with [these changes for the old name](https://docs.updatetheapp.com/guides/library-setup#other-installs).
 
 Do not install the folder of the clone itself. npm makes a link to it, and Metro does not find the library through that link.
 
