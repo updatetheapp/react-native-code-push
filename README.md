@@ -8,9 +8,9 @@ It is a fork of Microsoft's [react-native-code-push](https://github.com/microsof
 
 ## What was tested
 
-It is a beta, for the New and the old architecture. Release builds with React Native 0.77.3, 0.81 and 0.89.1 installed updates and rolled back a broken one, on Android and an iPhone simulator. On iOS, 0.81 ran only with an earlier beta. [Supported versions](https://docs.updatetheapp.com/guides/supported-versions#react-native-code-push) has the details.
+It is a beta, for the New and the old architecture. Our team tested release builds with React Native 0.77.3, 0.81 and 0.89.1 on Android and an iPhone simulator, and with 0.89.1 on one real iPhone (iPhone X, iOS 16.7.10). They installed updates and rolled back a broken one. On iOS, 0.81 ran only with an earlier beta. [Supported versions](https://docs.updatetheapp.com/guides/supported-versions#react-native-code-push) has the details.
 
-Not tested: a real iPhone, a build from a store, an app made with Expo. We know of no app that uses it in production. A good update can be lost when the app ends before the update has reported.
+Not tested: a real iPhone with iOS 17 or newer, a build from a store, an app made with Expo. A good update can be lost when the app ends before the update has reported.
 
 ## Install
 
