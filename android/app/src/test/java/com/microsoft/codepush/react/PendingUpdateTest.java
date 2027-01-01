@@ -11,6 +11,8 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.SharedPreferences;
 
+import com.microsoft.codepush.react.ProcessExit.Cause;
+
 import org.junit.Before;
 import org.junit.Test;
 
@@ -31,10 +33,10 @@ public class PendingUpdateTest {
         settings.savePendingUpdate("hash", true);
 
         settings.setLoadingUpdateInterrupted(true);
-        assertTrue(settings.retryInterruptedUpdate(null));
+        assertTrue(settings.retryInterruptedUpdate(Cause.UNKNOWN));
 
         settings.setLoadingUpdateInterrupted(true);
-        assertFalse(settings.retryInterruptedUpdate(null));
+        assertFalse(settings.retryInterruptedUpdate(Cause.UNKNOWN));
     }
 
     @Test
@@ -42,17 +44,17 @@ public class PendingUpdateTest {
         settings.savePendingUpdate("hash", true);
         settings.setLoadingUpdateHadScreen();
 
-        assertFalse(settings.retryInterruptedUpdate(null));
+        assertFalse(settings.retryInterruptedUpdate(Cause.UNKNOWN));
     }
 
     @Test
     public void doesNotRetryAfterACrashDuringTheRetry() {
         settings.savePendingUpdate("hash", true);
         settings.setLoadingUpdateInterrupted(true);
-        settings.retryInterruptedUpdate(null);
+        settings.retryInterruptedUpdate(Cause.UNKNOWN);
         settings.setLoadingUpdateHadScreen();
 
-        assertFalse(settings.retryInterruptedUpdate(null));
+        assertFalse(settings.retryInterruptedUpdate(Cause.UNKNOWN));
     }
 
     @Test
@@ -62,7 +64,7 @@ public class PendingUpdateTest {
         settings.setLoadingUpdateInterrupted(true);
         settings.setLoadingUpdateInterrupted(false);
 
-        assertFalse(settings.retryInterruptedUpdate(null));
+        assertFalse(settings.retryInterruptedUpdate(Cause.UNKNOWN));
     }
 
     @Test
@@ -80,17 +82,17 @@ public class PendingUpdateTest {
     @Test
     public void startsWithoutAScreenAreTriedAgainWhenTheEndOfTheProcessIsUnknown() {
         settings.savePendingUpdate("hash", true);
-        assertTrue(settings.retryInterruptedUpdate(null));
+        assertTrue(settings.retryInterruptedUpdate(Cause.UNKNOWN));
 
         settings.setLoadingUpdateHadScreen();
-        assertFalse(settings.retryInterruptedUpdate(null));
+        assertFalse(settings.retryInterruptedUpdate(Cause.UNKNOWN));
     }
 
     @Test
     public void theNumberOfUnknownStartsWithoutAScreenHasALimit() {
         settings.savePendingUpdate("hash", true);
         int retries = 0;
-        while (retries < 50 && settings.retryInterruptedUpdate(null)) {
+        while (retries < 50 && settings.retryInterruptedUpdate(Cause.UNKNOWN)) {
             retries++;
         }
 
@@ -101,12 +103,12 @@ public class PendingUpdateTest {
     public void givesTheNextUpdateItsOwnRetry() {
         settings.savePendingUpdate("first", true);
         settings.setLoadingUpdateInterrupted(true);
-        settings.retryInterruptedUpdate(null);
+        settings.retryInterruptedUpdate(Cause.UNKNOWN);
 
         settings.savePendingUpdate("second", true);
         settings.setLoadingUpdateInterrupted(true);
 
-        assertTrue(settings.retryInterruptedUpdate(null));
+        assertTrue(settings.retryInterruptedUpdate(Cause.UNKNOWN));
     }
 
     @Test
@@ -116,27 +118,64 @@ public class PendingUpdateTest {
 
         assertTrue(settings.isPendingUpdate("new"));
         assertTrue(settings.isFailedHash("broken"));
-        assertFalse(settings.retryInterruptedUpdate(null));
+        assertFalse(settings.retryInterruptedUpdate(Cause.UNKNOWN));
     }
 
     @Test
-    public void retriesOnceWhenTheAppWasKilledWithoutACrash() {
+    public void anUpdateThatTheUserOrTheSystemEndsStays() {
+        settings.savePendingUpdate("hash", true);
+
+        for (int end = 1; end <= 3; end++) {
+            settings.setLoadingUpdateHadScreen();
+            assertTrue("end " + end, settings.retryInterruptedUpdate(Cause.ENDED_FROM_OUTSIDE));
+        }
+    }
+
+    // A crash handler that kills its own process.
+    @Test
+    public void anEndOnTheScreenWithoutAClearCauseIsRetriedOnce() {
         settings.savePendingUpdate("hash", true);
         settings.setLoadingUpdateHadScreen();
-        assertTrue(settings.retryInterruptedUpdate(false));
+        assertTrue(settings.retryInterruptedUpdate(Cause.UNCLEAR));
 
         settings.setLoadingUpdateHadScreen();
-        assertFalse(settings.retryInterruptedUpdate(false));
+        assertFalse(settings.retryInterruptedUpdate(Cause.UNCLEAR));
+    }
+
+    // Some phones do not report that they ended an app for its memory.
+    @Test
+    public void anEndInTheBackgroundWithoutAClearCauseDoesNotUseUpTheRetry() {
+        settings.savePendingUpdate("hash", true);
+        for (int end = 1; end <= 3; end++) {
+            settings.setLoadingUpdateHadScreen();
+            settings.setLoadingUpdateInterrupted(true);
+            assertTrue("end " + end, settings.retryInterruptedUpdate(Cause.UNCLEAR));
+        }
+
+        settings.setLoadingUpdateHadScreen();
+        assertTrue(settings.retryInterruptedUpdate(Cause.UNCLEAR));
+        settings.setLoadingUpdateHadScreen();
+        assertFalse(settings.retryInterruptedUpdate(Cause.UNCLEAR));
+    }
+
+    @Test
+    public void aCrashAfterAnEndFromOutsideIsNotRetried() {
+        settings.savePendingUpdate("hash", true);
+        settings.setLoadingUpdateHadScreen();
+        assertTrue(settings.retryInterruptedUpdate(Cause.ENDED_FROM_OUTSIDE));
+
+        settings.setLoadingUpdateHadScreen();
+        assertFalse(settings.retryInterruptedUpdate(Cause.CRASH));
     }
 
     @Test
     public void doesNotCountStartsWithoutAScreen() {
         settings.savePendingUpdate("hash", true);
-        assertTrue(settings.retryInterruptedUpdate(false));
-        assertTrue(settings.retryInterruptedUpdate(false));
+        assertTrue(settings.retryInterruptedUpdate(Cause.ENDED_FROM_OUTSIDE));
+        assertTrue(settings.retryInterruptedUpdate(Cause.ENDED_FROM_OUTSIDE));
 
         settings.setLoadingUpdateHadScreen();
-        assertTrue(settings.retryInterruptedUpdate(false));
+        assertTrue(settings.retryInterruptedUpdate(Cause.ENDED_FROM_OUTSIDE));
     }
 
     // The template creates the plugin inside Activity.onCreate, after Android has sent onActivityCreated.
@@ -150,13 +189,13 @@ public class PendingUpdateTest {
             observer.onActivityStarted(activity(false));
             observer.onActivityResumed(activity(false));
             observer.onActivityPaused(activity(false));
-            if (!settings.retryInterruptedUpdate(false)) {
+            if (!settings.retryInterruptedUpdate(Cause.ENDED_FROM_OUTSIDE)) {
                 break;
             }
             starts++;
         }
 
-        assertEquals(2, starts);
+        assertEquals(4, starts);
     }
 
     // The activity is already on the screen when the update starts.
@@ -166,14 +205,14 @@ public class PendingUpdateTest {
         InterruptedStartObserver observer = new InterruptedStartObserver(settings);
         observer.onActivityPaused(activity(false));
         int starts = 1;
-        while (starts < 50 && settings.retryInterruptedUpdate(false)) {
+        while (starts < 50 && settings.retryInterruptedUpdate(Cause.ENDED_FROM_OUTSIDE)) {
             starts++;
             observer.onActivityCreated(activity(false), null);
             observer.onActivityResumed(activity(false));
             observer.onActivityPaused(activity(false));
         }
 
-        assertEquals(2, starts);
+        assertEquals(4, starts);
     }
 
     @Test
@@ -181,19 +220,20 @@ public class PendingUpdateTest {
         settings.savePendingUpdate("hash", true);
         settings.setLoadingUpdateInterrupted(true);
 
-        assertFalse(settings.retryInterruptedUpdate(true));
+        assertFalse(settings.retryInterruptedUpdate(Cause.CRASH));
     }
 
     @Test
     public void tellsACrashFromOtherEndsOfTheProcess() {
-        assertTrue(ProcessExit.isCrash(ApplicationExitInfo.REASON_CRASH, 0));
-        assertTrue(ProcessExit.isCrash(ApplicationExitInfo.REASON_CRASH_NATIVE, 0));
-        assertTrue(ProcessExit.isCrash(ApplicationExitInfo.REASON_ANR, 0));
-        assertTrue(ProcessExit.isCrash(ApplicationExitInfo.REASON_EXIT_SELF, 0));
-        assertFalse(ProcessExit.isCrash(ApplicationExitInfo.REASON_LOW_MEMORY, 0));
-        assertFalse(ProcessExit.isCrash(ApplicationExitInfo.REASON_USER_REQUESTED, 0));
-        assertFalse(ProcessExit.isCrash(ApplicationExitInfo.REASON_SIGNALED, 9));
-        assertTrue(ProcessExit.isCrash(ApplicationExitInfo.REASON_SIGNALED, 11));
+        assertEquals(Cause.CRASH, ProcessExit.toCause(ApplicationExitInfo.REASON_CRASH, 0));
+        assertEquals(Cause.CRASH, ProcessExit.toCause(ApplicationExitInfo.REASON_CRASH_NATIVE, 0));
+        assertEquals(Cause.CRASH, ProcessExit.toCause(ApplicationExitInfo.REASON_ANR, 0));
+        assertEquals(Cause.CRASH, ProcessExit.toCause(ApplicationExitInfo.REASON_EXIT_SELF, 0));
+        assertEquals(Cause.CRASH, ProcessExit.toCause(ApplicationExitInfo.REASON_SIGNALED, 11));
+        assertEquals(Cause.ENDED_FROM_OUTSIDE, ProcessExit.toCause(ApplicationExitInfo.REASON_LOW_MEMORY, 0));
+        assertEquals(Cause.ENDED_FROM_OUTSIDE, ProcessExit.toCause(ApplicationExitInfo.REASON_USER_REQUESTED, 0));
+        assertEquals(Cause.UNCLEAR, ProcessExit.toCause(ApplicationExitInfo.REASON_SIGNALED, 9));
+        assertEquals(Cause.UNCLEAR, ProcessExit.toCause(ApplicationExitInfo.REASON_OTHER, 0));
     }
 
     @Test
@@ -202,7 +242,7 @@ public class PendingUpdateTest {
 
         new InterruptedStartObserver(settings).onActivityPaused(activity(/* isFinishing */ false));
 
-        assertTrue(settings.retryInterruptedUpdate(null));
+        assertTrue(settings.retryInterruptedUpdate(Cause.UNKNOWN));
     }
 
     @Test
@@ -211,7 +251,7 @@ public class PendingUpdateTest {
 
         new InterruptedStartObserver(settings).onActivityPaused(activity(/* isFinishing */ true));
 
-        assertFalse(settings.retryInterruptedUpdate(null));
+        assertFalse(settings.retryInterruptedUpdate(Cause.UNKNOWN));
     }
 
     // The pause of the activity must not write back an update that JavaScript has just reported as ready.
