@@ -94,15 +94,6 @@ static BOOL testConfigurationFlag = NO;
 static BOOL isAppLaunch = YES;
 static BOOL pendingUpdateStartIsRegistered = NO;
 
-// The app was started in the background without a screen, for example by a push message. iOS often ends
-// such a start and does not tell this from a crash. So the start of the pending update is registered
-// only when the user opens the app.
-static BOOL pendingUpdateWaitsForScreen = NO;
-
-// Whether an app with scenes was on the screen since it was launched. When the bundle is chosen, a launch
-// by a push message looks the same as a launch by the user, only the notifications after it are different.
-static BOOL sceneWasOnScreen = NO;
-
 // Whether React Native has shown content since the bundle was chosen the last time.
 static BOOL contentDidAppear = NO;
 
@@ -143,6 +134,16 @@ static NSString *const LatestRollbackCountKey = @"count";
         for (NSString *name in @[UIApplicationWillResignActiveNotification, UIApplicationDidEnterBackgroundNotification]) {
             [[NSNotificationCenter defaultCenter] addObserver:self
                                                      selector:@selector(loadingUpdateWasInterrupted)
+                                                         name:name
+                                                       object:nil];
+        }
+
+        // An app with scenes is always in the background when the bundle is chosen, also when the user opens it. Its
+        // scene enters the foreground right after that, before the JavaScript of an update runs. "Did become active"
+        // comes more than 100 ms later, an update can crash before it. An app without scenes needs it.
+        for (NSString *name in @[UISceneWillEnterForegroundNotification, UIApplicationDidBecomeActiveNotification]) {
+            [[NSNotificationCenter defaultCenter] addObserver:self
+                                                     selector:@selector(loadingUpdateIsOnScreen)
                                                          name:name
                                                        object:nil];
         }
@@ -218,9 +219,6 @@ static NSString *const LatestRollbackCountKey = @"count";
     contentDidAppear = NO;
     BOOL isFirstBundleOfLaunch = isAppLaunch;
     isAppLaunch = NO;
-    if (isFirstBundleOfLaunch && [self hasScenes]) {
-        [self observeScreen];
-    }
     if (isFirstBundleOfLaunch) {
         [self repairPendingUpdate];
         [CodePushPackage removeUnfinishedDownload];
@@ -255,12 +253,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     NSString *packageAppVersion = [currentPackageMetadata objectForKey:AppVersionKey];
 
     if ([[CodePushUpdateUtils modifiedDateStringOfFileAtURL:binaryBundleURL] isEqualToString:packageDate] && ([CodePush isUsingTestConfiguration] ||[binaryAppVersion isEqualToString:packageAppVersion])) {
-        if (isFirstBundleOfLaunch) {
-            // Only an update that never ran. The starts of the others are counted, because the update can also crash
-            // in the background.
-            pendingUpdateWaitsForScreen = [self isStartedWithoutScreen] && [self isPendingUpdate:nil];
-        }
-        if (isFirstBundleOfLaunch && !pendingUpdateWaitsForScreen && ![self registerStartOfPendingUpdate]) {
+        if (isFirstBundleOfLaunch && ![self registerStartOfPendingUpdate]) {
             // The update was rolled back, so choose again.
             return [self bundleURLForResource:resourceName
                                 withExtension:resourceExtension
@@ -472,10 +465,6 @@ static NSString *const LatestRollbackCountKey = @"count";
 
         NSNotificationCenter *notificationCenter = [NSNotificationCenter defaultCenter];
         [notificationCenter addObserver:self
-                               selector:@selector(loadingUpdateWasResumed)
-                                   name:UIApplicationDidBecomeActiveNotification
-                                 object:nil];
-        [notificationCenter addObserver:self
                                selector:@selector(firstScreenDidStart)
                                    name:RCTContentDidAppearNotification
                                  object:nil];
@@ -569,54 +558,10 @@ static NSString *const LatestRollbackCountKey = @"count";
     NSDictionary *pendingUpdate = [preferences objectForKey:PendingUpdateKey];
     if (pendingUpdate) {
         _isFirstRunAfterUpdate = YES;
-        if (pendingUpdateWaitsForScreen && [CodePush isStartedWithoutScreen]) {
-            return;
-        }
-        pendingUpdateWaitsForScreen = NO;
         if (!pendingUpdateStartIsRegistered && ![CodePush registerStartOfPendingUpdate]) {
             [self loadBundle];
         }
         pendingUpdateStartIsRegistered = NO;
-    }
-}
-
-+ (BOOL)hasScenes
-{
-    return [[NSBundle mainBundle] objectForInfoDictionaryKey:@"UIApplicationSceneManifest"] != nil;
-}
-
-/*
- * In an app with scenes the application state is always "background" when the bundle is chosen,
- * so this method is only for apps without scenes. See observeScreen for the others.
- */
-+ (BOOL)isStartedWithoutScreen
-{
-    return RCTSharedApplication().applicationState == UIApplicationStateBackground && ![self hasScenes];
-}
-
-/*
- * iOS connects a scene also in a start without a screen. If the user opens the app, the scene enters the
- * foreground right after it connects, before the JavaScript of an update runs. "Did become active" comes
- * more than 100 ms later, an update can crash before it. It is observed only as a second source.
- */
-+ (void)observeScreen
-{
-    if (RCTSharedApplication().applicationState != UIApplicationStateBackground) {
-        sceneWasOnScreen = YES;
-        return;
-    }
-
-    NSNotificationCenter *notificationCenter = [NSNotificationCenter defaultCenter];
-    for (NSString *name in @[UISceneWillEnterForegroundNotification, UIApplicationDidBecomeActiveNotification]) {
-        [notificationCenter addObserver:self selector:@selector(sceneIsOnScreen) name:name object:nil];
-    }
-}
-
-+ (void)sceneIsOnScreen
-{
-    if (!sceneWasOnScreen) {
-        sceneWasOnScreen = YES;
-        [self setLoadingUpdateInterrupted:NO];
     }
 }
 
@@ -739,15 +684,9 @@ static NSString *const LatestRollbackCountKey = @"count";
     [self setLoadingUpdateInterrupted:YES];
 }
 
-- (void)loadingUpdateWasResumed
++ (void)loadingUpdateIsOnScreen
 {
-    if (pendingUpdateWaitsForScreen) {
-        pendingUpdateWaitsForScreen = NO;
-        [CodePush registerStartOfPendingUpdate];
-        pendingUpdateStartIsRegistered = NO;
-        return;
-    }
-    [CodePush setLoadingUpdateInterrupted:NO];
+    [self setLoadingUpdateInterrupted:NO];
 }
 
 + (void)setLoadingUpdateInterrupted:(BOOL)isInterrupted
@@ -863,9 +802,7 @@ static NSString *const LatestRollbackCountKey = @"count";
 
     // If there is a pending update whose "state" isn't loading, then we consider it "pending".
     // Additionally, if a specific hash was provided, we ensure it matches that of the pending update.
-    // An update that runs in a background start is not pending, its start is only not registered yet.
-    BOOL updateIsPending = !pendingUpdateWaitsForScreen &&
-                           pendingUpdate &&
+    BOOL updateIsPending = pendingUpdate &&
                            [pendingUpdate[PendingUpdateIsLoadingKey] boolValue] == NO &&
                            (!packageHash || [pendingUpdate[PendingUpdateHashKey] isEqualToString:packageHash]);
 
@@ -888,7 +825,6 @@ static NSString *const LatestRollbackCountKey = @"count";
         // the current bundle URL to point at the latest update
         if ([CodePush isUsingTestConfiguration] || ![super.bridge.bundleURL.scheme hasPrefix:@"http"]) {
             isAppLaunch = NO;
-            pendingUpdateWaitsForScreen = NO;
             [CodePush registerStartOfPendingUpdate];
 
             // The bundle manager passes the URL to the bridge or, without a bridge, to the React host.
@@ -1021,9 +957,6 @@ static NSString *const LatestRollbackCountKey = @"count";
                 isLoading:(BOOL)isLoading
                  replaces:(NSDictionary *)replacedUpdate
 {
-    // This update does not run yet, so its start must not be registered when the app becomes active.
-    pendingUpdateWaitsForScreen = NO;
-
     // Since we're not restarting, we need to store the fact that the update
     // was installed, but hasn't yet become "active".
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
@@ -1323,7 +1256,6 @@ RCT_EXPORT_METHOD(installUpdate:(NSDictionary*)updatePackage
                        rejecter:(RCTPromiseRejectBlock)reject)
 {
     BOOL removePendingUpdate = [[self class] isPendingUpdate:nil];
-    BOOL didWaitForScreen = pendingUpdateWaitsForScreen;
     NSDictionary *replacedUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
 
     // The record comes first. Without it, an update that is broken would never be rolled back
@@ -1339,7 +1271,6 @@ RCT_EXPORT_METHOD(installUpdate:(NSDictionary*)updatePackage
 
     if (error) {
         [CodePush restorePendingUpdate:replacedUpdate];
-        pendingUpdateWaitsForScreen = didWaitForScreen;
         reject([NSString stringWithFormat: @"%lu", (long)error.code], error.localizedDescription, error);
     } else {
         [self savePendingUpdate:updatePackage[PackageHashKey]
