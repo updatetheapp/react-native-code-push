@@ -11,6 +11,7 @@ Not released yet. Changes since 9.1.0-beta.2.
 - A good update that ended twice before it reported ready was blocked. Now it starts up to five times, as long as nothing proves that it is broken. ([#60])
 - After a fatal JavaScript error with an empty screen, the broken update could start once more when the user closed the app. Now the next start goes back. ([#60])
 - In an app without scenes, a broken update that started only in the background was not rolled back until the user opened the app. ([#47])
+- A restart in the moment in which the answer to an update check arrives could crash the app. This is fixed for apps that use the `fetch` of React Native. An app with its own `fetch`, also the one that Expo 58 installs, still sends the check through that one. ([#51])
 
 ### Works differently now
 

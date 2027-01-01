@@ -25,6 +25,10 @@ module.exports = {
 
     const abortController = createAbortController();
     const send = async () => {
+      if (Platform.OS === "ios" && getHttpMethodName(verb) === "GET" && isFetchOfReactNative()) {
+        return await getText(url, headers, abortController);
+      }
+
       const response = await fetch(url, {
         method: getHttpMethodName(verb),
         headers: headers,
@@ -53,6 +57,29 @@ module.exports = {
     }
   }
 };
+
+// React Native takes its fetch from whatwg-fetch, which marks it. An app can have its own fetch, for example with
+// its own certificates, and then the update check must go through that one.
+function isFetchOfReactNative() {
+  return fetch.polyfill === true && typeof XMLHttpRequest === "function";
+}
+
+// Does what the fetch of React Native does, but gets the body as text. fetch gets a blob, and text() then calls the
+// native module that needsBody is about.
+function getText(url, headers, abortController) {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.onload = () => resolve({ statusCode: request.status, body: request.responseText });
+    request.onerror = () => reject(new TypeError("Network request failed"));
+    request.ontimeout = () => reject(new TypeError("Network request timed out"));
+    request.onabort = () => reject(new Error("Aborted"));
+    request.open("GET", url, true);
+    request.responseType = "text";
+    Object.keys(headers).forEach((name) => request.setRequestHeader(name, headers[name]));
+    abortController && abortController.signal.addEventListener("abort", () => request.abort());
+    request.send();
+  });
+}
 
 // Only the update check (GET) uses the answer, a report (POST) needs the status.
 // On iOS text() calls a native module of React Native, and this call crashes the app when it runs
