@@ -15,6 +15,7 @@ import java.net.URL;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.ZipException;
 
 import javax.net.ssl.HttpsURLConnection;
 
@@ -334,13 +335,18 @@ public class CodePushUpdateManager {
         }
 
         if (isZip) {
-            if (isLengthUnknown) {
-                FileUtils.checkZipIsWhole(downloadFile);
-            }
-
             // Unzip the downloaded file and then delete the zip
             String unzippedFolderPath = CodePushUtils.appendPathComponent(getUnzippedFolderPath(), "content");
-            FileUtils.unzipFile(downloadFile, unzippedFolderPath);
+            try {
+                if (isLengthUnknown) {
+                    FileUtils.checkZipIsWhole(downloadFile);
+                }
+                FileUtils.unzipFile(downloadFile, unzippedFolderPath);
+            } catch (ZipException e) {
+                // A damaged zip can be whole the next time, a zip with such a name cannot.
+                FileUtils.checkZipHasNoRefusedName(downloadFile);
+                throw e;
+            }
             FileUtils.deleteFileOrFolderSilently(downloadFile);
 
             // Merge contents with current update based on the manifest

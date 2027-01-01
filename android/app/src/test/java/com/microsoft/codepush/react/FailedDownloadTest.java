@@ -23,8 +23,10 @@ import java.math.BigInteger;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.zip.ZipEntry;
@@ -175,6 +177,43 @@ public class FailedDownloadTest {
         assertEquals("new one", read("one/" + BUNDLE));
     }
 
+    // Android 14 and newer throw a ZipException for such a name, when they open the zip and when they read the entry.
+    // Java on a computer does so for an entry that is marked as encrypted, in the same two places.
+    @Test
+    public void aFileNameThatAndroidRefusesIsAFailedUpdate() throws IOException {
+        for (String name : new String[]{"../x", "/x", "CodePush/../x", "CodePush/.."}) {
+            byte[] body = markAsEncrypted(zip(BUNDLE, "bundle", name, "x"), name);
+            for (boolean hasLength : new boolean[]{true, false}) {
+                String hash = "refused " + name.replace("/", "-") + hasLength;
+                answer = hasLength ? ok(body) : okWithoutALength(body);
+
+                Throwable error = download(hash).error;
+
+                assertTrue(name + error, error instanceof CodePushInvalidUpdateException);
+                assertTrue(app.settings.isFailedHash(hash));
+                assertFalse(new File(files.getRoot(), "CodePush/" + hash).exists());
+                assertNoLeftovers();
+            }
+        }
+    }
+
+    @Test
+    public void aDamagedZipIsNotAFailedUpdate() throws IOException {
+        byte[] whole = zip(BUNDLE, "bundle", "a..b/..c", "x");
+        byte[] damaged = markAsEncrypted(whole.clone(), "a..b/..c");
+        for (byte[] response : new byte[][]{ok(damaged), okWithoutALength(damaged),
+                ok(Arrays.copyOf(whole, 60)), okWithoutALength(Arrays.copyOf(whole, whole.length - 30))}) {
+            answer = response;
+
+            assertNotNull(download("three").error);
+
+            assertFalse(app.settings.isFailedHash("three"));
+            assertNoLeftovers();
+        }
+        answer = ok(whole);
+        assertNull(download("three").error);
+    }
+
     private void installAndRestart(String hash) throws IOException {
         app.download(hash);
         app.write("CodePush/" + hash + "/" + BUNDLE, "old " + hash);
@@ -228,9 +267,25 @@ public class FailedDownloadTest {
         return String.format("%064x", new BigInteger(1, MessageDigest.getInstance("SHA-256").digest(content.getBytes())));
     }
 
+    private static byte[] markAsEncrypted(byte[] zip, String name) {
+        String bytes = new String(zip, StandardCharsets.ISO_8859_1);
+        // Before the name are 30 bytes with the flags at 6, and in the directory at the end 46 bytes with the flags at 8.
+        zip[bytes.indexOf(name) - 30 + 6] |= 1;
+        zip[bytes.lastIndexOf(name) - 46 + 8] |= 1;
+        return zip;
+    }
+
     private static byte[] ok(byte[] body) throws IOException {
+        return response("Content-Length: " + body.length + "\r\n", body);
+    }
+
+    private static byte[] okWithoutALength(byte[] body) throws IOException {
+        return response("", body);
+    }
+
+    private static byte[] response(String header, byte[] body) throws IOException {
         ByteArrayOutputStream response = new ByteArrayOutputStream();
-        response.write(("HTTP/1.1 200 OK\r\nContent-Length: " + body.length + "\r\nConnection: close\r\n\r\n").getBytes());
+        response.write(("HTTP/1.1 200 OK\r\n" + header + "Connection: close\r\n\r\n").getBytes());
         response.write(body);
         return response.toByteArray();
     }
