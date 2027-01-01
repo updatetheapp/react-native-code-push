@@ -14,6 +14,7 @@ import java.net.MalformedURLException;
 import java.net.URL;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.net.ssl.HttpsURLConnection;
 
@@ -21,6 +22,8 @@ public class CodePushUpdateManager {
 
     // Held while the record of the pending update and the current package do not fit together.
     static final Object sInstallLock = new Object();
+
+    private static final AtomicInteger sRunningDownloads = new AtomicInteger();
 
     private String mDocumentsDirectory;
     private boolean mVerifyUpdateHash = false;
@@ -38,6 +41,12 @@ public class CodePushUpdateManager {
 
     private String getUnzippedFolderPath() {
         return CodePushUtils.appendPathComponent(getCodePushPath(), CodePushConstants.UNZIPPED_FOLDER_NAME);
+    }
+
+    // A new update is built here, next to its unzipped files. It gets its own folder only when it is complete and
+    // checked. Inside the folder of the unzipped files, so that no hash of an update can be this name.
+    private String getUnfinishedUpdateFolderPath() {
+        return CodePushUtils.appendPathComponent(getUnzippedFolderPath(), "update");
     }
 
     private String getDocumentsDirectory() {
@@ -183,25 +192,49 @@ public class CodePushUpdateManager {
     public void downloadPackage(JSONObject updatePackage, String expectedBundleFileName,
                                 DownloadProgressCallback progressCallback,
                                 String stringPublicKey) throws IOException {
-        if (stringPublicKey == null) {
-            downloadAndCheckPackage(updatePackage, expectedBundleFileName, progressCallback, null);
-            return;
-        }
-
         // The hash comes from the server and names the folder, so it must not lead into another update.
         String newUpdateHash = updatePackage.optString(CodePushConstants.PACKAGE_HASH_KEY, "");
-        if (!CodePushUpdateUtils.isContentHash(newUpdateHash)) {
+        if (stringPublicKey != null && !CodePushUpdateUtils.isContentHash(newUpdateHash)) {
             throw new CodePushInvalidUpdateException("The update was refused. Public key was provided but \"" + newUpdateHash + "\" is not the hash of a signed update.");
         }
 
+        sRunningDownloads.incrementAndGet();
         try {
             downloadAndCheckPackage(updatePackage, expectedBundleFileName, progressCallback, stringPublicKey);
         } catch (IOException | RuntimeException e) {
             // Nothing of an update that was not verified may stay on the disk.
-            FileUtils.deleteDirectoryAtPath(getPackageFolderPath(newUpdateHash));
-            FileUtils.deleteDirectoryAtPath(getUnzippedFolderPath());
-            FileUtils.deleteDirectoryAtPath(getDownloadFilePath());
+            deleteUnfinishedDownload();
             throw e;
+        } finally {
+            sRunningDownloads.decrementAndGet();
+        }
+    }
+
+    private void deleteUnfinishedDownload() {
+        FileUtils.deleteDirectoryAtPath(getUnzippedFolderPath());
+        FileUtils.deleteDirectoryAtPath(getDownloadFilePath());
+    }
+
+    // For a download whose process ended. React Native can also build a new instance during a download.
+    void deleteLeftoversOfEarlierProcess() {
+        if (sRunningDownloads.get() == 0) {
+            deleteUnfinishedDownload();
+        }
+    }
+
+    // The old folder can be the running update or the one to go back to. So it is moved away and not deleted first.
+    private void replaceUpdateFolder(String newFolderPath, String folderPath) throws IOException {
+        File folder = new File(folderPath);
+        File oldFolder = new File(getUnzippedFolderPath(), "replaced");
+        boolean isReplaced = folder.exists();
+        if (isReplaced && !folder.renameTo(oldFolder)) {
+            throw new IOException("Unable to replace " + folderPath);
+        }
+        if (!new File(newFolderPath).renameTo(folder)) {
+            if (isReplaced) {
+                oldFolder.renameTo(folder);
+            }
+            throw new IOException("Unable to move the update to " + folderPath);
         }
     }
 
@@ -215,13 +248,9 @@ public class CodePushUpdateManager {
         }
 
         String newUpdateHash = (String) packageHash;
-        String newUpdateFolderPath = getPackageFolderPath(newUpdateHash);
+        String newUpdateFolderPath = getUnfinishedUpdateFolderPath();
         String newUpdateMetadataPath = CodePushUtils.appendPathComponent(newUpdateFolderPath, CodePushConstants.PACKAGE_FILE_NAME);
-        if (FileUtils.fileAtPathExists(newUpdateFolderPath)) {
-            // This removes any stale data in newPackageFolderPath that could have been left
-            // uncleared due to a crash or error during the download or install process.
-            FileUtils.deleteDirectoryAtPath(newUpdateFolderPath);
-        }
+        deleteUnfinishedDownload();
 
         String downloadUrlString = updatePackage.optString(CodePushConstants.DOWNLOAD_URL_KEY, null);
         HttpURLConnection connection = null;
@@ -310,7 +339,7 @@ public class CodePushUpdateManager {
             }
 
             // Unzip the downloaded file and then delete the zip
-            String unzippedFolderPath = getUnzippedFolderPath();
+            String unzippedFolderPath = CodePushUtils.appendPathComponent(getUnzippedFolderPath(), "content");
             FileUtils.unzipFile(downloadFile, unzippedFolderPath);
             FileUtils.deleteFileOrFolderSilently(downloadFile);
 
@@ -335,8 +364,11 @@ public class CodePushUpdateManager {
                 }
             }
 
-            FileUtils.copyDirectoryContents(unzippedFolderPath, newUpdateFolderPath);
-            FileUtils.deleteFileAtPathSilently(unzippedFolderPath);
+            // Without a folder to merge with, a move needs no second copy on the disk.
+            if (new File(newUpdateFolderPath).exists() || !new File(unzippedFolderPath).renameTo(new File(newUpdateFolderPath))) {
+                FileUtils.copyDirectoryContents(unzippedFolderPath, newUpdateFolderPath);
+                FileUtils.deleteFileAtPathSilently(unzippedFolderPath);
+            }
 
             // For zip updates, we need to find the relative path to the jsBundle and save it in the
             // metadata so that we can find and run it easily the next time.
@@ -399,6 +431,10 @@ public class CodePushUpdateManager {
 
         // Save metadata to the folder.
         CodePushUtils.writeJsonToFile(updatePackage, newUpdateMetadataPath);
+
+        replaceUpdateFolder(newUpdateFolderPath, getPackageFolderPath(newUpdateHash));
+        // With the folder that was replaced.
+        FileUtils.deleteDirectoryAtPath(getUnzippedFolderPath());
     }
 
     public void installPackage(JSONObject updatePackage, boolean removePendingUpdate) {

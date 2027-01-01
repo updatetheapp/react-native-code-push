@@ -101,6 +101,7 @@ public class CodePush implements ReactPackage {
                 ((Application) mContext).registerActivityLifecycleCallbacks(sStartObserver);
             }
             initializeUpdateAfterRestart();
+            mUpdateManager.deleteLeftoversOfEarlierProcess();
         }
     }
 

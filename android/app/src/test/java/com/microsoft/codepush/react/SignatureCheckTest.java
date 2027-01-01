@@ -291,8 +291,9 @@ public class SignatureCheckTest {
             Map<String, Boolean> seen = new TreeMap<>();
             duringTheCheck = () -> {
                 for (String name : new String[]{"CodePush/" + BUNDLE, "app.json"}) {
-                    seen.put(name, new File(files.getRoot(), "CodePush/" + hash + "/" + name).exists());
+                    seen.put(name, new File(files.getRoot(), "CodePush/unzipped/update/" + name).exists());
                 }
+                seen.put("folder of the update", new File(files.getRoot(), "CodePush/" + hash).exists());
             };
             try {
                 assertRefused(zip(signed), hash);
@@ -300,7 +301,7 @@ public class SignatureCheckTest {
                 duringTheCheck = () -> { };
             }
 
-            assertEquals(extra, "{CodePush/" + BUNDLE + "=true, app.json=false}", seen.toString());
+            assertEquals(extra, "{CodePush/" + BUNDLE + "=true, app.json=false, folder of the update=false}", seen.toString());
         }
     }
 

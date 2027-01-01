@@ -1,5 +1,13 @@
 # Release notes
 
+## 9.1.0
+
+Changes since 9.1.0-beta.2. The native code changed, so you need a new store build.
+
+### Fixed on Android
+
+- A failed download could remove the update to go back to. If the next update was then broken, the bundle of the store build ran. An update is now downloaded into a separate folder, and replaces the old folder only when it is complete and checked. What a broken download leaves is removed at once, or at the next start if the app ended. This is also true for an update that is refused. ([#52], [#57])
+
 ## 9.1.0-beta.2
 
 2026-12-30. Two [security fixes](#security) and bug fixes for Android, iOS and the JavaScript code, since 9.1.0-beta.1. They do not depend on the update server you use.
