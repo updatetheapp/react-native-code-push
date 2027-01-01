@@ -36,6 +36,22 @@ UIApplication *RCTSharedApplication(void)
     return application;
 }
 
+static RCTLogFunction currentLogFunction = ^(RCTLogLevel level, RCTLogSource source, NSString *fileName, NSNumber *lineNumber, NSString *message) {};
+
+RCTLogFunction RCTGetLogFunction(void)
+{
+    return currentLogFunction;
+}
+
+void RCTAddLogFunction(RCTLogFunction logFunction)
+{
+    RCTLogFunction existing = currentLogFunction;
+    currentLogFunction = ^(RCTLogLevel level, RCTLogSource source, NSString *fileName, NSNumber *lineNumber, NSString *message) {
+        existing(level, source, fileName, lineNumber, message);
+        logFunction(level, source, fileName, lineNumber, message);
+    };
+}
+
 void RCTFatal(NSError *error)
 {
     NSLog(@"RCTFatal: %@", error);

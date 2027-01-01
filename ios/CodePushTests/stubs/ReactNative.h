@@ -43,4 +43,10 @@ typedef void (^RCTPromiseRejectBlock)(NSString *code, NSString *message, NSError
 extern NSString *const RCTContentDidAppearNotification;
 UIApplication *RCTSharedApplication(void);
 void RCTFatal(NSError *error);
+
+typedef NS_ENUM(NSInteger, RCTLogLevel) { RCTLogLevelError = 3, RCTLogLevelFatal = 4 };
+typedef NS_ENUM(NSInteger, RCTLogSource) { RCTLogSourceNative = 1 };
+typedef void (^RCTLogFunction)(RCTLogLevel level, RCTLogSource source, NSString *fileName, NSNumber *lineNumber, NSString *message);
+RCTLogFunction RCTGetLogFunction(void);
+void RCTAddLogFunction(RCTLogFunction logFunction);
 void RCTTriggerReloadCommandListeners(NSString *reason);

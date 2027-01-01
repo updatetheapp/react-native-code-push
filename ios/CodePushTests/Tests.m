@@ -143,6 +143,12 @@ static void settle(void)
     waitUntil(^{ return NO; }, 0.1);
 }
 
+static void restart(BOOL onlyIfUpdateIsPending)
+{
+    call(^{ [module restartApp:onlyIfUpdateIsPending resolve:ignoreResult rejecter:ignoreError]; });
+    settle();
+}
+
 static NSDictionary *package(NSString *hash)
 {
     return @{ @"packageHash": hash, @"label": @"v1", @"appVersion": @"1.0.0", @"deploymentKey": @"key",
@@ -181,6 +187,11 @@ static NSError *downloadUpdate(NSDictionary *update, BOOL notifyProgress)
 static NSError *download(NSString *hash, BOOL notifyProgress)
 {
     return downloadUpdate(package(hash), notifyProgress);
+}
+
+static void confirm(void)
+{
+    call(^{ [module notifyApplicationReady:ignoreResult rejecter:ignoreError]; });
 }
 
 static NSDictionary *pendingUpdate(void)
@@ -755,6 +766,115 @@ TEST(updateThatCrashesAfterARestartOnTheScreenIsRolledBackAtOnce)
     CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
 }
 
+#pragma mark - Starts without a report
+
+// Launch 0 installs the update. The user leaves the app and closes it in launch 1 and in those after it.
+static void closeTheAppInLaunches1To(int lastLaunch, NSString *hash)
+{
+    if (launchNumber() == 0) {
+        install(hash, CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateInactive);
+    }
+    if (launchNumber() <= lastLaunch) {
+        CHECK([runningBundle() isEqualToString:hash], @"Launch %d runs %@", launchNumber(), runningBundle());
+        openApp();
+        leaveScreen();
+        enterBackground();
+        launchAgain(UIApplicationStateInactive);
+    }
+}
+
+TEST(updateStaysWhenTheUserClosesTheAppFourTimes)
+{
+    closeTheAppInLaunches1To(4, @"good");
+    CHECK([runningBundle() isEqualToString:@"good"], @"Runs %@", runningBundle());
+    CHECK(![CodePush isFailedHash:@"good"], @"The good update is on the failed list");
+    confirm();
+    CHECK(!pendingUpdate(), @"The update is not confirmed");
+}
+
+TEST(updateThatHangsIsRolledBackAfterFiveStarts)
+{
+    closeTheAppInLaunches1To(5, @"hangs");
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"hangs"], @"The update is not on the failed list");
+}
+
+TEST(updateThatCrashesAfterTheUserClosedTheAppIsRolledBackAtOnce)
+{
+    closeTheAppInLaunches1To(1, @"broken");
+    if (launchNumber() == 2) {
+        openApp();
+        launchAgain(UIApplicationStateInactive); // It crashes on the screen.
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+}
+
+// RCTFatal writes this line before it calls the error handler. In the New Architecture the app can stay open after it.
+static void failInJavaScript(RCTLogLevel level)
+{
+    RCTGetLogFunction()(level, RCTLogSourceNative, nil, nil, @"Unhandled JS Exception");
+}
+
+static void closeTheAppAfterAnError(RCTLogLevel level)
+{
+    if (launchNumber() == 0) {
+        install(@"update", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateInactive);
+    }
+    if (launchNumber() == 1) {
+        failInJavaScript(level);
+        openApp();
+        leaveScreen();
+        enterBackground();
+        launchAgain(UIApplicationStateInactive);
+    }
+}
+
+TEST(updateWithAFatalErrorIsRolledBackAlthoughTheUserClosedTheApp)
+{
+    closeTheAppAfterAnError(RCTLogLevelFatal);
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"update"], @"The broken update is not on the failed list");
+}
+
+TEST(updateWithAnotherErrorStays)
+{
+    closeTheAppAfterAnError(RCTLogLevelError);
+    CHECK([runningBundle() isEqualToString:@"update"], @"Runs %@", runningBundle());
+}
+
+TEST(fatalErrorOfTheVersionBeforeDoesNotCount)
+{
+    if (launchNumber() == 0) {
+        install(@"running", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        confirm();
+        install(@"waiting", CodePushInstallModeOnNextRestart);
+        failInJavaScript(RCTLogLevelFatal);
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() isEqualToString:@"waiting"], @"Runs %@", runningBundle());
+    CHECK(pendingUpdate() && !pendingUpdate()[@"hasFatalError"], @"Pending: %@", pendingUpdate());
+}
+
+TEST(fatalErrorIsLoggedOnceAfterManyRestarts)
+{
+    __block int lines = 0;
+    RCTAddLogFunction(^(RCTLogLevel level, RCTLogSource source, NSString *fileName, NSNumber *lineNumber, NSString *message) { lines++; });
+    install(@"new", CodePushInstallModeOnNextRestart);
+    restart(NO);
+    RCTLogFunction function = RCTGetLogFunction();
+    confirm();
+    install(@"newer", CodePushInstallModeOnNextRestart);
+    restart(NO);
+    CHECK(function == RCTGetLogFunction(), @"One more log function at each restart");
+    failInJavaScript(RCTLogLevelFatal);
+    CHECK(lines == 1, @"%d lines", lines);
+}
+
 #pragma mark - Download of an update that is on the disk
 
 static NSString *bundleOnDisk(NSString *hash)
@@ -770,7 +890,7 @@ static void checkTheWayBackAfter(dispatch_block_t failedDownload)
         launchAgain(UIApplicationStateActive);
     }
     if (launchNumber() == 1) {
-        call(^{ [module notifyApplicationReady:ignoreResult rejecter:ignoreError]; });
+        confirm();
         install(@"second", CodePushInstallModeOnNextRestart);
         failedDownload();
         CHECK([bundleOnDisk(@"first") isEqualToString:@"first"], @"The update to go back to has the bundle %@", bundleOnDisk(@"first"));
@@ -902,12 +1022,6 @@ static void startWithoutContent(RCTBridge *bridge)
     [CodePush bundleURL];
     startModule();
     module.bridge = bridge;
-}
-
-static void restart(BOOL onlyIfUpdateIsPending)
-{
-    call(^{ [module restartApp:onlyIfUpdateIsPending resolve:ignoreResult rejecter:ignoreError]; });
-    settle();
 }
 
 TEST(restartWaitsForTheFirstScreen)
@@ -1130,15 +1244,10 @@ TEST(appThatEndsDuringTheWaitStartsTheUpdate)
         launchAgain(UIApplicationStateActive);
     }
     CHECK([runningBundle() isEqualToString:@"new"], @"Runs %@", runningBundle());
-    CHECK(![pendingUpdate()[@"isRetried"] boolValue], @"The first start of the update counts as the second");
+    CHECK([pendingUpdate()[@"starts"] isEqual:@1], @"Starts of the update: %@", pendingUpdate()[@"starts"]);
 }
 
 #pragma mark - Rollback protection
-
-static void confirm(void)
-{
-    call(^{ [module notifyApplicationReady:ignoreResult rejecter:ignoreError]; });
-}
 
 TEST(waitingUpdateKeepsItsRollbackProtection)
 {
@@ -1515,7 +1624,7 @@ TEST(nothingIsPendingWhenTheAppDiesBeforeTheFirstSwitch)
 TEST(failedInstallKeepsTheRecordOfTheOtherUpdate)
 {
     install(@"old", CodePushInstallModeOnNextRestart);
-    NSDictionary *record = @{ @"hash": @"old", @"isLoading": @YES, @"isInterrupted": @YES, @"isRetried": @YES, @"startsWithoutScreen": @2 };
+    NSDictionary *record = @{ @"hash": @"old", @"isLoading": @YES, @"isInterrupted": @YES, @"starts": @2 };
     [NSUserDefaults.standardUserDefaults setObject:record forKey:@"CODE_PUSH_PENDING_UPDATE"];
     failInstallPackage();
     install(@"new", CodePushInstallModeOnNextRestart);

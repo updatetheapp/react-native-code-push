@@ -8,6 +8,12 @@ Not released yet. Changes since 9.1.0-beta.2.
 
 - A failed download could remove the version to go back to. A download now goes into a folder of its own and replaces the old version only when it is complete and checked. What a broken download leaves is removed at the next start. ([#52])
 - With `ON_NEXT_SUSPEND` and a `minimumBackgroundDuration` of 0, a good update was blocked when the app ended in the background before the update reported ready. ([#59])
+- A good update that ended twice before it reported ready was blocked. Now it starts up to five times, as long as nothing proves that it is broken. ([#60])
+- After a fatal JavaScript error with an empty screen, the broken update could start once more when the user closed the app. Now the next start goes back. ([#60])
+
+### Works differently now
+
+- iOS: an update that hangs at its start, without an error, starts up to five times before the rollback. Before, it was two times. An update that crashes on the screen still goes back at the next start. ([#60])
 
 ## 9.1.0-beta.2
 
