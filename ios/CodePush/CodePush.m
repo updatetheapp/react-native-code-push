@@ -133,6 +133,15 @@ static NSString *const LatestRollbackCountKey = @"count";
                                                  selector:@selector(contentDidAppear)
                                                      name:RCTContentDidAppearNotification
                                                    object:nil];
+
+        // Both, because a restart can come between the two. Not in init either: after such a restart the new
+        // bundle may not have asked for the module yet.
+        for (NSString *name in @[UIApplicationWillResignActiveNotification, UIApplicationDidEnterBackgroundNotification]) {
+            [[NSNotificationCenter defaultCenter] addObserver:self
+                                                     selector:@selector(loadingUpdateWasInterrupted)
+                                                         name:name
+                                                       object:nil];
+        }
     }
 }
 
@@ -459,10 +468,6 @@ static NSString *const LatestRollbackCountKey = @"count";
 
         NSNotificationCenter *notificationCenter = [NSNotificationCenter defaultCenter];
         [notificationCenter addObserver:self
-                               selector:@selector(loadingUpdateWasInterrupted)
-                                   name:UIApplicationWillResignActiveNotification
-                                 object:nil];
-        [notificationCenter addObserver:self
                                selector:@selector(loadingUpdateWasResumed)
                                    name:UIApplicationDidBecomeActiveNotification
                                  object:nil];
@@ -707,9 +712,9 @@ static NSString *const LatestRollbackCountKey = @"count";
  * These methods remember if the user left the app while a new update
  * was loading, to tell an interrupted start from a crash of the update.
  */
-- (void)loadingUpdateWasInterrupted
++ (void)loadingUpdateWasInterrupted
 {
-    [CodePush setLoadingUpdateInterrupted:YES];
+    [self setLoadingUpdateInterrupted:YES];
 }
 
 - (void)loadingUpdateWasResumed

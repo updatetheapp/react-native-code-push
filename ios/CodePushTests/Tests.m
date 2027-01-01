@@ -457,6 +457,19 @@ static void leaveApp(void)
     RCTSharedApplication().applicationState = UIApplicationStateBackground;
 }
 
+// The app is inactive for a moment before it is in the background.
+static void leaveScreen(void)
+{
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationWillResignActiveNotification object:RCTSharedApplication()];
+    RCTSharedApplication().applicationState = UIApplicationStateInactive;
+}
+
+static void enterBackground(void)
+{
+    RCTSharedApplication().applicationState = UIApplicationStateBackground;
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidEnterBackgroundNotification object:RCTSharedApplication()];
+}
+
 static void openApp(void)
 {
     [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationWillEnterForegroundNotification object:RCTSharedApplication()];
@@ -694,6 +707,38 @@ TEST(updateStaysWhenTheAppEndsThreeTimesInTheBackgroundWithScenes)
         launchAgain(UIApplicationStateActive);
     }
     endThreeTimesInTheBackground();
+}
+
+// Without a delay the restart comes before the app is in the background.
+TEST(updateStaysWhenTheAppEndsAfterARestartWithoutADelay)
+{
+    if (launchNumber() == 0) {
+        installAfter(@"good", CodePushInstallModeOnNextSuspend, 0);
+        leaveScreen();
+        pass(0.2);
+        CHECK(reloads == 1, @"%d restarts", reloads);
+        enterBackground();
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() isEqualToString:@"good"], @"Runs %@", runningBundle());
+    CHECK(![CodePush isFailedHash:@"good"], @"The good update is on the failed list");
+}
+
+// This restart comes before the app is active, but nobody left the app.
+TEST(immediateUpdateThatCrashesAtTheStartOfTheAppIsRolledBackAtOnce)
+{
+    if (launchNumber() == 0) {
+        launchAgain(UIApplicationStateInactive);
+    }
+    if (launchNumber() == 1) {
+        install(@"broken", CodePushInstallModeImmediate);
+        call(^{ [module restartApp:NO resolve:ignoreResult rejecter:ignoreError]; });
+        settle();
+        CHECK(reloads == 1, @"%d restarts", reloads);
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
 }
 
 // Only a restart in the background counts as interrupted.

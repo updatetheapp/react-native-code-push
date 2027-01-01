@@ -7,6 +7,7 @@ Not released yet. Changes since 9.1.0-beta.2.
 ### Fixed on iOS
 
 - A failed download could remove the version to go back to. A download now goes into a folder of its own and replaces the old version only when it is complete and checked. What a broken download leaves is removed at the next start. ([#52])
+- With `ON_NEXT_SUSPEND` and a `minimumBackgroundDuration` of 0, a good update was blocked when the app ended in the background before the update reported ready. ([#59])
 
 ## 9.1.0-beta.2
 

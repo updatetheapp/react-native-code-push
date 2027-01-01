@@ -2,6 +2,7 @@
 
 NSString *const UIApplicationWillResignActiveNotification = @"UIApplicationWillResignActiveNotification";
 NSString *const UIApplicationDidBecomeActiveNotification = @"UIApplicationDidBecomeActiveNotification";
+NSString *const UIApplicationDidEnterBackgroundNotification = @"UIApplicationDidEnterBackgroundNotification";
 NSString *const UIApplicationWillEnterForegroundNotification = @"UIApplicationWillEnterForegroundNotification";
 NSString *const UISceneWillEnterForegroundNotification = @"UISceneWillEnterForegroundNotification";
 
