@@ -222,9 +222,7 @@ static void checkDisk(NSString *name, NSDictionary *before)
     NSDictionary *after = disk();
     NSMutableSet *paths = [NSMutableSet setWithArray:[before.allKeys arrayByAddingObjectsFromArray:after.allKeys]];
     for (NSString *path in paths.copy) {
-        // Without a key the next download removes this folder.
-        BOOL isLeftover = !publicKey && [path hasPrefix:@"CodePush/unzipped"];
-        if (isLeftover || [before[path] isEqual:after[path]]) {
+        if ([before[path] isEqual:after[path]]) {
             [paths removeObject:path];
         }
     }

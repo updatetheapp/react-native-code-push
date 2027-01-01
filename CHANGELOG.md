@@ -1,5 +1,13 @@
 # Release notes
 
+## 9.1.0
+
+Not released yet. Changes since 9.1.0-beta.2.
+
+### Fixed on iOS
+
+- A failed download could remove the version to go back to. A download now goes into a folder of its own and replaces the old version only when it is complete and checked. What a broken download leaves is removed at the next start. ([#52])
+
 ## 9.1.0-beta.2
 
 2026-12-30. Two [security fixes](#security) and bug fixes for Android, iOS and the JavaScript code, since 9.1.0-beta.1. They do not depend on the update server you use.

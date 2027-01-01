@@ -710,6 +710,94 @@ TEST(updateThatCrashesAfterARestartOnTheScreenIsRolledBackAtOnce)
     CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
 }
 
+#pragma mark - Download of an update that is on the disk
+
+static NSString *bundleOnDisk(NSString *hash)
+{
+    return [NSString stringWithContentsOfFile:file([hash stringByAppendingPathComponent:@"app.jsbundle"]) encoding:NSUTF8StringEncoding error:nil];
+}
+
+// "first" runs, "second" waits for the restart, and the server offers "first" again. The block makes that download fail.
+static void checkTheWayBackAfter(dispatch_block_t failedDownload)
+{
+    if (launchNumber() == 0) {
+        install(@"first", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        call(^{ [module notifyApplicationReady:ignoreResult rejecter:ignoreError]; });
+        install(@"second", CodePushInstallModeOnNextRestart);
+        failedDownload();
+        CHECK([bundleOnDisk(@"first") isEqualToString:@"first"], @"The update to go back to has the bundle %@", bundleOnDisk(@"first"));
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 2) {
+        CHECK([runningBundle() isEqualToString:@"second"], @"Runs %@", runningBundle());
+        launchAgain(UIApplicationStateActive); // It crashes.
+    }
+    CHECK([runningBundle() isEqualToString:@"first"], @"After the rollback runs %@", runningBundle());
+}
+
+TEST(downloadWithAnHttpErrorKeepsTheUpdateToGoBackTo)
+{
+    checkTheWayBackAfter(^{
+        serverStatus = 503;
+        serverChunks = @[[@"error page" dataUsingEncoding:NSUTF8StringEncoding]];
+        CHECK(download(@"first", NO), @"The download did not fail");
+    });
+}
+
+TEST(refusedDownloadKeepsTheUpdateToGoBackTo)
+{
+    checkTheWayBackAfter(^{
+        setOption(@YES);
+        serverChunks = @[[@"login page" dataUsingEncoding:NSUTF8StringEncoding]];
+        CHECK(download(@"first", NO), @"The download did not fail");
+        serveZip();
+        CHECK(download(@"first", NO), @"The download did not fail");
+    });
+}
+
+TEST(endOfTheAppDuringADownloadKeepsTheUpdateToGoBackTo)
+{
+    checkTheWayBackAfter(^{
+        serverChunks = @[bytes(10), bytes(10)];
+        serverDelay = 1;
+        call(^{ [module downloadUpdate:package(@"first") notifyProgress:NO resolver:ignoreResult rejecter:ignoreError]; });
+        pass(0.3);
+    });
+}
+
+TEST(completeDownloadReplacesTheOldFiles)
+{
+    install(@"first", CodePushInstallModeOnNextRestart);
+    [@"old" writeToFile:file(@"first/old.png") atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    serverChunks = @[[@"again" dataUsingEncoding:NSUTF8StringEncoding]];
+    NSError *error = download(@"first", NO);
+    CHECK(!error, @"%@", error);
+    CHECK([bundleOnDisk(@"first") isEqualToString:@"again"], @"The bundle is %@", bundleOnDisk(@"first"));
+    CHECK(![NSFileManager.defaultManager fileExistsAtPath:file(@"first/old.png")], @"A file of the old download is still there");
+    NSArray *names = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:file(@"") error:nil] sortedArrayUsingSelector:@selector(compare:)];
+    CHECK([names isEqual:(@[@"codepush.json", @"first"])], @"On the disk: %@", names);
+}
+
+TEST(leftoversOfADownloadAreRemovedAtTheNextStart)
+{
+    NSArray *leftovers = @[@"download.zip", @"unzipped/file", @"new-update/file"];
+    if (launchNumber() == 0) {
+        install(@"first", CodePushInstallModeOnNextRestart);
+        for (NSString *name in leftovers) {
+            [NSFileManager.defaultManager createDirectoryAtPath:file(name).stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+            [@"x" writeToFile:file(name) atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        }
+        launchAgain(UIApplicationStateActive);
+    }
+    for (NSString *name in leftovers) {
+        CHECK(![NSFileManager.defaultManager fileExistsAtPath:file(name)], @"%@ is still there", name);
+    }
+    CHECK([runningBundle() isEqualToString:@"first"], @"Runs %@", runningBundle());
+}
+
 #pragma mark - Restart
 
 TEST(queuedRestartWithoutAnUpdateIsDone)
@@ -1535,6 +1623,7 @@ TEST(hashWithANulCharacterIsRefused) { checkIsRefused([NSString stringWithFormat
 TEST(hashWithTheNameOfTheStatusFileIsRefused) { checkIsRefused(@"codepush.json"); }
 TEST(hashWithTheNameOfTheDownloadIsRefused) { checkIsRefused(@"download.zip"); }
 TEST(hashWithTheNameOfTheUnzippedFolderIsRefused) { checkIsRefused(@"unzipped"); }
+TEST(hashWithTheNameOfTheFolderOfADownloadIsRefused) { checkIsRefused(@"new-update"); }
 
 // Other servers can use another format than the CLI.
 TEST(hashInAnotherFormatIsAccepted)

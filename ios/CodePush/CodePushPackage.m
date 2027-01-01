@@ -1,4 +1,5 @@
 #import "CodePush.h"
+#import <sys/stdio.h>
 #if __has_include(<SSZipArchive/SSZipArchive.h>)
 #import <SSZipArchive/SSZipArchive.h>
 #else
@@ -35,6 +36,7 @@
 
 static NSString *const DiffManifestFileName = @"hotcodepush.json";
 static NSString *const DownloadFileName = @"download.zip";
+static NSString *const NewUpdateFolderName = @"new-update";
 static NSString *const RelativeBundlePathKey = @"bundlePath";
 static NSString *const StatusFile = @"codepush.json";
 static NSString *const UpdateBundleFileName = @"app.jsbundle";
@@ -69,7 +71,7 @@ static NSString *const UnzippedFolderName = @"unzipped";
 
 /*
  * The hash becomes the name of a folder next to the other updates, and an old folder with this name is
- * deleted before the download. So it must be one name, and none that the library uses there itself.
+ * replaced after the download. So it must be one name, and none that the library uses there itself.
  * Every other format is allowed, because not all servers use the hash of the CLI.
  */
 + (BOOL)isUsablePackageHash:(id)packageHash
@@ -77,7 +79,7 @@ static NSString *const UnzippedFolderName = @"unzipped";
     return [packageHash isKindOfClass:[NSString class]]
         // Not containsString:, because that one does not find a slash that a combining character follows.
         && [packageHash rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"/\0"]].location == NSNotFound
-        && ![@[@"", @".", @"..", StatusFile, DownloadFileName, UnzippedFolderName] containsObject:packageHash];
+        && ![@[@"", @".", @"..", StatusFile, DownloadFileName, NewUpdateFolderName, UnzippedFolderName] containsObject:packageHash];
 }
 
 + (void)downloadPackage:(NSDictionary *)updatePackage
@@ -97,14 +99,6 @@ static NSString *const UnzippedFolderName = @"unzipped";
             CPLog(@"%@", message);
             return failCallback([CodePushErrorUtils errorWithMessage:message]);
         }
-
-        // Nothing of an update that was not verified may stay on the disk.
-        void (^reportFailure)(NSError *err) = failCallback;
-        failCallback = ^(NSError *err) {
-            [[NSFileManager defaultManager] removeItemAtPath:[self getPackageFolderPath:newUpdateHash] error:nil];
-            [[NSFileManager defaultManager] removeItemAtPath:[self getUnzippedFolderPath] error:nil];
-            reportFailure(err);
-        };
     }
 
     if (![self isUsablePackageHash:newUpdateHash]) {
@@ -115,16 +109,21 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                             userInfo:@{ NSLocalizedDescriptionKey: errorMessage }]);
     }
 
-    NSString *newUpdateFolderPath = [self getPackageFolderPath:newUpdateHash];
+    // Nothing of an update that failed stays on the disk.
+    void (^reportFailure)(NSError *err) = failCallback;
+    failCallback = ^(NSError *err) {
+        [[NSFileManager defaultManager] removeItemAtPath:[self getNewUpdateFolderPath] error:nil];
+        [[NSFileManager defaultManager] removeItemAtPath:[self getUnzippedFolderPath] error:nil];
+        reportFailure(err);
+    };
+
+    // An update with this hash can already be there, also as the one to go back to. It stays until the new one
+    // is complete and checked.
+    NSString *newUpdateFolderPath = [self getNewUpdateFolderPath];
     NSString *newUpdateMetadataPath = [newUpdateFolderPath stringByAppendingPathComponent:UpdateMetadataFileName];
     NSError *error;
     
-    if ([[NSFileManager defaultManager] fileExistsAtPath:newUpdateFolderPath]) {
-        // This removes any stale data in newUpdateFolderPath that could have been left
-        // uncleared due to a crash or error during the download or install process.
-        [[NSFileManager defaultManager] removeItemAtPath:newUpdateFolderPath
-                                                   error:&error];
-    } else if (![[NSFileManager defaultManager] fileExistsAtPath:[self getCodePushPath]]) {
+    if (![[NSFileManager defaultManager] fileExistsAtPath:[self getCodePushPath]]) {
         [[NSFileManager defaultManager] createDirectoryAtPath:[self getCodePushPath]
                                   withIntermediateDirectories:YES
                                                    attributes:nil
@@ -151,6 +150,7 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                     NSError *error = nil;
                                                     NSString * unzippedFolderPath = [CodePushPackage getUnzippedFolderPath];
                                                     NSMutableDictionary * mutableUpdatePackage = [updatePackage mutableCopy];
+                                                    [[NSFileManager defaultManager] removeItemAtPath:newUpdateFolderPath error:nil];
                                                     if (isZip) {
                                                         if ([[NSFileManager defaultManager] fileExistsAtPath:unzippedFolderPath]) {
                                                             // This removes any unzipped download data that could have been left
@@ -251,7 +251,6 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                                                                                error:&error];
                                                             if (!manifestJSON) {
                                                                 // Mostly a damaged download. Not a CodePush error, because the update can install later.
-                                                                [[NSFileManager defaultManager] removeItemAtPath:newUpdateFolderPath error:nil];
                                                                 failCallback(error);
                                                                 return;
                                                             }
@@ -272,7 +271,6 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                             }
                                                             if (refusal) {
                                                                 CPLog(@"%@", refusal);
-                                                                [[NSFileManager defaultManager] removeItemAtPath:newUpdateFolderPath error:nil];
                                                                 failCallback([CodePushErrorUtils errorWithMessage:refusal]);
                                                                 return;
                                                             }
@@ -469,7 +467,7 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                                         atomically:YES
                                                                           encoding:NSUTF8StringEncoding
                                                                              error:&error];
-                                                    if (error) {
+                                                    if (error || ![self moveNewUpdateToFolder:[self getPackageFolderPath:newUpdateHash] error:&error]) {
                                                         failCallback(error);
                                                     } else {
                                                         doneCallback();
@@ -671,6 +669,41 @@ static NSString *const UnzippedFolderName = @"unzipped";
     }
     
     return info[@"previousPackage"];
+}
+
++ (NSString *)getNewUpdateFolderPath
+{
+    return [[self getCodePushPath] stringByAppendingPathComponent:NewUpdateFolderName];
+}
+
+/*
+ * An old folder is replaced in one step, so that there is always a complete one.
+ */
++ (BOOL)moveNewUpdateToFolder:(NSString *)folderPath
+                        error:(NSError **)error
+{
+    NSString *newUpdateFolderPath = [self getNewUpdateFolderPath];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:folderPath]) {
+        return [[NSFileManager defaultManager] moveItemAtPath:newUpdateFolderPath toPath:folderPath error:error];
+    }
+
+    if (renamex_np(newUpdateFolderPath.fileSystemRepresentation, folderPath.fileSystemRepresentation, RENAME_SWAP) != 0) {
+        *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
+        return NO;
+    }
+    // This is the old one now.
+    [[NSFileManager defaultManager] removeItemAtPath:newUpdateFolderPath error:nil];
+    return YES;
+}
+
+/*
+ * The app can end during a download. Only for the start of the app, when no download runs.
+ */
++ (void)removeUnfinishedDownload
+{
+    for (NSString *path in @[[self getDownloadFilePath], [self getNewUpdateFolderPath], [self getUnzippedFolderPath]]) {
+        [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+    }
 }
 
 + (NSString *)getStatusFilePath

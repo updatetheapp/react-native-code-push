@@ -210,6 +210,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     }
     if (isFirstBundleOfLaunch) {
         [self repairPendingUpdate];
+        [CodePushPackage removeUnfinishedDownload];
     }
 
     NSString *logMessageFormat = @"Loading JS bundle from %@";
