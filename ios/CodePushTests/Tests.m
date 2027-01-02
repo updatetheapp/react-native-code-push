@@ -2069,6 +2069,7 @@ TEST(hashInAnotherFormatIsAccepted)
 }
 
 #import "SignatureTests.h"
+#import "BundlePatchTests.h"
 
 #pragma mark - Program
 
