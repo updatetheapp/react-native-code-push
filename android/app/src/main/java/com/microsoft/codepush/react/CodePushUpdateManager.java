@@ -533,7 +533,9 @@ public class CodePushUpdateManager {
         updateCurrentPackageInfo(info);
 
         // Only now, because the line above fails without free space, and then the old state stays valid.
-        if (unusedPackageHash != null && !unusedPackageHash.equals(packageHash)) {
+        // After a pending update was replaced by the running one, that one is the current and the previous update.
+        if (unusedPackageHash != null && !unusedPackageHash.equals(packageHash)
+                && !unusedPackageHash.equals(info.optString(CodePushConstants.PREVIOUS_PACKAGE_KEY, null))) {
             FileUtils.deleteDirectoryAtPath(getPackageFolderPath(unusedPackageHash));
         }
     }
@@ -542,7 +544,11 @@ public class CodePushUpdateManager {
         JSONObject info = getCurrentPackageInfo();
         String currentPackageFolderPath = getCurrentPackageFolderPath();
         FileUtils.deleteDirectoryAtPath(currentPackageFolderPath);
-        CodePushUtils.setJSONValueForKey(info, CodePushConstants.CURRENT_PACKAGE_KEY, info.optString(CodePushConstants.PREVIOUS_PACKAGE_KEY, null));
+        String currentPackageHash = info.optString(CodePushConstants.CURRENT_PACKAGE_KEY, null);
+        String previousPackageHash = info.optString(CodePushConstants.PREVIOUS_PACKAGE_KEY, null);
+        // The same update as both is no way back: it just failed, and its files are gone.
+        boolean isSame = currentPackageHash != null && currentPackageHash.equals(previousPackageHash);
+        CodePushUtils.setJSONValueForKey(info, CodePushConstants.CURRENT_PACKAGE_KEY, isSame ? null : previousPackageHash);
         CodePushUtils.setJSONValueForKey(info, CodePushConstants.PREVIOUS_PACKAGE_KEY, null);
         updateCurrentPackageInfo(info);
     }
