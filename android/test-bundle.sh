@@ -13,9 +13,31 @@ cat >> android/app/build.gradle <<'GRADLE'
 
 if (findProperty("bundleTest") == "ownName") { react { bundleAssetName = "own.bundle" } }
 if (findProperty("bundleTest") == "writesNothing") { react { cliFile = file("../../writes-nothing.js") } }
-if (findProperty("bundleTest") in ["taskOff", "ownTask"]) {
+if (findProperty("bundleTest") in ["taskOff", "ownTask", "packagingRule"]) {
     tasks.matching { it.name == "createBundleReleaseJsAndAssets" }.configureEach { enabled = false }
 }
+// Gradle can miss a file that is written shortly before the build. Here it always does: the file comes after the merge.
+def late = ["missed", "missedOtherName", "missedOtherVariant", "missedDebuggable", "missedLeftOut"]
+if (findProperty("bundleTest") in late) {
+    def folder = findProperty("bundleTest") == "missedOtherVariant" ? "debug" : "main"
+    def name = findProperty("bundleTest") == "missedOtherName" ? "main.jsbundle" : "index.android.bundle"
+    def lateFile = file("src/$folder/assets/$name")
+    tasks.matching { it.name == "createBundleReleaseJsAndAssets" }.configureEach { enabled = false }
+    tasks.matching { it.name == "mergeReleaseAssets" }.configureEach {
+        outputs.upToDateWhen { false }
+        doLast { lateFile.parentFile.mkdirs(); lateFile.text = "bundle-test-late" }
+    }
+}
+if (findProperty("bundleTest") == "missedDebuggable") { android { buildTypes { release { debuggable true } } } }
+if (findProperty("bundleTest") == "packagingRule") { android { packagingOptions { resources { excludes += "**/*.bundle" } } } }
+if (findProperty("bundleTest") == "otherFlavor") {
+    android {
+        flavorDimensions "tier"
+        productFlavors { free { dimension "tier" }; paid { dimension "tier" } }
+    }
+    tasks.matching { it.name == "createBundleFreeReleaseJsAndAssets" }.configureEach { enabled = false }
+}
+if (findProperty("bundleTest") == "missedLeftOut") { android { aaptOptions { ignoreAssetsPattern "!*.bundle" } } }
 // Tasks of the app that write into the output folder of the bundle task.
 if (findProperty("bundleTest") in ["ownTask", "moreFiles"]) {
     def isOwnTask = findProperty("bundleTest") == "ownTask"
@@ -110,3 +132,34 @@ echo 'bundle-test-own' > android/app/src/main/assets/index.android.bundle
 check_task_off "own bundle in the assets folder" taskOff
 grep -q bundle-test-own "$merged/index.android.bundle" || fail "own bundle in the assets folder: it is not in the assets"
 echo "ok: own bundle in the assets folder"
+rm android/app/src/main/assets/index.android.bundle
+
+check="Gradle missed the own bundle"
+if gradle :app:mergeReleaseAssets -PbundleTest=missed; then fail "$check: the build succeeded"; fi
+grep -q "CodePush: Gradle did not see the JavaScript bundle" "$log" || fail "$check: the build failed for another reason"
+echo "ok: $check: the build stops"
+check_task_off "the build after it" taskOff
+grep -q bundle-test-late "$merged/index.android.bundle" || fail "the build after it: the own bundle is not in the assets"
+echo "ok: the build after it has the own bundle"
+rm android/app/src/main/assets/index.android.bundle
+
+# None of these may stop the build.
+for case in missedOtherName missedOtherVariant missedDebuggable missedLeftOut; do
+    check_task_off "$case" "$case"
+    grep -q "CodePush: the variant release has no JavaScript bundle" "$log" || fail "$case: no warning"
+    echo "ok: $case: only a warning"
+    rm -r android/app/src/main/assets android/app/src/debug/assets 2> /dev/null || true
+done
+
+mkdir -p android/app/src/main/assets
+echo 'bundle-test-own' > android/app/src/main/assets/index.android.bundle
+check_task_off "a packaging rule for the own bundle" packagingRule
+echo "ok: a packaging rule for the own bundle does not stop the build"
+rm -r android/app/src/main/assets
+
+mkdir -p android/app/src/paid/assets
+echo 'bundle-test-own' > android/app/src/paid/assets/index.android.bundle
+gradle :app:mergeFreeReleaseAssets -PbundleTest=otherFlavor || fail "own bundle of another flavor: the build failed"
+grep -q "CodePush: the variant freeRelease has no JavaScript bundle" "$log" || fail "own bundle of another flavor: no warning"
+echo "ok: own bundle of another flavor: only a warning"
+rm -r android/app/src/paid

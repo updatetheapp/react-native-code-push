@@ -73,6 +73,17 @@ def findCodePushPath(File ownFolder) {
     return codePushPath
 }
 
+/**
+ * The class of the Android plugin that knows which assets an app leaves out on purpose (ignoreAssetsPattern), or null.
+ */
+def findAssetFilterClass() {
+    try {
+        return androidComponents.getClass().classLoader.loadClass("com.android.ide.common.resources.PatternBasedFileFilter")
+    } catch (ClassNotFoundException ignored) {
+        return null
+    }
+}
+
 def codePushOwnFolder = buildscript.sourceFile?.parentFile?.parentFile
 
 android.buildTypes.each { buildType ->
@@ -199,14 +210,37 @@ afterEvaluate {
             def mergeAssetsTask = tasks.findByName("merge${targetName}Assets")
             mergeAssetsTask?.inputs?.property("codePushHashIsAnOutput", true)
 
-            // The bundle task can be off on purpose, so this is only a warning.
-            def mergedAssetsDir = mergeAssetsTask?.outputDir
-            mergeAssetsTask?.doLast {
-                if (!mergedAssetsDir.file(taskBundleName).get().asFile.exists()) {
-                    logger.warn("CodePush: the variant ${variantName} has no JavaScript bundle \"${taskBundleName}\" in its assets. " +
-                            "If the app has its own bundle with another name, set bundleAssetName in the react block. " +
-                            "If this build loads its JavaScript from Metro, add \"${variantName}\" to debuggableVariants there.")
+            // Look at what goes into the app. This is a task of its own, because Gradle can skip the merge as up to date.
+            if (mergeAssetsTask) {
+                def mergedAssetsDir = mergeAssetsTask.outputDir
+                def isDebuggable = variant.buildType.debuggable
+                def assetFilterClass = findAssetFilterClass()
+                def leftOutPatterns = mergeAssetsTask.hasProperty("ignoreAssetsPatterns") ? mergeAssetsTask.ignoreAssetsPatterns : null
+                def checkBundle = tasks.create(name: "checkBundle${targetName}") {
+                    dependsOn(mergeAssetsTask)
+                    doLast {
+                        if (mergedAssetsDir.file(taskBundleName).get().asFile.exists()) {
+                            return
+                        }
+                        def missedBundle = ownBundles.find { it.isFile() }
+                        def isLeftOut = true
+                        try {
+                            isLeftOut = assetFilterClass.getConstructor(List).newInstance(leftOutPatterns.get()).isIgnored(taskBundleName, false)
+                        } catch (Exception e) {
+                            // Another version of the Android plugin. Then it is not clear, and a warning is enough.
+                            logger.info("CodePush: cannot read ignoreAssetsPattern. Reason: ${e}")
+                        }
+                        if (missedBundle != null && !isDebuggable && !isLeftOut) {
+                            throw new GradleException("CodePush: Gradle did not see the JavaScript bundle ${missedBundle}, so the app does not have it and would crash at its start. " +
+                                    "This can happen when the file is written shortly before the build. Build again, or use the Gradle option --no-watch-fs.")
+                        }
+                        // The bundle task can be off on purpose, so this is only a warning.
+                        logger.warn("CodePush: the variant ${variantName} has no JavaScript bundle \"${taskBundleName}\" in its assets. " +
+                                "If the app has its own bundle with another name, set bundleAssetName in the react block. " +
+                                "If this build loads its JavaScript from Metro, add \"${variantName}\" to debuggableVariants there.")
+                    }
                 }
+                mergeAssetsTask.finalizedBy(checkBundle)
             }
 
             runBefore("merge${targetName}Resources", generateBundledResourcesHash)
