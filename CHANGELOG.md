@@ -27,7 +27,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - An update that still waited for the restart could be reported to the server as installed. ([#44])
 - In an app with two React Native hosts, a good update was rolled back when the second host started before the update reported ready. An old `RCTBridge` that is left in the AppDelegate counts as a host too, and the log now names it. ([#46])
 - The app crashed at every start when the bundle of an installed update was missing. Now the version before runs, or the bundle of the store, and the phone can load the update again. While the phone is locked, nothing is deleted. ([#84])
-- The files of the running update could be deleted: the server went back to it before a waiting update had started, and then the next update was installed. ([#86])
+- The files of the running update could be deleted: the server went back to it before a waiting update had started, and then the next update was installed. If that running update itself fails after the server went back to it, the bundle of the store runs, as before. ([#86])
 - An update with a file name such as `é.png` or `중요.png` was refused when the phone got only the changed files, or when the app has a public key. ([#85])
 - A web page, for example the login page of a Wi-Fi network, was installed as an update, or it blocked the update in an app with a public key. Now it is an error of the connection, like every answer other than status 200, and the next check tries again. ([#87])
 - The iOS code no longer uses the calls that React Native has announced to remove (`RCTBridge.bundleURL` and `RCTRootView.h`). It has not been built with React Native 0.90. ([#63])

@@ -2601,13 +2601,16 @@ TEST(runningUpdateStaysAfterARestartToo)
     CHECK(exists(@"a/app.jsbundle"), @"The running update was deleted");
 }
 
-TEST(rollbackKeepsTheVersionBeforeWhenItIsTheSame)
+// There is no other update to go back to, and the same one again would fail again.
+TEST(failedUpdateThatReplacesItselfGoesBackToTheStoreBundle)
 {
     runUpdate(@"a");
     install(@"b", CodePushInstallModeOnNextRestart);
     install(@"a", CodePushInstallModeOnNextRestart);
     call(^{ [CodePush rollbackPackage]; });
-    CHECK([runningBundle() isEqualToString:@"a"], @"%@ runs", runningBundle());
+    CHECK([runningBundle() isEqualToString:@"binary\n"], @"%@ runs", runningBundle());
+    CHECK(!exists(@"a"), @"The files of the failed update are still there");
+    CHECK([CodePush isFailedHash:@"a"], @"The update is not on the failed list");
 }
 
 TEST(crashOfTheNextUpdateGoesBackToTheRunningOne)
