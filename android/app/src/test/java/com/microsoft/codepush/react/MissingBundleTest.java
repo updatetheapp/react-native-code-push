@@ -3,10 +3,12 @@ package com.microsoft.codepush.react;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import android.os.Handler;
 
+import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -15,6 +17,7 @@ import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Field;
 
 // The update "b" is installed after "a", and its bundle is not there any more.
 public class MissingBundleTest {
@@ -64,6 +67,81 @@ public class MissingBundleTest {
         app.startAgain();
 
         assertRuns("a");
+    }
+
+    @Test
+    public void theUpdateBeforeRunsWhenTheWholeFolderIsGone() {
+        FileUtils.deleteDirectoryAtPath(bundleFile("b").getParent());
+
+        app.startAgain();
+
+        assertRuns("a");
+        assertEquals("a", app.manager.getCurrentPackageHash());
+    }
+
+    // Two processes of the app find the same fault, and the other one goes back in the middle of the work of this one.
+    @Test
+    public void theUpdateBeforeStaysWhenAnotherProcessGoesBackToo() throws Exception {
+        for (boolean isCrash : new boolean[]{false, true}) {
+            for (int step = 1; step <= 12; step++) {
+                String hash = "c" + step + isCrash;
+                install(hash);
+                app.startAgain();
+                bundle();
+                if (isCrash) {
+                    app.settings.setLoadingUpdateHadScreen();
+                } else {
+                    confirm();
+                    remove(hash);
+                }
+                Field manager = CodePush.class.getDeclaredField("mUpdateManager");
+                manager.setAccessible(true);
+                manager.set(app.codePush, new OtherProcessGoesBack(step, hash));
+                // The same work as at a start.
+                app.codePush.initializeUpdateAfterRestart();
+                bundle();
+
+                app.startAgain();
+                assertRuns("b");
+                assertFalse("step " + step, app.settings.isFailedHash("b"));
+            }
+        }
+    }
+
+    private class OtherProcessGoesBack extends CodePushUpdateManager {
+        private int step;
+        private final String failedHash;
+
+        OtherProcessGoesBack(int step, String failedHash) {
+            super(files.getRoot().getPath());
+            this.step = step;
+            this.failedHash = failedHash;
+        }
+
+        @Override
+        public JSONObject getCurrentPackageInfo() {
+            JSONObject info = super.getCurrentPackageInfo();
+            CodePushUpdateManager other = new CodePushUpdateManager(files.getRoot().getPath());
+            if (--step == 0 && failedHash.equals(other.getCurrentPackageHash())) {
+                other.rollbackPackage();
+            }
+            return info;
+        }
+    }
+
+    // The next install must not take the running update for one that only waits.
+    @Test
+    public void aRestartThatFailsAfterTheLossKeepsTheRunningUpdate() throws Exception {
+        install("c");
+        remove("c");
+
+        assertThrows(IllegalAccessException.class, () -> app.codePush.restartIntoUpdate(bundleFile -> {
+            throw new IllegalAccessException();
+        }));
+        assertNull(app.settings.getPendingUpdate());
+        install("d");
+
+        assertTrue(bundleFile("b").exists());
     }
 
     @Test

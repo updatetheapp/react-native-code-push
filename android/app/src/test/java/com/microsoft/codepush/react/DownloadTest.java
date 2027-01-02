@@ -139,11 +139,38 @@ public class DownloadTest {
     @Test
     public void aWebPageDoesNotBlockASignedUpdate() throws Exception {
         answerWithoutALength("<html>Login</html>".getBytes(StandardCharsets.UTF_8));
-        String hash = String.join("", Collections.nCopies(64, "a"));
-        JSONObject update = new JSONObject().put("packageHash", hash)
-                .put("downloadUrl", "http://localhost:" + server.getLocalPort() + "/");
 
-        assertThrows(IOException.class, () -> manager.downloadPackage(update, "index.android.bundle", progress -> { }, "key"));
+        assertThrows(IOException.class, this::downloadSigned);
+    }
+
+    @Test
+    public void anEmptyAnswerDoesNotBlockASignedUpdate() {
+        answer("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", true);
+
+        assertThrows(IOException.class, this::downloadSigned);
+    }
+
+    private void downloadSigned() throws Exception {
+        JSONObject update = new JSONObject().put("packageHash", String.join("", Collections.nCopies(64, "a")))
+                .put("downloadUrl", "http://localhost:" + server.getLocalPort() + "/");
+        manager.downloadPackage(update, "index.android.bundle", progress -> { }, "key");
+    }
+
+    // Some file stores put an access token into the address, and apps send such errors to their error service.
+    @Test
+    public void anErrorDoesNotHaveTheParametersOfTheAddress() {
+        String address = "http://localhost:" + server.getLocalPort() + "/path/file.zip";
+        for (String response : new String[]{"404 Not Found\r\nContent-Length: 0\r\n\r\n", "503 Busy\r\nContent-Length: 0\r\n\r\n",
+                "206 Partial Content\r\nContent-Length: 6\r\n\r\nbundle", "200 OK\r\nContent-Length: 6\r\n\r\n<html>"}) {
+            answer("HTTP/1.1 " + response, true);
+
+            Exception error = assertThrows(IOException.class, () -> download(address + "?token=secret#secret"));
+
+            assertTrue(error.toString(), error.getMessage().contains(address));
+            assertFalse(error.toString(), error.getMessage().contains("secret"));
+        }
+        Exception error = assertThrows(CodePushMalformedDataException.class, () -> download("unknown://host/file?token=secret"));
+        assertFalse(error.toString(), error.getMessage().contains("secret"));
     }
 
     @Test

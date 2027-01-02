@@ -40,7 +40,8 @@ public class CodePush implements ReactPackage {
     static final Set<String> sUpdatesWithoutBundle = Collections.synchronizedSet(new HashSet<String>());
     static final Set<String> sRestartedUpdates = Collections.synchronizedSet(new HashSet<String>());
 
-    private boolean mDidUpdate = false;
+    // The hash of the update that runs for the first time. Null when none does.
+    private String mFirstRunHash = null;
     private boolean mIsStartRegistered = false;
 
     private String mAssetsBundleFileName;
@@ -209,7 +210,11 @@ public class CodePush implements ReactPackage {
     }
 
     public boolean didUpdate() {
-        return mDidUpdate;
+        return mFirstRunHash != null;
+    }
+
+    String getFirstRunHash() {
+        return mFirstRunHash;
     }
 
     public String getAppVersion() {
@@ -282,10 +287,14 @@ public class CodePush implements ReactPackage {
         String packageFilePath = null;
         try {
             // At most two: the current update and the one before.
-            for (int i = 0; i < 2 && mUpdateManager.isCurrentBundleMissing(assetsBundleFileName); i++) {
-                leaveUpdateWithoutBundle();
+            String currentHash = mUpdateManager.getCurrentPackageHash();
+            boolean isMissing = mUpdateManager.isBundleMissing(currentHash, assetsBundleFileName);
+            for (int i = 0; i < 2 && isMissing; i++) {
+                leaveUpdateWithoutBundle(currentHash);
+                currentHash = mUpdateManager.getCurrentPackageHash();
+                isMissing = mUpdateManager.isBundleMissing(currentHash, assetsBundleFileName);
             }
-            if (!mUpdateManager.isCurrentBundleMissing(assetsBundleFileName)) {
+            if (!isMissing) {
                 packageFilePath = mUpdateManager.getCurrentPackageBundlePath(this.mAssetsBundleFileName);
             }
         } catch (CodePushMalformedDataException e) {
@@ -308,7 +317,7 @@ public class CodePush implements ReactPackage {
             return packageFilePath;
         } else {
             // The binary version is newer.
-            this.mDidUpdate = false;
+            this.mFirstRunHash = null;
             if (!this.mIsDebugMode || hasBinaryVersionChanged(packageMetadata)) {
                 this.clearUpdates();
             }
@@ -321,14 +330,13 @@ public class CodePush implements ReactPackage {
 
     // React Native stops the app when the file is not there, at each start. The update is not blocked, so the
     // phone can download it again.
-    private void leaveUpdateWithoutBundle() {
-        mDidUpdate = false;
+    private void leaveUpdateWithoutBundle(String packageHash) {
+        mFirstRunHash = null;
         if (!isStorageUnlocked()) {
             CodePushUtils.log("The bundle of the update cannot be read before the phone is unlocked.");
             return;
         }
 
-        String packageHash = mUpdateManager.getCurrentPackageHash();
         CodePushUtils.log("The bundle of the update " + packageHash + " is missing, going back to the version before.");
         sUpdatesWithoutBundle.add(packageHash);
         JSONObject pendingUpdate = mSettingsManager.getPendingUpdate();
@@ -336,7 +344,7 @@ public class CodePush implements ReactPackage {
             mSettingsManager.removePendingUpdate();
         }
         try {
-            mUpdateManager.rollbackPackage();
+            mUpdateManager.rollbackPackage(packageHash);
         } catch (CodePushUnknownException e) {
             // No free space. The folder of the update is deleted, so the version in the app runs.
             CodePushUtils.log(e);
@@ -373,17 +381,19 @@ public class CodePush implements ReactPackage {
     // The update is marked as loading first, because the new JavaScript can confirm it before restart returns.
     void restartIntoUpdate(Restart restart) throws Exception {
         JSONObject waitingUpdate = mSettingsManager.isPendingUpdate(null) ? mSettingsManager.getPendingUpdate() : null;
-        boolean didUpdate = mDidUpdate;
+        String firstRunHash = mFirstRunHash;
 
         initializeUpdateAfterRestart();
         try {
             // After the mark, because that can roll back an update that is not confirmed, and delete its files.
             restart.run(getJSBundleFileInternal(mAssetsBundleFileName));
         } catch (Exception e) {
-            // Nothing restarted. Marked as loading, a good update would look broken at the next start.
-            if (waitingUpdate != null) {
+            // Nothing restarted. Marked as loading, a good update would look broken at the next start. An update that
+            // is not the current one any more lost its bundle, and must not look like one that waits.
+            if (waitingUpdate != null && waitingUpdate.optString(CodePushConstants.PENDING_UPDATE_HASH_KEY)
+                    .equals(mUpdateManager.getCurrentPackageHash())) {
                 mSettingsManager.savePendingUpdate(waitingUpdate);
-                mDidUpdate = didUpdate;
+                mFirstRunHash = firstRunHash;
             }
             throw e;
         }
@@ -400,7 +410,7 @@ public class CodePush implements ReactPackage {
 
         // Reset the state which indicates that
         // the app was just freshly updated.
-        mDidUpdate = false;
+        mFirstRunHash = null;
 
         JSONObject pendingUpdate = mSettingsManager.getPendingUpdate();
         if (pendingUpdate != null) {
@@ -419,12 +429,12 @@ public class CodePush implements ReactPackage {
                     }
                 }
 
-                if (mUpdateManager.isCurrentBundleMissing(mAssetsBundleFileName)) {
-                    leaveUpdateWithoutBundle();
+                if (mUpdateManager.isBundleMissing(currentHash, mAssetsBundleFileName)) {
+                    leaveUpdateWithoutBundle(currentHash);
                     return;
                 }
 
-                packageMetadata = this.mUpdateManager.getCurrentPackage();
+                packageMetadata = mUpdateManager.getPackage(currentHash);
             } catch (CodePushMalformedDataException e) {
                 // We need to recover the app in case 'codepush.json' is corrupted
                 CodePushUtils.log(e);
@@ -445,29 +455,30 @@ public class CodePush implements ReactPackage {
             }
 
             try {
+                String pendingHash = pendingUpdate.getString(CodePushConstants.PENDING_UPDATE_HASH_KEY);
                 boolean updateIsLoading = pendingUpdate.getBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY);
                 ProcessExit.Cause lastEnd = !updateIsLoading ? null
                         : ProcessExit.getCause(mContext, pendingUpdate.optInt(CodePushConstants.PENDING_UPDATE_PROCESS_ID_KEY));
                 if (updateIsLoading && mSettingsManager.retryInterruptedUpdate(lastEnd)) {
                     CodePushUtils.log("The app was closed while the update was loading, trying the update once more.");
-                    mDidUpdate = true;
+                    mFirstRunHash = pendingHash;
                 } else if (updateIsLoading) {
                     // Pending update was initialized, but notifyApplicationReady was not called.
                     // Therefore, deduce that it is a broken update and rollback.
                     CodePushUtils.log("Update did not finish loading the last time, rolling back to a previous version.");
                     sNeedToReportRollback = true;
-                    boolean hadError = mTelemetryManager.hasError(pendingUpdate.optString(CodePushConstants.PENDING_UPDATE_HASH_KEY));
-                    rollbackPackage(lastEnd == ProcessExit.Cause.CRASH || hadError
+                    boolean hadError = mTelemetryManager.hasError(pendingHash);
+                    rollbackPackage(packageMetadata, pendingHash, lastEnd == ProcessExit.Cause.CRASH || hadError
                             ? CodePushConstants.FAILED_REASON_CRASHED
                             : CodePushConstants.FAILED_REASON_NO_START);
                 } else {
                     // There is in fact a new update running for the first
                     // time, so update the local state to ensure the client knows.
-                    mDidUpdate = true;
+                    mFirstRunHash = pendingHash;
 
                     // Mark that we tried to initialize the new update, so that if it crashes,
                     // we will know that we need to rollback when the app next starts.
-                    mSettingsManager.savePendingUpdate(pendingUpdate.getString(CodePushConstants.PENDING_UPDATE_HASH_KEY),
+                    mSettingsManager.savePendingUpdate(pendingHash,
                             /* isLoading */true);
                     // After a restart in the running app no event of the activity comes. Without the observer
                     // no event comes at all.
@@ -552,14 +563,13 @@ public class CodePush implements ReactPackage {
         sAppVersion = appVersionOverride;
     }
 
-    private void rollbackPackage(String reason) {
-        JSONObject failedPackage = mUpdateManager.getCurrentPackage();
+    private void rollbackPackage(JSONObject failedPackage, String failedHash, String reason) {
         mSettingsManager.saveFailedUpdate(failedPackage, reason);
         mTelemetryManager.saveUnreportedRollback(failedPackage);
         // Here and not with the report, which can come late, more than once or never.
         mSettingsManager.setLatestRollbackInfo(failedPackage.optString(CodePushConstants.PACKAGE_HASH_KEY));
         try {
-            mUpdateManager.rollbackPackage();
+            mUpdateManager.rollbackPackage(failedHash);
         } catch (CodePushUnknownException e) {
             // No free space. The broken update is deleted, so the version in the app runs.
             CodePushUtils.log(e);

@@ -108,6 +108,34 @@ public class FailedDownloadTest {
     }
 
     @Test
+    public void anEmptyAnswerIsAFailedDownload() throws IOException {
+        for (byte[] response : new byte[][]{ok(new byte[0]), okWithoutALength(new byte[0])}) {
+            answer = response;
+
+            assertNotNull(download("one").error);
+            assertNotNull(download("three").error);
+
+            assertFalse(app.settings.isFailedHash("three"));
+            assertFalse(new File(files.getRoot(), "CodePush/three").exists());
+            assertNoLeftovers();
+        }
+        assertTheRollbackRuns("old one");
+    }
+
+    // A fault of the release. The phone would find the empty file at each start and download the update again.
+    @Test
+    public void aZipWithAnEmptyBundleIsAFailedUpdate() throws IOException {
+        answer = ok(zip(BUNDLE, "", "image.png", "image"));
+
+        assertTrue(download("three").error instanceof CodePushInvalidUpdateException);
+
+        assertEquals("not_a_package", app.settings.getFailedUpdate("three").optString("failedReason"));
+        assertFalse(new File(files.getRoot(), "CodePush/three").exists());
+        assertNoLeftovers();
+        assertTheRollbackRuns("old one");
+    }
+
+    @Test
     public void aCompleteDownloadReplacesTheWholeFolder() throws IOException {
         for (byte[] body : new byte[][]{"new one".getBytes(), zip(BUNDLE, "new one")}) {
             app.write("CodePush/one/left-over.txt", "");

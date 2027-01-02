@@ -127,25 +127,36 @@ public class CodePushUpdateManager {
         }
     }
 
-    // An empty file counts too: the phone can lose the content when it loses power. False when nobody can know it,
-    // because the name of the bundle comes later.
-    boolean isCurrentBundleMissing(String bundleFileName) {
-        JSONObject currentPackage = getCurrentPackage();
-        if (currentPackage == null
-                || (bundleFileName == null && !currentPackage.has(CodePushConstants.RELATIVE_BUNDLE_PATH_KEY))) {
+    // An empty file counts too: the phone can lose the content when it loses power. The whole folder can be gone too.
+    boolean isBundleMissing(String packageHash, String bundleFileName) {
+        if (packageHash == null) {
             return false;
         }
 
         // More than one look, because another process can replace the folder of the update right now.
         for (int i = 0; i < 3; i++) {
             synchronized (sReplaceLock) {
-                if (new File(getCurrentPackageBundlePath(bundleFileName)).length() > 0) {
+                if (!looksMissing(packageHash, bundleFileName)) {
                     return false;
                 }
             }
             SystemClock.sleep(50);
         }
         return true;
+    }
+
+    // False when nobody can know it: the metadata cannot be read, or the name of the bundle comes later.
+    private boolean looksMissing(String packageHash, String bundleFileName) {
+        File folder = new File(getPackageFolderPath(packageHash));
+        if (!folder.exists()) {
+            return true;
+        }
+        JSONObject updatePackage = getPackage(packageHash);
+        if (updatePackage == null) {
+            return false;
+        }
+        String bundlePath = updatePackage.optString(CodePushConstants.RELATIVE_BUNDLE_PATH_KEY, bundleFileName);
+        return bundlePath != null && new File(folder, bundlePath).length() == 0;
     }
 
     public String getPackageFolderPath(String packageHash) {
@@ -242,8 +253,13 @@ public class CodePushUpdateManager {
             new File(workingFolder, IN_USE_FILE_NAME).createNewFile();
             downloadAndCheckPackage(updatePackage, expectedBundleFileName, progressCallback, stringPublicKey, workingFolder);
         } catch (IOException | RuntimeException e) {
+            boolean isFolderRemoved = !new File(workingFolder, IN_USE_FILE_NAME).exists();
             // Nothing of an update that was not verified may stay on the disk.
             deleteWorkingFolder(workingFolder);
+            if (isFolderRemoved && e instanceof CodePushInvalidUpdateException) {
+                // The check found missing files. That says nothing about the update, so it must not be blocked.
+                throw new IOException("The files of the download were removed in the middle", e);
+            }
             throw e;
         }
         deleteWorkingFolder(workingFolder);
@@ -351,6 +367,11 @@ public class CodePushUpdateManager {
         }
     }
 
+    // Some file stores put an access token there, and apps send the errors of a download to their error service.
+    private static String withoutParameters(String url) {
+        return url == null ? null : url.replaceFirst("(?s)[?#].*", "");
+    }
+
     private void downloadAndCheckPackage(JSONObject updatePackage, String expectedBundleFileName,
                                          DownloadProgressCallback progressCallback,
                                          String stringPublicKey, File workingFolder) throws IOException {
@@ -386,11 +407,12 @@ public class CodePushUpdateManager {
             connection.setConnectTimeout(mDownloadTimeoutMillis);
             connection.setReadTimeout(mDownloadTimeoutMillis);
             connection.setRequestProperty("Accept-Encoding", "identity");
-            bin = new BufferedInputStream(connection.getInputStream());
-            // For example a redirect from https to http, which is not followed, or a part of the file.
+            // For example a redirect from https to http, which is not followed, or a part of the file. Before the
+            // stream, because its error for a status like 404 has the whole address.
             if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) {
-                throw new IOException("Received status " + connection.getResponseCode() + " from " + downloadUrlString);
+                throw new IOException("Received status " + connection.getResponseCode() + " from " + withoutParameters(downloadUrlString));
             }
+            bin = new BufferedInputStream(connection.getInputStream());
 
             long totalBytes = connection.getContentLength();
             long receivedBytes = 0;
@@ -426,11 +448,12 @@ public class CodePushUpdateManager {
 
             isZip = ByteBuffer.wrap(header).getInt() == 0x504b0304;
             isLengthUnknown = totalBytes < 0;
-            if (isLengthUnknown && receivedBytes < header.length) {
+            // Nothing at all is never an update, also when the server says so.
+            if (receivedBytes == 0 || (isLengthUnknown && receivedBytes < header.length)) {
                 throw new IOException("The download ended after " + receivedBytes + " bytes.");
             }
         } catch (MalformedURLException e) {
-            throw new CodePushMalformedDataException(downloadUrlString, e);
+            throw new CodePushMalformedDataException(withoutParameters(downloadUrlString), e);
         } finally {
             try {
                 if (bout != null) bout.close();
@@ -444,7 +467,7 @@ public class CodePushUpdateManager {
 
         // Before the check of the signature, because that one blocks the update.
         if (!isZip && isWebPage(downloadFile)) {
-            throw new IOException("Received a web page and not an update from " + downloadUrlString);
+            throw new IOException("Received a web page and not an update from " + withoutParameters(downloadUrlString));
         }
 
         if (isZip) {
@@ -495,6 +518,9 @@ public class CodePushUpdateManager {
 
             if (relativeBundlePath == null) {
                 throw new CodePushInvalidUpdateException("Update is invalid - A JS bundle file named \"" + expectedBundleFileName + "\" could not be found within the downloaded contents. Please check that you are releasing your CodePush updates using the exact same JS bundle file name that was shipped with your app's binary.");
+            } else if (new File(newUpdateFolderPath, relativeBundlePath).length() == 0) {
+                // The start would take it for a file that the phone lost, and the update would come again and again.
+                throw new CodePushInvalidUpdateException("Update is invalid - The JS bundle file \"" + relativeBundlePath + "\" is empty.");
             } else {
                 if (isDiffUpdate) {
                     CodePushUtils.log("Applying diff update.");
@@ -584,13 +610,20 @@ public class CodePushUpdateManager {
     }
 
     public void rollbackPackage() {
+        rollbackPackage(getCurrentPackageHash());
+    }
+
+    // Another process of the app can go back at the same time. Then the current update is the good one already.
+    void rollbackPackage(String failedHash) {
         JSONObject info = getCurrentPackageInfo();
-        String currentPackageFolderPath = getCurrentPackageFolderPath();
-        FileUtils.deleteDirectoryAtPath(currentPackageFolderPath);
         String currentPackageHash = info.optString(CodePushConstants.CURRENT_PACKAGE_KEY, null);
+        if (currentPackageHash == null || !currentPackageHash.equals(failedHash)) {
+            return;
+        }
+        FileUtils.deleteDirectoryAtPath(getPackageFolderPath(failedHash));
         String previousPackageHash = info.optString(CodePushConstants.PREVIOUS_PACKAGE_KEY, null);
         // The same update as both is no way back: it just failed, and its files are gone.
-        boolean isSame = currentPackageHash != null && currentPackageHash.equals(previousPackageHash);
+        boolean isSame = currentPackageHash.equals(previousPackageHash);
         CodePushUtils.setJSONValueForKey(info, CodePushConstants.CURRENT_PACKAGE_KEY, isSame ? null : previousPackageHash);
         CodePushUtils.setJSONValueForKey(info, CodePushConstants.PREVIOUS_PACKAGE_KEY, null);
         updateCurrentPackageInfo(info);
@@ -630,6 +663,13 @@ public class CodePushUpdateManager {
     }
 
     public void clearUpdates() {
+        // A download can still run. Its marker goes first, so that it never takes a missing file for a wrong update.
+        File[] workingFolders = new File(getUnzippedFolderPath()).listFiles();
+        if (workingFolders != null) {
+            for (File workingFolder : workingFolders) {
+                new File(workingFolder, IN_USE_FILE_NAME).delete();
+            }
+        }
         FileUtils.deleteDirectoryAtPath(getCodePushPath());
     }
 }

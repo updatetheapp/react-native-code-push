@@ -127,7 +127,7 @@ for (const isOld of [false, true]) {
     });
     const codePush = load("CodePush.js", {
       "react-native": { NativeModules: { CodePush: native }, AppState: {}, Platform: { OS: "android" } },
-      "code-push/script/acquisition-sdk": { AcquisitionManager },
+      "./code-push-sdk/acquisition-sdk": { AcquisitionManager },
       "hoist-non-react-statics": (component) => component,
       "./AlertAdapter": {}
     }, { console: { log: (line) => lines.push(line) } });
@@ -142,40 +142,20 @@ for (const isOld of [false, true]) {
   });
 }
 
-// It writes the body as the real class does.
-class SendingAcquisitionManager {
-  constructor(requester, config) {
-    Object.assign(this, { requester, config });
-  }
-  reportStatusDeploy(deployedPackage, status, previousLabel, previousDeploymentKey, callback) {
-    const body = { deployment_key: this.config.deploymentKey, label: deployedPackage.label, status };
-    this.requester.request(2, this.config.serverUrl + "report_status/deploy", JSON.stringify(body), callback);
-  }
-}
-
 // The body that the server gets.
 async function reportedBody(statusReport) {
   const requests = [];
-  const codePush = load("CodePush.js", {
-    "react-native": {
-      NativeModules: { CodePush: fakeNative({
-        getConfiguration: async () => ({ deploymentKey: "app-key", appVersion: "1.0.0", serverUrl: "https://server.test/", clientUniqueId: "id" }),
-        getNewStatusReport: async () => statusReport,
-        setLatestRollbackInfo: async () => {}
-      }) },
-      AppState: { addEventListener: () => ({ remove() {} }) },
-      Platform: { OS: "android" }
-    },
-    "code-push/script/acquisition-sdk": { AcquisitionManager: SendingAcquisitionManager },
-    "hoist-non-react-statics": (component) => component,
-    "./AlertAdapter": {}
-  }, { fetch: async (url, options) => { requests.push({ url, body: options.body }); return { status: 200, text: async () => "" }; } });
+  const codePush = loadCodePush(fakeNative({
+    getConfiguration: async () => ({ deploymentKey: "app-key", appVersion: "1.0.0", serverUrl: "https://server.test/", clientUniqueId: "id" }),
+    getNewStatusReport: async () => statusReport,
+    setLatestRollbackInfo: async () => {}
+  }), null, { fetch: async (url, options) => { requests.push({ url, body: options.body }); return { status: 200, text: async () => "" }; } });
 
   await codePush.notifyAppReady();
   for (let i = 0; i < 5; i++) await new Promise(setImmediate);
 
   assert.strictEqual(requests.length, 1);
-  assert.match(requests[0].url, /^https:\/\/server\.test\/report_status\/deploy$/);
+  assert.match(requests[0].url, /^https:\/\/server\.test\/v0\.1\/public\/codepush\/report_status\/deploy$/);
   return requests[0].body;
 }
 
@@ -186,7 +166,7 @@ test("the error of a failed update is one more field of the report", async () =>
   const without = await reportedBody(report);
   const withError = await reportedBody({ ...report, failure });
 
-  assert.strictEqual(without, '{"deployment_key":"key","label":"v1","status":"DeploymentFailed"}');
+  assert.strictEqual(without, '{"app_version":"1.0.0","deployment_key":"key","client_unique_id":"id","label":"v1","status":"DeploymentFailed","previous_deployment_key":"app-key"}');
   assert.deepStrictEqual(JSON.parse(withError), { ...JSON.parse(without), failure });
 });
 

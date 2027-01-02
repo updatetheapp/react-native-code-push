@@ -70,8 +70,8 @@ public class NativeModuleErrorsTest {
     public void anUnexpectedErrorInTheStatusReportRejects() {
         CodePush codePush = new CodePush("key", context) {
             @Override
-            public boolean didUpdate() {
-                return true;
+            String getFirstRunHash() {
+                return "new";
             }
         };
 
@@ -132,6 +132,11 @@ public class NativeModuleErrorsTest {
 
         @Override
         public JSONObject getCurrentPackage() {
+            throw unexpected;
+        }
+
+        @Override
+        public JSONObject getPackage(String packageHash) {
             throw unexpected;
         }
     }

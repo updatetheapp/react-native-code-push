@@ -321,6 +321,18 @@ public class ParallelDownloadTest {
     // started in that time. This process goes on as if nothing happened.
     @Test
     public void anUpdateWhoseFolderWasRemovedInTheMiddleIsNotInstalled() throws Exception {
+        removeTheFolderOfADownloadInTheMiddle();
+    }
+
+    // The check finds the missing files first. They say nothing about the update.
+    @Test
+    public void anUpdateWhoseFolderWasRemovedInTheMiddleIsNotBlockedByTheHashCheck() throws Exception {
+        manager.setVerifyUpdateHash(true);
+
+        removeTheFolderOfADownloadInTheMiddle();
+    }
+
+    private void removeTheFolderOfADownloadInTheMiddle() throws Exception {
         Object otherProcess = managerOfAnotherProcess();
         Method remove = otherProcess.getClass().getDeclaredMethod("deleteWorkingFolder", File.class);
         remove.setAccessible(true);
@@ -337,18 +349,44 @@ public class ParallelDownloadTest {
             for (File folder : folders == null ? new File[0] : folders) {
                 remove.invoke(otherProcess, folder);
             }
-            try {
-                download.await();
-                assertComplete(hash);
-            } catch (ExecutionException e) {
-                failed++;
-                // Not blocked, so the next check downloads it again.
-                assertFalse(e.toString(), e.getCause() instanceof CodePushInvalidUpdateException);
-                assertNull(manager.getPackage(hash));
-            }
-            assertNoLeftovers();
+            failed += endsCompleteOrNotBlocked(download) ? 0 : 1;
         }
         assertTrue("The folder was never removed in time", failed > 0);
+    }
+
+    // For example an app that changes its deployment while an update is unpacked.
+    @Test
+    public void clearUpdatesDuringADownloadDoesNotBlockTheUpdate() throws Exception {
+        manager.setVerifyUpdateHash(true);
+        File unzipped = new File(files.getRoot(), "CodePush/unzipped");
+        int failed = 0;
+        for (int i = 0; i < 10; i++) {
+            Download download = new Download(hash);
+            download.sendTheRest();
+            while (countFiles(unzipped) < 50 + i * 120 && !download.result.isDone()) {
+                Thread.yield();
+            }
+            manager.clearUpdates();
+            failed += endsCompleteOrNotBlocked(download) ? 0 : 1;
+        }
+        assertTrue("The update was never removed in time", failed > 0);
+    }
+
+    private boolean endsCompleteOrNotBlocked(Download download) throws Exception {
+        boolean isComplete = true;
+        try {
+            download.await();
+            if (manager.getPackage(hash) != null) {
+                assertComplete(hash);
+            }
+        } catch (ExecutionException e) {
+            isComplete = false;
+            // The next check downloads it again.
+            assertFalse(e.toString(), e.getCause() instanceof CodePushInvalidUpdateException);
+            assertNull(manager.getPackage(hash));
+        }
+        assertNoLeftovers();
+        return isComplete;
     }
 
     private static long minutesAgo(int minutes) {

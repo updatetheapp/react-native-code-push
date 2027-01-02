@@ -39,5 +39,5 @@
     ** _jsBundleLoader;
 }
 
-# Can't find referenced class org.bouncycastle.**
+# This library no longer uses nimbus-jose-jwt. An app that has it from another package may build only with this rule.
 -dontwarn com.nimbusds.jose.**
