@@ -395,6 +395,38 @@ public class ReportErrorsTest {
         assertFalse(retry.has("failure"));
     }
 
+    // The app waits for the disk all the same, and its handler sees the thread as it was.
+    @Test
+    public void anErrorOfAnInterruptedThreadIsSaved() throws Exception {
+        List<Boolean> wasInterrupted = new ArrayList<>();
+        List<Boolean> wasSaved = new ArrayList<>();
+        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
+            wasInterrupted.add(Thread.currentThread().isInterrupted());
+            wasSaved.add(stored() != null);
+        });
+        startUpdate("broken");
+        app.context.fakePreferences.beforeWrite = () -> {
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        };
+
+        Thread.currentThread().interrupt();
+        fail("Error: x" + STACK);
+        boolean isInterrupted = Thread.interrupted();
+        for (Thread thread : Thread.getAllStackTraces().keySet()) {
+            if (thread.getName().equals("CodePushSaveError")) {
+                thread.join();
+            }
+        }
+
+        assertTrue(isInterrupted);
+        assertEquals(Collections.singletonList(true), wasInterrupted);
+        assertEquals(Collections.singletonList(true), wasSaved);
+    }
+
     // For example a crash in native code.
     @Test
     public void anEndWithoutAnErrorHasOnlyTheReason() throws Exception {

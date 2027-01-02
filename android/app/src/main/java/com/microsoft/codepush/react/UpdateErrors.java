@@ -166,7 +166,16 @@ class UpdateErrors {
             };
             saving.setDaemon(true);
             saving.start();
-            saving.join(MAX_SAVE_MILLIS);
+            // An interrupted thread would not wait. The handlers of the app must still see that it was interrupted.
+            boolean isInterrupted = Thread.interrupted();
+            try {
+                saving.join(MAX_SAVE_MILLIS);
+            } catch (InterruptedException e) {
+                isInterrupted = true;
+            }
+            if (isInterrupted) {
+                Thread.currentThread().interrupt();
+            }
         } catch (Throwable ownError) {
             // Also an OutOfMemoryError.
         }
