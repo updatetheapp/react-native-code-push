@@ -18,6 +18,7 @@
 #endif
 
 #import "CodePush.h"
+#import "CodePushSecondTry.h"
 #import <objc/runtime.h>
 
 @interface CodePush () <RCTBridgeModule>
@@ -30,6 +31,8 @@
     NSDate *_lastResignedDate;
     CodePushInstallMode _installMode;
     NSTimer *_appSuspendTimer;
+    // Nil until an update check needs it.
+    CodePushSecondTry *_secondTry;
 
     BOOL _allowed;
     BOOL _restartInProgress;
@@ -356,6 +359,7 @@ static NSString *const LatestRollbackCountKey = @"count";
 
 @synthesize bundleManager = _bundleManager;
 @synthesize methodQueue = _methodQueue;
+@synthesize moduleRegistry = _moduleRegistry;
 
 /*
  * This method is used to clear updates that are installed
@@ -501,6 +505,7 @@ static NSString *const LatestRollbackCountKey = @"count";
         [self->_appSuspendTimer invalidate];
         self->_appSuspendTimer = nil;
     });
+    [_secondTry cancelAll];
     [super invalidate];
 }
 
@@ -1474,6 +1479,27 @@ RCT_EXPORT_METHOD(downloadAndReplaceCurrentBundle:(NSString *)remoteBundleUrl)
     if ([CodePush isUsingTestConfiguration]) {
         [CodePushPackage downloadAndReplaceCurrentBundle:remoteBundleUrl];
     }
+}
+
+// The same request as the first try of an update check, on a new connection.
+RCT_EXPORT_METHOD(sendSecondTry:(NSInteger)requestId
+                            url:(NSURL *)url
+                        headers:(NSArray *)headers
+                       resolver:(RCTPromiseResolveBlock)resolve
+                       rejecter:(RCTPromiseRejectBlock)reject)
+{
+    _secondTry = _secondTry ?: [CodePushSecondTry new];
+    [_secondTry send:requestId
+                 url:url
+             headers:headers
+          networking:[_moduleRegistry moduleForName:"Networking"]
+            resolver:resolve
+            rejecter:reject];
+}
+
+RCT_EXPORT_METHOD(cancelSecondTry:(NSInteger)requestId)
+{
+    [_secondTry cancel:requestId];
 }
 
 /*

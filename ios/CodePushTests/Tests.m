@@ -19,6 +19,8 @@
 - (void)getUpdateMetadata:(CodePushUpdateState)state resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)downloadUpdate:(NSDictionary *)package notifyProgress:(BOOL)notifyProgress resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)installUpdate:(NSDictionary *)package installMode:(CodePushInstallMode)mode minimumBackgroundDuration:(int)duration resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+- (void)sendSecondTry:(NSInteger)requestId url:(NSURL *)url headers:(NSArray *)headers resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+- (void)cancelSecondTry:(NSInteger)requestId;
 @end
 
 @interface CodePushDownloadHandler (Tests) <NSURLConnectionDataDelegate>
@@ -2069,6 +2071,7 @@ TEST(hashInAnotherFormatIsAccepted)
 }
 
 #import "SignatureTests.h"
+#import "SecondTryTests.h"
 
 #pragma mark - Program
 

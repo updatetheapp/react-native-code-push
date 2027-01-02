@@ -16,6 +16,8 @@ const LOCAL_NETWORK_HINT = " If it is in the Wi-Fi or Ethernet network of the ph
 // The errors of requests that got no answer from the server.
 const noAnswerErrors = new WeakSet();
 
+let lastSecondTry = 0;
+
 module.exports = {
   async request(verb, url, requestBody, callback) {
     if (typeof requestBody === "function") {
@@ -35,7 +37,12 @@ module.exports = {
       requestBody = JSON.stringify(requestBody);
     }
 
-    const send = async (abortController) => {
+    const send = async (abortController, number) => {
+      if (number > 1 && isFetchOfReactNative()) {
+        const answer = await sendSecondTry(url, headers, abortController);
+        if (answer) return answer;
+      }
+
       if (Platform.OS === "ios" && getHttpMethodName(verb) === "GET" && isFetchOfReactNative()) {
         return await getText(url, headers, abortController);
       }
@@ -74,7 +81,7 @@ async function getAnswer(send, url, limits) {
 }
 
 // Starts the next try when the time of the last one is over. The earlier one stays open until there is an answer or
-// no time left: the server can be slow and not dead. Over HTTP/1.1 each try has its own connection, over HTTP/2 not.
+// no time left: the server can be slow and not dead.
 function sendInTime(send, url, limits) {
   return new Promise((resolve, reject) => {
     const running = new Set();
@@ -93,7 +100,7 @@ function sendInTime(send, url, limits) {
     const startTry = (number) => {
       const attempt = { abortController: createAbortController() };
       running.add(attempt);
-      send(attempt.abortController).then((answer) => {
+      send(attempt.abortController, number).then((answer) => {
         running.delete(attempt);
         if (running.size > 0 && canPass(answer.statusCode)) {
           refusal = answer;
@@ -172,6 +179,26 @@ function getIpv4(host) {
 // its own certificates, and then the update check must go through that one.
 function isFetchOfReactNative() {
   return fetch.polyfill === true && typeof XMLHttpRequest === "function";
+}
+
+// fetch would use a dead HTTP/2 connection again, and on Android wait for a dead address of the server again. The
+// native part sends the same request with the settings of the app, on a new connection. Null when it sent nothing:
+// an older native part has no method for it, and a newer one can fail to get these settings from React Native.
+async function sendSecondTry(url, headers, abortController) {
+  const { NativeModules } = require("react-native");
+  const native = NativeModules && NativeModules.CodePush;
+  if (!native || !native.sendSecondTry) return null;
+
+  const id = ++lastSecondTry;
+  let isOver = false;
+  abortController && abortController.signal.addEventListener("abort", () => isOver || native.cancelSecondTry(id));
+  try {
+    // React Native sends the names of fetch in lower case.
+    const answer = await native.sendSecondTry(id, url, Object.keys(headers).map((name) => [name.toLowerCase(), headers[name]]));
+    return answer && { statusCode: answer.statusCode, body: answer.body.replace(/^\uFEFF/, "") };
+  } finally {
+    isOver = true;
+  }
 }
 
 // Does what the fetch of React Native does, but without its blob: text() of a blob calls the native module that

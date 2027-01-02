@@ -17,8 +17,14 @@ typedef void (^RCTPromiseRejectBlock)(NSString *code, NSString *message, NSError
 @property (nonatomic) NSURL *bundleURL;
 @end
 
+@interface RCTModuleRegistry : NSObject
+@property (nonatomic) id networking;
+- (id)moduleForName:(const char *)name;
+@end
+
 @protocol RCTBridgeModule <NSObject>
 @optional
+@property (nonatomic) RCTModuleRegistry *moduleRegistry;
 @property (nonatomic) RCTBundleManager *bundleManager;
 @property (nonatomic) dispatch_queue_t methodQueue;
 @end
@@ -53,3 +59,18 @@ typedef void (^RCTLogFunction)(RCTLogLevel level, RCTLogSource source, NSString 
 RCTLogFunction RCTGetLogFunction(void);
 void RCTAddLogFunction(RCTLogFunction logFunction);
 void RCTTriggerReloadCommandListeners(NSString *reason);
+
+@protocol RCTURLRequestDelegate <NSObject>
+- (void)URLRequest:(id)requestToken didSendDataWithProgress:(int64_t)bytesSent;
+- (void)URLRequest:(id)requestToken didReceiveResponse:(NSURLResponse *)response;
+- (void)URLRequest:(id)requestToken didReceiveData:(NSData *)data;
+- (void)URLRequest:(id)requestToken didCompleteWithError:(NSError *)error;
+@end
+
+@protocol RCTURLRequestHandler <NSObject>
+- (id)sendRequest:(NSURLRequest *)request withDelegate:(id<RCTURLRequestDelegate>)delegate;
+@end
+
+@interface RCTHTTPRequestHandler : NSObject <RCTURLRequestHandler, NSURLSessionDataDelegate>
+- (void)invalidate;
+@end
