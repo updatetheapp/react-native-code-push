@@ -84,6 +84,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         mUpdateManager = codePushUpdateManager;
         mUpdateManager.setBinaryBundle(mCodePush::openBinaryBundle);
 
+        CodePush.onModulesCreated(mSettingsManager);
+
         // A start without a screen, for example by a push message. At a normal start the first screen clears this.
         if (reactContext.getLifecycleState() != LifecycleState.RESUMED) {
             mLastPausedDate = new Date();
@@ -91,7 +93,7 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         reactContext.addLifecycleEventListener(mLifecycleEventListener);
 
         // Initialize module state while we have a reference to the current context.
-        mBinaryContentsHash = CodePushUpdateUtils.getHashForBinaryContents(reactContext, mCodePush.isDebugMode());
+        mBinaryContentsHash = CodePushUpdateUtils.getHashForBinaryContents(mCodePush.getContext(), mCodePush.isDebugMode());
 
         SharedPreferences preferences = codePush.getContext().getSharedPreferences(CodePushConstants.CODE_PUSH_PREFERENCES, 0);
         mClientUniqueId = preferences.getString(CodePushConstants.CLIENT_UNIQUE_ID_KEY, null);
@@ -651,6 +653,7 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                             throw e;
                         }
                     }
+                    mTelemetryManager.removeOldErrors();
 
                     // The listener of the module reads them.
                     CodePushNativeModule.this.mMinimumBackgroundDuration = minimumBackgroundDuration;
@@ -720,6 +723,18 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         promise.resolve(mSettingsManager.clearFailedUpdate(packageHash));
     }
 
+    // A small store for the JavaScript of the library, which a later version can use without new native code. Native
+    // code never reads these values. JavaScript must check that this method and the next one exist.
+    @ReactMethod
+    public void setLibraryValue(String key, String value, Promise promise) {
+        promise.resolve(mSettingsManager.setLibraryValue(key, value));
+    }
+
+    @ReactMethod
+    public void getLibraryValue(String key, Promise promise) {
+        promise.resolve(mSettingsManager.getLibraryValue(key));
+    }
+
     @ReactMethod
     public void getLatestRollbackInfo(Promise promise) {
         try {
@@ -768,6 +783,7 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         try {
             if (!_isStartingPendingUpdate) {
                 mSettingsManager.confirmLoadingUpdate();
+                mTelemetryManager.removeOldErrors();
             }
             promise.resolve("");
         } catch(CodePushUnknownException e) {

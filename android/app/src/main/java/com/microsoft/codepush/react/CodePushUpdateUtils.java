@@ -6,6 +6,7 @@ import android.util.Base64;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -117,15 +118,14 @@ public class CodePushUpdateUtils {
             return;
         }
         // Check all names first, so that a refused update has copied and deleted nothing.
-        JSONObject diffManifest = CodePushUtils.getJsonObjectFromFile(diffManifestFilePath);
+        JSONArray deletedFiles = readDeletedFiles(diffManifestFilePath);
         ArrayList<File> filesToDelete = new ArrayList<>();
-        try {
-            JSONArray deletedFiles = diffManifest.getJSONArray("deletedFiles");
-            for (int i = 0; i < deletedFiles.length(); i++) {
-                filesToDelete.add(new File(FileUtils.validateFileName(deletedFiles.getString(i), new File(newPackageFolderPath))));
+        for (int i = 0; i < deletedFiles.length(); i++) {
+            Object fileName = deletedFiles.opt(i);
+            if (!(fileName instanceof String)) {
+                throw invalidManifest();
             }
-        } catch (JSONException e) {
-            throw new CodePushUnknownException("Unable to copy files from current package during diff update", e);
+            filesToDelete.add(new File(FileUtils.validateFileName((String) fileName, new File(newPackageFolderPath))));
         }
 
         FileUtils.copyDirectoryContents(currentPackageFolderPath, newPackageFolderPath);
@@ -134,6 +134,37 @@ public class CodePushUpdateUtils {
                 fileToDelete.delete();
             }
         }
+    }
+
+    // JSON of the wrong type comes again with each download, so the update is refused. Text that is no JSON can be
+    // a fault of this one download. The same on iOS, also for a manifest without the list.
+    private static JSONArray readDeletedFiles(String diffManifestFilePath) throws IOException {
+        Object manifest;
+        try {
+            manifest = new JSONTokener(FileUtils.readFileToString(diffManifestFilePath)).nextValue();
+        } catch (JSONException e) {
+            throw new CodePushMalformedDataException(diffManifestFilePath, e);
+        }
+        if (manifest instanceof JSONArray) {
+            throw invalidManifest();
+        }
+        if (!(manifest instanceof JSONObject)) {
+            // The parser takes any text for a string.
+            throw new CodePushMalformedDataException(diffManifestFilePath, (Throwable) null);
+        }
+
+        Object deletedFiles = ((JSONObject) manifest).opt("deletedFiles");
+        if (deletedFiles == null) {
+            return new JSONArray();
+        }
+        if (!(deletedFiles instanceof JSONArray)) {
+            throw invalidManifest();
+        }
+        return (JSONArray) deletedFiles;
+    }
+
+    private static CodePushInvalidUpdateException invalidManifest() {
+        return new CodePushInvalidUpdateException("The update was refused. Its " + CodePushConstants.DIFF_MANIFEST_FILE_NAME + " is not valid.");
     }
 
     public static String findJSBundleInUpdateContents(String folderPath, String expectedFileName) {
@@ -324,8 +355,8 @@ public class CodePushUpdateUtils {
                     CodePushInvalidUpdateException.SIGNATURE_WRONG);
         }
 
-        final String contentHash = (String) claims.get("contentHash");
-        if (contentHash == null) {
+        final Object contentHash = claims.get("contentHash");
+        if (!(contentHash instanceof String)) {
             throw new CodePushInvalidUpdateException("The update could not be verified because the signature did not specify a content hash.",
                     CodePushInvalidUpdateException.SIGNATURE_WRONG);
         }

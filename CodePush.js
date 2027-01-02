@@ -193,6 +193,17 @@ async function notifyApplicationReadyInternal() {
   return statusReport;
 }
 
+// The SDK writes only the fields it knows. The native part gives a failure only with the option CodePushReportErrors.
+function addToReport(failure) {
+  if (!failure) return requestFetchAdapter;
+
+  return {
+    request(verb, url, body, callback) {
+      return requestFetchAdapter.request(verb, url, JSON.stringify({ ...JSON.parse(body), failure }), callback);
+    }
+  };
+}
+
 async function tryReportStatus(statusReport, retryOnAppResume) {
   const config = await getConfiguration();
   const previousLabelOrAppVersion = statusReport.previousLabelOrAppVersion;
@@ -224,7 +235,7 @@ async function tryReportStatus(statusReport, retryOnAppResume) {
       }
 
       // A copy, because the later calls of the session use the same config object.
-      const sdk = getPromisifiedSdk(requestFetchAdapter, { ...config, deploymentKey: statusReport.package.deploymentKey });
+      const sdk = getPromisifiedSdk(addToReport(statusReport.failure), { ...config, deploymentKey: statusReport.package.deploymentKey });
       await sdk.reportStatusDeploy(statusReport.package, statusReport.status, previousLabelOrAppVersion, previousDeploymentKey);
     }
 
@@ -367,6 +378,18 @@ async function getFailedUpdate(packageHash) {
 // Resolves to true when the update can be installed again. An update that was refused for its signature cannot.
 async function clearFailedUpdate(packageHash) {
   return typeof NativeCodePush.clearFailedUpdate === "function" ? await NativeCodePush.clearFailedUpdate(packageHash) : false;
+}
+
+// A small store in the native part, for this library and not for apps. Resolves to false when nothing was saved: the
+// native part is older, the key has more than 64 characters or the value more than 4,096, or there are 50 keys already.
+// Null takes the key out.
+async function setLibraryValue(key, value) {
+  const isAllowed = typeof key === "string" && (typeof value === "string" || value === null);
+  return isAllowed && typeof NativeCodePush.setLibraryValue === "function" ? await NativeCodePush.setLibraryValue(key, value) : false;
+}
+
+async function getLibraryValue(key) {
+  return typeof key === "string" && typeof NativeCodePush.getLibraryValue === "function" ? await NativeCodePush.getLibraryValue(key) : null;
 }
 
 async function restartApp(onlyIfUpdateIsPending = false) {
@@ -683,11 +706,13 @@ if (NativeCodePush) {
     getConfiguration,
     getCurrentPackage,
     getFailedUpdate,
+    getLibraryValue,
     getUpdateMetadata,
     log,
     notifyAppReady: notifyApplicationReady,
     notifyApplicationReady,
     restartApp,
+    setLibraryValue,
     setUpTestDependencies,
     sync,
     disallowRestart: NativeCodePush.disallow,

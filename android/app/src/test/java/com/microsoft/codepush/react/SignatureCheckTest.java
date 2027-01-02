@@ -279,7 +279,7 @@ public class SignatureCheckTest {
     public void aSignatureWithoutTheHashIsRefused() throws Exception {
         Map<String, String> content = update("new");
 
-        for (String claims : new String[]{"{\"claimVersion\":\"1.0.0\"}", "{\"contentHash\":null}", "{\"contentHash\":\"\"}", "[]", "text", ""}) {
+        for (String claims : new String[]{"{\"claimVersion\":\"1.0.0\"}", "{\"contentHash\":null}", "{\"contentHash\":\"\"}", "{\"contentHash\":1}", "{\"contentHash\":[]}", "[]", "text", ""}) {
             assertRefused(zip(withSignature(content, jwt(RS256, claims, ours, "SHA256withRSA"))), hashOf(content));
         }
     }

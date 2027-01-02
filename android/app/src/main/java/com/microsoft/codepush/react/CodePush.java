@@ -6,6 +6,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.os.Build;
+import android.os.Process;
 import android.os.UserManager;
 
 import com.facebook.react.ReactInstanceManager;
@@ -65,6 +66,10 @@ public class CodePush implements ReactPackage {
     private static CodePush mCurrentInstance;
     private static InterruptedStartObserver sStartObserver;
 
+    // The update that was loading when React Native created the modules. A restart marks the next update before that,
+    // and until then the JavaScript of the version before still runs.
+    private static volatile String sUpdateOfModules = null;
+
     public CodePush(String deploymentKey, Context context) {
         this(deploymentKey, context, false);
     }
@@ -112,7 +117,9 @@ public class CodePush implements ReactPackage {
                 sStartObserver = new InterruptedStartObserver(mSettingsManager);
                 ((Application) mContext).registerActivityLifecycleCallbacks(sStartObserver);
             }
+            mTelemetryManager.observeErrors();
             initializeUpdateAfterRestart();
+            mTelemetryManager.removeOldErrors();
             mUpdateManager.deleteLeftoversOfEarlierProcess();
         }
     }
@@ -471,7 +478,8 @@ public class CodePush implements ReactPackage {
                     // Therefore, deduce that it is a broken update and rollback.
                     CodePushUtils.log("Update did not finish loading the last time, rolling back to a previous version.");
                     sNeedToReportRollback = true;
-                    rollbackPackage(packageMetadata, pendingHash, lastEnd == ProcessExit.Cause.CRASH
+                    boolean hadError = mTelemetryManager.hasError(pendingHash);
+                    rollbackPackage(packageMetadata, pendingHash, lastEnd == ProcessExit.Cause.CRASH || hadError
                             ? CodePushConstants.FAILED_REASON_CRASHED
                             : CodePushConstants.FAILED_REASON_NO_START);
                 } else {
@@ -498,6 +506,30 @@ public class CodePush implements ReactPackage {
 
     static boolean isActivityVisible() {
         return sStartObserver != null && sStartObserver.isActivityVisible();
+    }
+
+    // Null when no update runs that still has to report ready. An update that another process of the app started has
+    // nothing to do with an error in this one.
+    static String getHashOfLoadingUpdate(SettingsManager settingsManager) {
+        JSONObject pendingUpdate = settingsManager.getPendingUpdate();
+        boolean isLoadingHere = pendingUpdate != null
+                && !sIsRunningBinaryVersion
+                && pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY)
+                && pendingUpdate.optInt(CodePushConstants.PENDING_UPDATE_PROCESS_ID_KEY) == Process.myPid();
+        String packageHash = isLoadingHere ? pendingUpdate.optString(CodePushConstants.PENDING_UPDATE_HASH_KEY) : null;
+        return packageHash != null && packageHash.equals(sUpdateOfModules) ? packageHash : null;
+    }
+
+    // Each new JavaScript gets its own modules, before it runs.
+    static void onModulesCreated(SettingsManager settingsManager) {
+        JSONObject pendingUpdate = settingsManager.getPendingUpdate();
+        boolean isLoading = pendingUpdate != null && pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY);
+        sUpdateOfModules = isLoading ? pendingUpdate.optString(CodePushConstants.PENDING_UPDATE_HASH_KEY) : null;
+    }
+
+    static String getRunningBundleFileName() {
+        CodePush instance = mCurrentInstance;
+        return instance == null || instance.mAssetsBundleFileName == null ? "" : instance.mAssetsBundleFileName;
     }
 
     void invalidateCurrentInstance() {
@@ -585,6 +617,7 @@ public class CodePush implements ReactPackage {
         mUpdateManager.clearUpdates();
         mSettingsManager.removePendingUpdate();
         mSettingsManager.removeFailedUpdates();
+        mTelemetryManager.removeOldErrors();
     }
 
     public static void setReactInstanceHolder(ReactInstanceHolder reactInstanceHolder) {
@@ -604,6 +637,7 @@ public class CodePush implements ReactPackage {
         if (!mIsStartRegistered) {
             initializeUpdateAfterRestart();
         }
+        mTelemetryManager.observeLoadingErrors(reactApplicationContext);
 
         CodePushNativeModule codePushModule = new CodePushNativeModule(reactApplicationContext, this, mUpdateManager, mTelemetryManager, mSettingsManager);
         CodePushDialog dialogModule = new CodePushDialog(reactApplicationContext);
