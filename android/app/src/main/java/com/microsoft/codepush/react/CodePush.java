@@ -22,6 +22,8 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -231,6 +233,11 @@ public class CodePush implements ReactPackage {
 
     public String getPublicKey() {
         return mPublicKey;
+    }
+
+    // The bundle in the app, as the base of a patch.
+    InputStream openBinaryBundle() throws IOException {
+        return mContext.getAssets().open(getAssetsBundleFileName());
     }
 
     long getBinaryResourcesModifiedTime() {

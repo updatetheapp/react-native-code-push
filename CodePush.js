@@ -7,6 +7,7 @@ import hoistStatics from 'hoist-non-react-statics';
 
 let NativeCodePush = require("react-native").NativeModules.CodePush;
 const PackageMixins = require("./package-mixins")(NativeCodePush);
+const collectBundlePatches = require("./bundle-patches");
 
 async function checkForUpdate(deploymentKey = null, handleBinaryVersionMismatchCallback = null) {
   /*
@@ -27,7 +28,8 @@ async function checkForUpdate(deploymentKey = null, handleBinaryVersionMismatchC
    * deployments (e.g. an early access deployment for insiders).
    */
   const config = deploymentKey ? { ...nativeConfig, ...{ deploymentKey } } : nativeConfig;
-  const sdk = getPromisifiedSdk(requestFetchAdapter, config);
+  const { requestAdapter, getBundlePatches } = collectBundlePatches(requestFetchAdapter, NativeCodePush.codePushBundlePatchVersion);
+  const sdk = getPromisifiedSdk(requestAdapter, config);
 
   // Use dynamically overridden getCurrentPackage() during tests.
   const localPackage = await module.exports.getCurrentPackage();
@@ -88,6 +90,11 @@ async function checkForUpdate(deploymentKey = null, handleBinaryVersionMismatchC
     remotePackage.appVersion = nativeConfig.appVersion;
     remotePackage.failedInstall = await NativeCodePush.isFailedUpdate(remotePackage.packageHash);
     remotePackage.deploymentKey = deploymentKey || nativeConfig.deploymentKey;
+    // For the native download. Without them it loads the full update.
+    const bundlePatches = getBundlePatches();
+    if (bundlePatches) {
+      remotePackage.bundlePatches = bundlePatches;
+    }
     return remotePackage;
   }
 }

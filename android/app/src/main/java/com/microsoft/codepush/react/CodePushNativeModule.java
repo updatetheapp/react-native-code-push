@@ -82,6 +82,7 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         mSettingsManager = settingsManager;
         mTelemetryManager = codePushTelemetryManager;
         mUpdateManager = codePushUpdateManager;
+        mUpdateManager.setBinaryBundle(mCodePush::openBinaryBundle);
 
         CodePush.onModulesCreated(mSettingsManager);
 
@@ -114,6 +115,9 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         constants.put("codePushUpdateStateRunning", CodePushUpdateState.RUNNING.getValue());
         constants.put("codePushUpdateStatePending", CodePushUpdateState.PENDING.getValue());
         constants.put("codePushUpdateStateLatest", CodePushUpdateState.LATEST.getValue());
+
+        // JavaScript passes patches on only when this is there.
+        constants.put("codePushBundlePatchVersion", CodePushBundlePatch.VERSION);
 
         return constants;
     }
@@ -423,7 +427,7 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                 try {
                     JSONObject mutableUpdatePackage = CodePushUtils.convertReadableToJsonObject(updatePackage);
                     CodePushUtils.setJSONValueForKey(mutableUpdatePackage, CodePushConstants.BINARY_MODIFIED_TIME_KEY, "" + mCodePush.getBinaryResourcesModifiedTime());
-                    mUpdateManager.downloadPackage(mutableUpdatePackage, mCodePush.getAssetsBundleFileName(), new DownloadProgressCallback() {
+                    String patchResult = mUpdateManager.downloadPackage(mutableUpdatePackage, mCodePush.getAssetsBundleFileName(), new DownloadProgressCallback() {
                         private boolean hasScheduledNextFrame = false;
                         private volatile DownloadProgress latestDownloadProgress = null;
                         private final DownloadProgressEventDispatcher dispatcher =
@@ -463,10 +467,15 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                     }, mCodePush.getPublicKey());
 
                     JSONObject newPackage = mUpdateManager.getPackage(CodePushUtils.tryGetString(updatePackage, CodePushConstants.PACKAGE_HASH_KEY));
+                    if (patchResult != null) {
+                        // Only in the answer. It belongs to this download and not to the update.
+                        CodePushUtils.setJSONValueForKey(newPackage, CodePushBundlePatch.RESULT_KEY, patchResult);
+                    }
                     promise.resolve(CodePushUtils.convertJsonObjectToWritable(newPackage));
                 } catch (CodePushInvalidUpdateException e) {
                     CodePushUtils.log(e);
                     JSONObject refusedPackage = CodePushUtils.convertReadableToJsonObject(updatePackage);
+                    refusedPackage.remove(CodePushBundlePatch.PATCHES_KEY);
                     if (mSettingsManager.saveFailedUpdate(refusedPackage, e.getReason())) {
                         // The next start reports it like a rollback, the only failure that the servers know.
                         mTelemetryManager.saveUnreportedRollback(refusedPackage);

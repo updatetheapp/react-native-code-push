@@ -1,7 +1,9 @@
 #import "CodePush.h"
 #import <CommonCrypto/CommonCrypto.h>
 #import <crt_externs.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
+#import <sys/stat.h>
 #import "SSZipArchive.h"
 
 #define CHECK(condition, ...) do { if (!(condition)) { printf("%s:%d: %s\n", __FILE_NAME__, __LINE__, [NSString stringWithFormat:__VA_ARGS__].UTF8String); failures++; } } while (0)
@@ -11,6 +13,9 @@
 - (void)recordStatusReported:(NSDictionary *)statusReport;
 - (void)saveStatusReportForRetry:(NSDictionary *)statusReport;
 - (void)setLatestRollbackInfo:(NSString *)packageHash resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
+- (void)isFailedUpdate:(NSString *)packageHash resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
+- (void)getFailedUpdate:(NSString *)packageHash resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
+- (void)clearFailedUpdate:(NSString *)packageHash resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
 - (void)allow:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)disallow:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)clearPendingRestart:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
@@ -19,6 +24,16 @@
 - (void)getUpdateMetadata:(CodePushUpdateState)state resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)downloadUpdate:(NSDictionary *)package notifyProgress:(BOOL)notifyProgress resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)installUpdate:(NSDictionary *)package installMode:(CodePushInstallMode)mode minimumBackgroundDuration:(int)duration resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+@end
+
+@interface CodePush (TestsOfPrivateClassMethods)
++ (BOOL)registerStartOfPendingUpdate;
++ (void)rollbackPackage;
++ (void)saveFailedUpdate:(NSDictionary *)failedPackage failureReason:(NSString *)failureReason;
+@end
+
+@interface CodePushPackage (Tests)
++ (BOOL)createDownloadFolder:(NSString *)path error:(NSError **)error;
 @end
 
 @interface CodePushDownloadHandler (Tests) <NSURLConnectionDataDelegate>
@@ -36,6 +51,8 @@ static const RCTPromiseResolveBlock ignoreResult = ^(id result) {};
 static const RCTPromiseRejectBlock ignoreError = ^(NSString *code, NSString *message, NSError *error) {};
 
 #pragma mark - React Native
+
+static NSString *const RCTContentDidAppearNotification = @"RCTContentDidAppearNotification";
 
 @implementation RCTEventEmitter
 @synthesize bundleManager = _bundleManager;
@@ -57,6 +74,7 @@ static void startModule(void)
 void RCTTriggerReloadCommandListeners(NSString *reason)
 {
     reloads++;
+    [NSNotificationCenter.defaultCenter postNotificationName:@"RCTTriggerReloadCommandNotification" object:nil];
     CodePush *oldModule = module;
     if (invalidateIsLate) {
         moduleInvalidatedLate = oldModule;
@@ -82,6 +100,8 @@ static NSArray<NSData *> *serverChunks;
 static NSTimeInterval serverDelay = 0;
 static NSDictionary *serverHeaders;
 static int serverRequests = 0;
+// Can set the answer for this request.
+static void (^onRequest)(NSURLRequest *request);
 
 // A request for "/held..." stops after the first half of its data, until the test lets it go on or break.
 static NSMutableDictionary<NSString *, NSURLProtocol *> *heldRequests;
@@ -93,6 +113,9 @@ static NSThread *serverThread;
 - (void)startLoading
 {
     serverRequests++;
+    if (onRequest) {
+        onRequest(self.request);
+    }
     NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:serverStatus HTTPVersion:@"HTTP/1.1" headerFields:serverHeaders];
     [self.client URLProtocol:self didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
     if ([self.request.URL.path hasPrefix:@"/held"]) {
@@ -118,6 +141,16 @@ static NSThread *serverThread;
     [self.client URLProtocol:self didLoadData:[data subdataWithRange:NSMakeRange(data.length / 2, data.length - data.length / 2)]];
     [self.client URLProtocolDidFinishLoading:self];
 }
+// A server that sends and never ends. The system keeps the first 512 bytes of an answer back, so this is more.
+- (void)drip
+{
+    [self.client URLProtocol:self didLoadData:[NSMutableData dataWithLength:600]];
+}
+- (void)dripSlowly
+{
+    [self.client URLProtocol:self didLoadData:[NSMutableData dataWithLength:5]];
+}
+- (void)staySilent {}
 - (void)breakOff
 {
     [self.client URLProtocol:self didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorTimedOut userInfo:nil]];
@@ -283,6 +316,45 @@ TEST(emptyResponseDoesNotBlockTheUpdate)
     serverChunks = @[];
     CHECK(download(@"hash", NO), @"An empty response was accepted");
     CHECK(![CodePush isFailedHash:@"hash"], @"An empty response put the update on the failed list");
+}
+
+static BOOL exists(NSString *path)
+{
+    return [NSFileManager.defaultManager fileExistsAtPath:file(path)];
+}
+
+// The address of a download can have a key in it, and apps send errors to their crash reporter.
+static void checkErrorWithoutKeys(NSError *error)
+{
+    NSString *text = [NSString stringWithFormat:@"%@ %@", error.localizedDescription, error.userInfo];
+    CHECK(error && ![text containsString:@"SECRET"], @"The key is in the error: %@", text);
+    CHECK([text containsString:@"https://updates.test/a/package"], @"The address is not in the error: %@", text);
+    CHECK([error.domain isEqualToString:NSURLErrorDomain], @"Domain %@", error.domain);
+}
+
+TEST(errorsOfADownloadHaveNoQuery)
+{
+    NSMutableDictionary *update = [package(@"hash") mutableCopy];
+    update[@"downloadUrl"] = @"https://user:SECRET@updates.test/a/package?token=SECRET#SECRET";
+    for (NSArray *answer in @[@[@403, @"text"], @[@200, @""], @[@200, @"<html>"]]) {
+        serverStatus = [answer[0] integerValue];
+        serverChunks = [answer[1] length] ? @[[answer[1] dataUsingEncoding:NSUTF8StringEncoding]] : @[];
+        checkErrorWithoutKeys(downloadUpdate(update, NO));
+    }
+}
+
+static CodePushDownloadHandler *handler(NSInteger bytesPerWrite, void (^done)(void), void (^fail)(NSError *error));
+
+TEST(errorsOfTheSystemHaveNoQuery)
+{
+    NSString *address = @"https://updates.test/a/package?token=SECRET";
+    NSDictionary *userInfo = @{ NSLocalizedDescriptionKey: @"The request timed out.", NSURLErrorFailingURLStringErrorKey: address, NSURLErrorFailingURLErrorKey: [NSURL URLWithString:address],
+        NSUnderlyingErrorKey: [NSError errorWithDomain:@"kCFErrorDomainCFNetwork" code:-1001 userInfo:@{ NSURLErrorFailingURLStringErrorKey: address }] };
+    __block NSError *result;
+    CodePushDownloadHandler *download = handler(100, ^{}, ^(NSError *error) { result = error; });
+    [download connection:nil didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorTimedOut userInfo:userInfo]];
+    checkErrorWithoutKeys(result);
+    CHECK(result.code == NSURLErrorTimedOut && [result.localizedDescription isEqualToString:@"The request timed out."], @"%@", result);
 }
 
 static CodePushDownloadHandler *handler(NSInteger bytesPerWrite, void (^done)(void), void (^fail)(NSError *error))
@@ -864,9 +936,14 @@ TEST(updateThatCrashesAfterTheUserClosedTheAppIsRolledBackAtOnce)
 }
 
 // RCTFatal writes this line before it calls the error handler. In the New Architecture the app can stay open after it.
+static void failWithMessage(RCTLogLevel level, NSString *message)
+{
+    RCTGetLogFunction()(level, RCTLogSourceNative, nil, nil, [@"Unhandled JS Exception: " stringByAppendingString:message]);
+}
+
 static void failInJavaScript(RCTLogLevel level)
 {
-    RCTGetLogFunction()(level, RCTLogSourceNative, nil, nil, @"Unhandled JS Exception");
+    failWithMessage(level, @"Error: a timer");
 }
 
 static void closeTheAppAfterAnError(RCTLogLevel level)
@@ -1045,6 +1122,298 @@ TEST(fatalErrorIsLoggedOnceAfterManyRestarts)
     CHECK(function == RCTGetLogFunction(), @"One more log function at each restart");
     failInJavaScript(RCTLogLevelFatal);
     CHECK(lines == 1, @"%d lines", lines);
+}
+
+#pragma mark - Fatal error that leaves an empty screen
+
+// The messages of React Native 0.77 to 0.89 for an error while the bundle loads, and for one in a component.
+static NSString *const LoadError = @"[runtime not ready]: Error: thrown at the top";
+static NSString *const RenderError = @"Error: thrown in a component\n\nThis error is located at:\n    at App";
+
+static const NSTimeInterval MoreThanTheWaitAfterAnError = 3.3;
+
+static NSDictionary *nextReport(void);
+
+// Launch 1 runs "first", which reported ready. Launch 2 is the first start of "second".
+static void startSecondUpdateInLaunch2(UIApplicationState state)
+{
+    if (launchNumber() == 0) {
+        install(@"first", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        confirm();
+        install(@"second", CodePushInstallModeOnNextRestart);
+        launchAgain(state);
+    }
+    [CodePush bundleURL]; // The content that every test starts with is gone.
+}
+
+static void checkThatItStaysInThisStart(void)
+{
+    CHECK(reloads == 0, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"second"], @"Runs %@", runningBundle());
+    CHECK(![CodePush isFailedHash:@"second"], @"The update is on the failed list");
+}
+
+static void checkThatTheVersionBeforeComes(NSString *message, NSTimeInterval wait, BOOL hasHandler)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    if (hasHandler) {
+        RCTSetFatalHandler(^(NSError *error) {});
+    }
+    failWithMessage(RCTLogLevelFatal, message);
+    failWithMessage(RCTLogLevelFatal, message); // React Native can log the same error twice.
+    CHECK(reloads == 0, @"Did not wait for the end of the app");
+    pass(wait);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"first"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"second"], @"The broken update is not on the failed list");
+    NSDictionary *report = nextReport();
+    CHECK([report[@"status"] isEqualToString:@"DeploymentFailed"], @"Report: %@", report);
+    CHECK(!nextReport(), @"There is a second report");
+}
+
+TEST(errorWhileTheBundleLoadsShowsTheVersionBefore) { checkThatTheVersionBeforeComes(LoadError, MoreThanTheWaitAfterAnError, NO); }
+TEST(errorInAComponentShowsTheVersionBefore) { checkThatTheVersionBeforeComes(RenderError, MoreThanTheWaitAfterAnError, NO); }
+TEST(handledErrorWhileTheBundleLoadsShowsTheVersionBefore) { checkThatTheVersionBeforeComes(LoadError, MoreThanTheWaitAfterAnError, YES); }
+TEST(handledErrorInAComponentShowsTheVersionBefore) { checkThatTheVersionBeforeComes(RenderError, MoreThanTheWaitAfterAnError, YES); }
+
+// For example in a timer. The app can go on, and its first screen can come later.
+TEST(errorThatDoesNotEmptyTheScreenDoesNotReload)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    failInJavaScript(RCTLogLevelFatal);
+    pass(MoreThanTheWaitAfterAnError);
+    checkThatItStaysInThisStart();
+    confirm();
+    CHECK(!pendingUpdate(), @"The update is not confirmed");
+}
+
+// In versions after React Native 0.77 the JavaScript runs on, so a bundle that registered its app first can show it.
+TEST(contentAfterAnErrorWhileTheBundleLoadsKeepsTheUpdate)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    failWithMessage(RCTLogLevelFatal, LoadError);
+    pass(2);
+    showContent();
+    pass(1.3);
+    checkThatItStaysInThisStart();
+}
+
+TEST(reportAfterAFatalErrorKeepsTheUpdate)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    failWithMessage(RCTLogLevelFatal, RenderError);
+    confirm();
+    pass(MoreThanTheWaitAfterAnError);
+    checkThatItStaysInThisStart();
+}
+
+TEST(errorInAComponentAfterTheFirstScreenDoesNotReload)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    showContent();
+    failWithMessage(RCTLogLevelFatal, RenderError);
+    pass(MoreThanTheWaitAfterAnError);
+    checkThatItStaysInThisStart();
+}
+
+// An app with scenes has no screen there, so an empty one proves nothing.
+TEST(errorWhileTheBundleLoadsInTheBackgroundDoesNotReload)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateBackground);
+    failWithMessage(RCTLogLevelFatal, LoadError);
+    pass(MoreThanTheWaitAfterAnError);
+    checkThatItStaysInThisStart();
+}
+
+TEST(errorOfTheVersionOfTheStoreDoesNotReload)
+{
+    [CodePush bundleURL];
+    install(@"waiting", CodePushInstallModeOnNextRestart);
+    failWithMessage(RCTLogLevelFatal, RenderError);
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 0, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"waiting"], @"Runs %@", runningBundle());
+}
+
+// The reload of someone else starts over, for example that of the fatal handler of the app.
+TEST(waitAfterAFatalErrorEndsWithAReload)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    failWithMessage(RCTLogLevelFatal, LoadError);
+    pass(0.5);
+    install(@"third", CodePushInstallModeImmediate);
+    restart(NO); // Waits for the first screen.
+    showContent();
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    [CodePush bundleURL];
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"third"], @"Runs %@", runningBundle());
+}
+
+TEST(appReloadsOnlyOnceAfterFatalErrors)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    failWithMessage(RCTLogLevelFatal, RenderError);
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    failWithMessage(RCTLogLevelFatal, RenderError); // The version before is broken too.
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+
+    showContent();
+    install(@"third", CodePushInstallModeImmediate);
+    restart(NO);
+    CHECK(reloads == 2, @"%d restarts", reloads);
+    [CodePush bundleURL];
+    failWithMessage(RCTLogLevelFatal, RenderError);
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 2, @"%d restarts", reloads);
+}
+
+// After a restart, React Native lets the old bundle finish its work, and only then it invalidates the old module.
+static void restartIntoASlowUpdate(BOOL hasHandler)
+{
+    if (launchNumber() == 0) {
+        install(@"first", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    confirm();
+    install(@"second", CodePushInstallModeImmediate);
+    if (hasHandler) {
+        RCTSetFatalHandler(^(NSError *error) {});
+    }
+    invalidateIsLate = YES;
+    restart(NO);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+static void checkErrorOfTheOldBundle(BOOL hasHandler)
+{
+    restartIntoASlowUpdate(hasHandler);
+    failWithMessage(RCTLogLevelFatal, RenderError);
+    call(^{ [moduleInvalidatedLate invalidate]; });
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    checkThatItStays(@"second");
+    CHECK(!pendingUpdate()[@"hadAnyError"], @"The record of the new update has the error: %@", pendingUpdate());
+}
+
+TEST(errorOfTheOldBundleDoesNotTakeTheNewUpdateAway) { checkErrorOfTheOldBundle(YES); }
+TEST(unhandledErrorOfTheOldBundleDoesNotTakeTheNewUpdateAway) { checkErrorOfTheOldBundle(NO); }
+
+TEST(errorOfTheNewUpdateAfterARestartShowsTheVersionBefore)
+{
+    restartIntoASlowUpdate(YES);
+    call(^{ [moduleInvalidatedLate invalidate]; });
+    failWithMessage(RCTLogLevelFatal, RenderError);
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 2, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"first"], @"Runs %@", runningBundle());
+}
+
+// The old bundle has run to its end, so this error is always one of the new bundle.
+TEST(loadErrorOfTheNewUpdateCountsWhileTheOldModuleIsThere)
+{
+    restartIntoASlowUpdate(YES);
+    failWithMessage(RCTLogLevelFatal, LoadError);
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 2, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"first"], @"Runs %@", runningBundle());
+}
+
+static void (*saveValue)(id self, SEL command, id value, NSString *key);
+
+static void saveRecordSlowly(id self, SEL command, id value, NSString *key)
+{
+    if (value && [key isEqualToString:@"CODE_PUSH_PENDING_UPDATE"]) {
+        [NSThread sleepForTimeInterval:0.3];
+    }
+    saveValue(self, command, value, key);
+}
+
+TEST(errorDuringTheReportDoesNotBringTheRecordBack)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    RCTSetFatalHandler(^(NSError *error) {});
+    saveValue = (void *)method_setImplementation(class_getInstanceMethod(NSUserDefaults.class, @selector(setObject:forKey:)), (IMP)saveRecordSlowly);
+    dispatch_group_t group = dispatch_group_create();
+    dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ failInJavaScript(RCTLogLevelFatal); });
+    [NSThread sleepForTimeInterval:0.1];
+    confirm();
+    dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+    CHECK(!pendingUpdate(), @"The record is back: %@", pendingUpdate());
+}
+
+TEST(otherRootViewWithLateContentKeepsTheUpdate)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    RCTSetFatalHandler(^(NSError *error) {});
+    failWithMessage(RCTLogLevelFatal, RenderError);
+    pass(2.5);
+    showContent();
+    pass(1);
+    checkThatItStaysInThisStart();
+}
+
+static void failAndLeave(void)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    failWithMessage(RCTLogLevelFatal, LoadError);
+    pass(0.5);
+    leaveScreen();
+    enterBackground();
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 0, @"Reloaded in the background");
+}
+
+TEST(userWhoComesBackToAnEmptyScreenGetsTheVersionBefore)
+{
+    failAndLeave();
+    openApp();
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"first"], @"Runs %@", runningBundle());
+}
+
+TEST(updateThatFailedInTheBackgroundGoesAwayWhenTheUserOpensTheApp)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateBackground);
+    failWithMessage(RCTLogLevelFatal, LoadError);
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 0, @"Reloaded in the background");
+    openApp();
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"first"], @"Runs %@", runningBundle());
+}
+
+// The content gets the whole time again, because there can be none in the background.
+TEST(contentAfterTheUserComesBackKeepsTheUpdate)
+{
+    failAndLeave();
+    openApp();
+    pass(2);
+    showContent();
+    pass(1.3);
+    [CodePush bundleURL]; // A second host asks for its bundle.
+    openApp();
+    pass(MoreThanTheWaitAfterAnError);
+    checkThatItStaysInThisStart();
+}
+
+TEST(anotherUpdateStaysWhenTheUserComesBack)
+{
+    failAndLeave();
+    install(@"third", CodePushInstallModeOnNextRestart);
+    openApp();
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 0, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"third"] && ![CodePush isFailedHash:@"third"], @"Runs %@", runningBundle());
 }
 
 #pragma mark - Download of an update that is on the disk
@@ -1240,6 +1609,26 @@ TEST(cleanupKeepsADownloadOfThisLaunch)
     [CodePushPackage performSelector:NSSelectorFromString(@"removeUnfinishedDownloads")];
     [download end:@selector(finish)];
     checkIsComplete(hash, download.error);
+}
+
+// The folder of all downloads goes away with the last one, in the moment in which the next one makes its folder there.
+TEST(downloadFolderIsThereWhenAnotherOneGoesAway)
+{
+    SEL newPath = NSSelectorFromString(@"getNewDownloadFolderPath"), removeFolder = NSSelectorFromString(@"removeDownloadFolder:");
+    [NSFileManager.defaultManager createDirectoryAtPath:file(@"") withIntermediateDirectories:YES attributes:nil error:nil];
+    __block int failed = 0;
+    dispatch_apply(4, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
+        for (int n = 0; n < 2000; n++) {
+            @autoreleasepool {
+                NSString *path = ((id (*)(id, SEL))objc_msgSend)(CodePushPackage.class, newPath);
+                if (![CodePushPackage createDownloadFolder:path error:nil] || ![NSFileManager.defaultManager fileExistsAtPath:path]) {
+                    @synchronized (tests) { failed++; }
+                }
+                ((void (*)(id, SEL, id))objc_msgSend)(CodePushPackage.class, removeFolder, path);
+            }
+        }
+    });
+    CHECK(failed == 0, @"%d folders were not there", failed);
 }
 
 #pragma mark - Restart
@@ -1624,6 +2013,175 @@ TEST(updateThatRunsWithoutAScreenIsConfirmed)
     CHECK([runningBundle() isEqualToString:@"good"], @"Runs %@", runningBundle());
 }
 
+#pragma mark - Two hosts
+
+// Both start in the same launch. The second one starts before the update reports ready.
+TEST(secondHostIsNotANewStartOfTheUpdate)
+{
+    if (launchNumber() == 0) {
+        install(@"good", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    [CodePush bundleURL];
+    NSString *log = logOf(^{ startModule(); });
+    CHECK([log containsString:@"second React Native"], @"Log: %@", log);
+    settle();
+    CHECK(reloads == 0, @"%d restarts", reloads);
+    checkThatItStays(@"good");
+    confirm();
+    CHECK(!pendingUpdate(), @"The update is not confirmed");
+}
+
+TEST(secondHostAfterARestartIsNotANewStartOfTheUpdate)
+{
+    install(@"good", CodePushInstallModeOnNextRestart);
+    restart(NO);
+    startModule();
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    checkThatItStays(@"good");
+}
+
+TEST(reloadBeforeTheReportStillRollsBack)
+{
+    if (launchNumber() == 0) {
+        install(@"broken", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    RCTTriggerReloadCommandListeners(@"by someone else");
+    settle();
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
+}
+
+#pragma mark - Another bundle than that of the installed update
+
+// React Native got the URL once, so a reload by someone else runs the same bundle again.
+static void reloadBundle(NSString *hash)
+{
+    startModule();
+    module.bundleManager.bundleURL = [NSURL fileURLWithPath:file([hash stringByAppendingPathComponent:@"app.jsbundle"])];
+    settle();
+}
+
+static void installSecondInLaunch1(void)
+{
+    if (launchNumber() == 0) {
+        install(@"first", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        confirm();
+        install(@"second", CodePushInstallModeOnNextRestart);
+    }
+}
+
+TEST(olderUpdateDoesNotConfirmTheWaitingOne)
+{
+    installSecondInLaunch1();
+    if (launchNumber() == 1) {
+        reloadBundle(@"first");
+        confirm();
+        CHECK([CodePush isPendingUpdate:@"second"], @"Pending: %@", pendingUpdate());
+    }
+    if (launchNumber() < 3) {
+        launchAgain(UIApplicationStateActive); // Launch 2 crashes.
+    }
+    CHECK([runningBundle() isEqualToString:@"first"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"second"], @"The broken update is not on the failed list");
+}
+
+TEST(endOfAnOlderUpdateIsNotACrashOfTheWaitingOne)
+{
+    installSecondInLaunch1();
+    if (launchNumber() == 1) {
+        reloadBundle(@"first");
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() isEqualToString:@"second"], @"Runs %@", runningBundle());
+}
+
+TEST(reloadIntoTheWaitingUpdateIsItsStart)
+{
+    installSecondInLaunch1();
+    reloadBundle(@"second");
+    CHECK([pendingUpdate()[@"isLoading"] boolValue], @"Pending: %@", pendingUpdate());
+    confirm();
+    CHECK(!pendingUpdate(), @"The update is not confirmed");
+}
+
+TEST(bundleOfTheStoreDoesNotConfirmTheWaitingUpdate)
+{
+    if (launchNumber() == 0) {
+        install(@"broken", CodePushInstallModeOnNextRestart);
+        startModule();
+        settle();
+        confirm();
+        CHECK([CodePush isPendingUpdate:@"broken"], @"Pending: %@", pendingUpdate());
+    }
+    if (launchNumber() < 2) {
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
+}
+
+// The next launch cannot read app.json, so the bundle of the store runs.
+static void launchWithAFileThatCannotBeRead(void)
+{
+    [NSFileManager.defaultManager setAttributes:@{ NSFilePosixPermissions: @0 } ofItemAtPath:file(@"update/app.json") error:nil];
+    launchAgain(UIApplicationStateActive);
+}
+
+static void makeTheFileReadable(void)
+{
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    [NSFileManager.defaultManager setAttributes:@{ NSFilePosixPermissions: @0644 } ofItemAtPath:file(@"update/app.json") error:nil];
+}
+
+TEST(storeBundleInsteadOfAnUnreadableUpdateDoesNotConfirmIt)
+{
+    if (launchNumber() == 0) {
+        install(@"update", CodePushInstallModeOnNextRestart);
+        launchWithAFileThatCannotBeRead();
+    }
+    if (launchNumber() == 1) {
+        makeTheFileReadable();
+        confirm();
+        CHECK([CodePush isPendingUpdate:@"update"], @"Pending: %@", pendingUpdate());
+    }
+}
+
+TEST(endOfTheStoreBundleIsNotACrashOfAnUnreadableUpdate)
+{
+    if (launchNumber() == 0) {
+        install(@"update", CodePushInstallModeOnNextRestart);
+        launchWithAFileThatCannotBeRead();
+    }
+    if (launchNumber() == 1) {
+        makeTheFileReadable();
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() isEqualToString:@"update"], @"Runs %@", runningBundle());
+}
+
+TEST(crashBeforeAnUnreadableStartStillCounts)
+{
+    if (launchNumber() == 0) {
+        install(@"update", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        launchWithAFileThatCannotBeRead(); // It crashes.
+    }
+    if (launchNumber() == 2) {
+        makeTheFileReadable();
+        confirm();
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"update"], @"The update is not on the failed list");
+}
+
 #pragma mark - Rollback report
 
 // What notifyAppReady() does after it confirmed the update.
@@ -1740,6 +2298,19 @@ TEST(firstRunOfAnUpdateIsReportedBeforeAnOldRollback)
         launchAgain(UIApplicationStateActive);
     }
     CHECK([failedHash(nextReport()) isEqualToString:@"broken"], @"The rollback is not reported");
+}
+
+TEST(waitingUpdateIsNotReportedAsInstalled)
+{
+    if (launchNumber() == 0) {
+        install(@"first", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    confirm();
+    install(@"second", CodePushInstallModeOnNextRestart);
+    NSDictionary *report = nextReport();
+    CHECK([report[@"status"] isEqualToString:@"DeploymentSucceeded"], @"Report: %@", report);
+    CHECK([report[@"package"][@"packageHash"] isEqualToString:@"first"], @"Report: %@", report);
 }
 
 TEST(everyRollbackIsReported)
@@ -2055,6 +2626,7 @@ TEST(hashWithANulCharacterIsRefused) { checkIsRefused([NSString stringWithFormat
 TEST(hashWithTheNameOfTheStatusFileIsRefused) { checkIsRefused(@"codepush.json"); }
 TEST(hashWithTheNameOfTheDownloadIsRefused) { checkIsRefused(@"download.zip"); }
 TEST(hashWithTheNameOfTheUnzippedFolderIsRefused) { checkIsRefused(@"unzipped"); }
+TEST(hashWithTheNameOfTheTriedPatchIsRefused) { checkIsRefused(@"bundle-patch-tried"); }
 TEST(hashWithTheNameOfTheFolderOfADownloadIsRefused) { checkIsRefused(@"new-update"); }
 
 // Other servers can use another format than the CLI.
@@ -2069,6 +2641,288 @@ TEST(hashInAnotherFormatIsAccepted)
 }
 
 #import "SignatureTests.h"
+#import "BundlePatchTests.h"
+#import "BundlePatchDownloadTests.h"
+
+#pragma mark - An update without its bundle
+
+static void runUpdate(NSString *hash)
+{
+    startModule();
+    install(hash, CodePushInstallModeOnNextRestart);
+    restart(NO);
+    confirm();
+    CHECK([runningBundle() isEqualToString:hash], @"%@ runs", runningBundle());
+}
+
+TEST(binaryRunsWhenTheBundleOfTheUpdateIsMissing)
+{
+    runUpdate(@"a");
+    [NSFileManager.defaultManager removeItemAtPath:file(@"a/app.jsbundle") error:nil];
+    CHECK([[CodePush bundleURL] isEqual:[CodePush binaryBundleURL]], @"%@", [CodePush bundleURL]);
+}
+
+static void removeBundle(NSString *hash)
+{
+    [NSFileManager.defaultManager removeItemAtPath:file([hash stringByAppendingPathComponent:@"app.jsbundle"]) error:nil];
+}
+
+static NSError *installError(NSString *hash)
+{
+    __block NSError *result;
+    call(^{
+        [module installUpdate:package(hash) installMode:CodePushInstallModeImmediate minimumBackgroundDuration:0 resolver:ignoreResult
+                     rejecter:^(NSString *code, NSString *message, NSError *error) { result = error; }];
+    });
+    return result;
+}
+
+TEST(versionBeforeRunsWhenTheBundleIsMissing)
+{
+    for (NSString *missing in @[@"b/app.jsbundle", @"c"]) {
+        NSString *hash = missing.pathComponents[0];
+        runUpdate(@"a");
+        runUpdate(hash);
+        [NSFileManager.defaultManager removeItemAtPath:file(missing) error:nil];
+        CHECK([runningBundle() isEqualToString:@"a"], @"Without %@: %@ runs", missing, runningBundle());
+        CHECK(![CodePush isFailedHash:hash], @"The update is blocked");
+    }
+}
+
+TEST(storeBundleRunsWhenTheVersionBeforeIsIncompleteToo)
+{
+    runUpdate(@"a");
+    runUpdate(@"b");
+    removeBundle(@"a");
+    removeBundle(@"b");
+    CHECK([runningBundle() hasPrefix:@"binary"], @"%@ runs", runningBundle());
+}
+
+// The start before ended in the crash that the missing bundle causes, in an earlier version of the library.
+TEST(missingBundleIsNotACrashOfTheUpdate)
+{
+    if (launchNumber() == 0) {
+        install(@"update", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        CHECK([pendingUpdate()[@"isLoading"] boolValue], @"The update did not start");
+        removeBundle(@"update");
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"%@ runs", runningBundle());
+    CHECK(![CodePush isFailedHash:@"update"], @"The update is blocked");
+    CHECK(!pendingUpdate(), @"Still waits: %@", pendingUpdate());
+}
+
+TEST(nothingIsDeletedWhileThePhoneIsLocked)
+{
+    runUpdate(@"a");
+    runUpdate(@"b");
+    RCTSharedApplication().protectedDataAvailable = NO;
+    [NSFileManager.defaultManager moveItemAtPath:file(@"b") toPath:file(@"hidden") error:nil];
+    CHECK([runningBundle() hasPrefix:@"binary"], @"%@ runs", runningBundle());
+    [NSFileManager.defaultManager moveItemAtPath:file(@"hidden") toPath:file(@"b") error:nil];
+    CHECK([runningBundle() isEqualToString:@"b"], @"%@ runs after the unlock", runningBundle());
+
+    chmod(file(@"b/app.jsbundle").fileSystemRepresentation, 0);
+    CHECK([runningBundle() hasPrefix:@"binary"], @"%@ runs", runningBundle());
+    RCTSharedApplication().protectedDataAvailable = YES;
+    CHECK([runningBundle() hasPrefix:@"binary"], @"%@ runs", runningBundle());
+    chmod(file(@"b/app.jsbundle").fileSystemRepresentation, 0600);
+    CHECK([runningBundle() isEqualToString:@"b"], @"%@ runs when the file can be read", runningBundle());
+}
+
+// The system ended the app in the background. The next start cannot open the files, and the user opens the app.
+TEST(startWithoutTheFilesDoesNotMakeAnEndInTheBackgroundACrash)
+{
+    NSString *bundle = file(@"update/app.jsbundle");
+    if (launchNumber() == 0) {
+        install(@"update", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateBackground);
+    }
+    if (launchNumber() == 1) {
+        chmod(bundle.fileSystemRepresentation, 0);
+        launchAgain(UIApplicationStateBackground);
+    }
+    if (launchNumber() == 2) {
+        [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
+        chmod(bundle.fileSystemRepresentation, 0600);
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() isEqualToString:@"update"], @"%@ runs", runningBundle());
+}
+
+TEST(updateThatLosesItsBundleAgainRestartsOnlyOnce)
+{
+    install(@"a", CodePushInstallModeOnNextRestart);
+    removeBundle(@"a");
+    restart(YES);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK([runningBundle() hasPrefix:@"binary"], @"%@ runs", runningBundle());
+
+    [NSFileManager.defaultManager createDirectoryAtPath:file(@"a") withIntermediateDirectories:YES attributes:nil error:nil];
+    NSError *error = installError(@"a");
+    CHECK(error && ![CodePushErrorUtils isCodePushError:error], @"The second install: %@", error);
+    CHECK(!exists(@"a"), @"The files of the refused install are left");
+    restart(YES);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK(!installError(@"other"), @"Another update cannot be installed");
+}
+
+#pragma mark - The same update as the current and the previous one
+
+// B waits, the server goes back to A, and then C is released. All before a restart.
+TEST(runningUpdateStaysWhenItReplacedAWaitingOne)
+{
+    runUpdate(@"a");
+    install(@"b", CodePushInstallModeOnNextRestart);
+    install(@"a", CodePushInstallModeOnNextRestart);
+    install(@"c", CodePushInstallModeOnNextRestart);
+    CHECK(exists(@"a/app.jsbundle"), @"The running update was deleted");
+}
+
+// The same, but A starts again and is confirmed before C comes.
+TEST(runningUpdateStaysAfterARestartToo)
+{
+    runUpdate(@"a");
+    install(@"b", CodePushInstallModeOnNextRestart);
+    install(@"a", CodePushInstallModeOnNextRestart);
+    restart(NO);
+    confirm();
+    install(@"c", CodePushInstallModeOnNextRestart);
+    CHECK(exists(@"a/app.jsbundle"), @"The running update was deleted");
+}
+
+// There is no other update to go back to, and the same one again would fail again.
+TEST(failedUpdateThatReplacesItselfGoesBackToTheStoreBundle)
+{
+    runUpdate(@"a");
+    install(@"b", CodePushInstallModeOnNextRestart);
+    install(@"a", CodePushInstallModeOnNextRestart);
+    call(^{ [CodePush rollbackPackage]; });
+    CHECK([runningBundle() isEqualToString:@"binary\n"], @"%@ runs", runningBundle());
+    CHECK(!exists(@"a"), @"The files of the failed update are still there");
+    CHECK([CodePush isFailedHash:@"a"], @"The update is not on the failed list");
+}
+
+TEST(crashOfTheNextUpdateGoesBackToTheRunningOne)
+{
+    runUpdate(@"a");
+    for (NSString *hash in @[@"b", @"a", @"c", @"d"]) {
+        install(hash, CodePushInstallModeOnNextRestart);
+    }
+    call(^{ [CodePush rollbackPackage]; });
+    CHECK([runningBundle() isEqualToString:@"a"], @"%@ runs", runningBundle());
+}
+
+#pragma mark - File names that are not ASCII
+
+// The hash of the CLI: the names as they are in the zip, sorted like JavaScript does it. The second update is a diff.
+static void checkHashes(NSString *first, NSString *firstZip, NSString *second, NSString *diffZip)
+{
+    startModule();
+    setOption(@YES);
+    serverChunks = @[[[NSData alloc] initWithBase64EncodedString:firstZip options:0]];
+    NSError *error = download(first, NO);
+    CHECK(!error, @"Full update: %@", error);
+
+    setOption(@NO);
+    CHECK(!download(first, NO), @"The full update was refused without the option");
+    call(^{ [module installUpdate:package(first) installMode:CodePushInstallModeOnNextRestart minimumBackgroundDuration:0 resolver:ignoreResult rejecter:ignoreError]; });
+    serverChunks = @[[[NSData alloc] initWithBase64EncodedString:diffZip options:0]];
+    error = download(second, NO);
+    CHECK(!error, @"Diff update: %@", error);
+    CHECK(![CodePush isFailedHash:second], @"The diff update is on the failed list");
+}
+
+TEST(asciiNamesHaveTheHashOfTheCli)
+{
+    checkHashes(@"d9bb8d5796bc5e9c6a1aa8b5fc78001bce495d66d6bce9b7af9a26bf7b34d853",
+        @"UEsDBBQAAAAAABtHIl7xhmx6AwAAAAMAAAAWAAAAQ29kZVB1c2gvbWFpbi5qc2J1bmRsZW9uZVBLAwQUAAAAAAAbRyJeXwQ9xQUAAAAFAAAAFQAAAENvZGVQdXNoL2Fzc2V0cy9hLnBuZ2ltYWdlUEsDBBQAAAAAABtHIl5fBD3FBQAAAAUAAAAVAAAAQ29kZVB1c2gvYXNzZXRzL3oucG5naW1hZ2VQSwECFAMUAAAAAAAbRyJe8YZsegMAAAADAAAAFgAAAAAAAAAAAAAAgAEAAAAAQ29kZVB1c2gvbWFpbi5qc2J1bmRsZVBLAQIUAxQAAAAAABtHIl5fBD3FBQAAAAUAAAAVAAAAAAAAAAAAAACAATcAAABDb2RlUHVzaC9hc3NldHMvYS5wbmdQSwECFAMUAAAAAAAbRyJeXwQ9xQUAAAAFAAAAFQAAAAAAAAAAAAAAgAFvAAAAQ29kZVB1c2gvYXNzZXRzL3oucG5nUEsFBgAAAAADAAMAygAAAKcAAAAAAA==",
+        @"4f2a21c84169d89515097b097dbe0202d37eb0d0b7aada65ce64bc682b0c2880",
+        @"UEsDBBQAAAAAABtHIl7Mh5XjEwAAABMAAAAQAAAAaG90Y29kZXB1c2guanNvbnsiZGVsZXRlZEZpbGVzIjpbXX1QSwMEFAAAAAAAG0ciXmaKyhEDAAAAAwAAABYAAABDb2RlUHVzaC9tYWluLmpzYnVuZGxldHdvUEsBAhQDFAAAAAAAG0ciXsyHleMTAAAAEwAAABAAAAAAAAAAAAAAAIABAAAAAGhvdGNvZGVwdXNoLmpzb25QSwECFAMUAAAAAAAbRyJeZorKEQMAAAADAAAAFgAAAAAAAAAAAAAAgAFBAAAAQ29kZVB1c2gvbWFpbi5qc2J1bmRsZVBLBQYAAAAAAgACAIIAAAB4AAAAAAA=");
+}
+
+TEST(koreanNameHasTheHashOfTheCli)
+{
+    checkHashes(@"d14629fb503429a6b0042081a6ee792ff588260f46cff9a39648973287405034",
+        @"UEsDBBQAAAAAABtHIl7xhmx6AwAAAAMAAAAWAAAAQ29kZVB1c2gvbWFpbi5qc2J1bmRsZW9uZVBLAwQUAAAIAAAbRyJeXwQ9xQUAAAAFAAAAHQAAAENvZGVQdXNoL2Fzc2V0cy/spIDruYTspJEucG5naW1hZ2VQSwECFAMUAAAAAAAbRyJe8YZsegMAAAADAAAAFgAAAAAAAAAAAAAAgAEAAAAAQ29kZVB1c2gvbWFpbi5qc2J1bmRsZVBLAQIUAxQAAAgAABtHIl5fBD3FBQAAAAUAAAAdAAAAAAAAAAAAAACAATcAAABDb2RlUHVzaC9hc3NldHMv7KSA67mE7KSRLnBuZ1BLBQYAAAAAAgACAI8AAAB3AAAAAAA=",
+        @"339514f6ccfa6362a1f0ae30e29c431756c8c0d12607fc8cec2757112a004b6a",
+        @"UEsDBBQAAAAAABtHIl7Mh5XjEwAAABMAAAAQAAAAaG90Y29kZXB1c2guanNvbnsiZGVsZXRlZEZpbGVzIjpbXX1QSwMEFAAAAAAAG0ciXmaKyhEDAAAAAwAAABYAAABDb2RlUHVzaC9tYWluLmpzYnVuZGxldHdvUEsBAhQDFAAAAAAAG0ciXsyHleMTAAAAEwAAABAAAAAAAAAAAAAAAIABAAAAAGhvdGNvZGVwdXNoLmpzb25QSwECFAMUAAAAAAAbRyJeZorKEQMAAAADAAAAFgAAAAAAAAAAAAAAgAFBAAAAQ29kZVB1c2gvbWFpbi5qc2J1bmRsZVBLBQYAAAAAAgACAIIAAAB4AAAAAAA=");
+}
+
+TEST(accentedNameIsSortedLikeTheCliDoesIt)
+{
+    checkHashes(@"60e750edf20717eba9b9c9f4a8adedd8206031347782ccff3baf886faa22adca",
+        @"UEsDBBQAAAAAABtHIl7xhmx6AwAAAAMAAAAWAAAAQ29kZVB1c2gvbWFpbi5qc2J1bmRsZW9uZVBLAwQUAAAIAAAbRyJeXwQ9xQUAAAAFAAAAFgAAAENvZGVQdXNoL2Fzc2V0cy/DqS5wbmdpbWFnZVBLAwQUAAAAAAAbRyJeXwQ9xQUAAAAFAAAAFQAAAENvZGVQdXNoL2Fzc2V0cy96LnBuZ2ltYWdlUEsBAhQDFAAAAAAAG0ciXvGGbHoDAAAAAwAAABYAAAAAAAAAAAAAAIABAAAAAENvZGVQdXNoL21haW4uanNidW5kbGVQSwECFAMUAAAIAAAbRyJeXwQ9xQUAAAAFAAAAFgAAAAAAAAAAAAAAgAE3AAAAQ29kZVB1c2gvYXNzZXRzL8OpLnBuZ1BLAQIUAxQAAAAAABtHIl5fBD3FBQAAAAUAAAAVAAAAAAAAAAAAAACAAXAAAABDb2RlUHVzaC9hc3NldHMvei5wbmdQSwUGAAAAAAMAAwDLAAAAqAAAAAAA",
+        @"367e7a193fb87821aa81d55bb9ffcc3d9edc46e8df9b62b549e9b81a9b66d2ca",
+        @"UEsDBBQAAAAAABtHIl7Mh5XjEwAAABMAAAAQAAAAaG90Y29kZXB1c2guanNvbnsiZGVsZXRlZEZpbGVzIjpbXX1QSwMEFAAAAAAAG0ciXmaKyhEDAAAAAwAAABYAAABDb2RlUHVzaC9tYWluLmpzYnVuZGxldHdvUEsBAhQDFAAAAAAAG0ciXsyHleMTAAAAEwAAABAAAAAAAAAAAAAAAIABAAAAAGhvdGNvZGVwdXNoLmpzb25QSwECFAMUAAAAAAAbRyJeZorKEQMAAAADAAAAFgAAAAAAAAAAAAAAgAFBAAAAQ29kZVB1c2gvbWFpbi5qc2J1bmRsZVBLBQYAAAAAAgACAIIAAAB4AAAAAAA=");
+}
+
+TEST(mixedCaseNamesAreSortedLikeTheCliDoesIt)
+{
+    checkHashes(@"7725603d4588e06fbc02a06916885ebb8302795d56291343b5d16b78b6c0d732",
+        @"UEsDBBQAAAAAABtHIl7xhmx6AwAAAAMAAAAWAAAAQ29kZVB1c2gvbWFpbi5qc2J1bmRsZW9uZVBLAwQUAAAAAAAbRyJeXwQ9xQUAAAAFAAAAFQAAAENvZGVQdXNoL2Fzc2V0cy9CLnBuZ2ltYWdlUEsDBBQAAAAAABtHIl5fBD3FBQAAAAUAAAAVAAAAQ29kZVB1c2gvYXNzZXRzL2EucG5naW1hZ2VQSwMEFAAAAAAAG0ciXl8EPcUFAAAABQAAABcAAABDb2RlUHVzaC9hc3NldHMvYS1iLnBuZ2ltYWdlUEsDBBQAAAAAABtHIl5fBD3FBQAAAAUAAAAXAAAAQ29kZVB1c2gvYXNzZXRzL2FfYi5wbmdpbWFnZVBLAwQUAAAAAAAbRyJeXwQ9xQUAAAAFAAAAGAAAAENvZGVQdXNoL2Fzc2V0cy9hQDJ4LnBuZ2ltYWdlUEsDBBQAAAAAABtHIl5fBD3FBQAAAAUAAAAWAAAAQ29kZVB1c2gvYXNzZXRzL0ExLnBuZ2ltYWdlUEsDBBQAAAAAABtHIl5fBD3FBQAAAAUAAAAXAAAAQ29kZVB1c2gvYXNzZXRzL2ExMC5wbmdpbWFnZVBLAwQUAAAAAAAbRyJeXwQ9xQUAAAAFAAAAFgAAAENvZGVQdXNoL2Fzc2V0cy9hOS5wbmdpbWFnZVBLAQIUAxQAAAAAABtHIl7xhmx6AwAAAAMAAAAWAAAAAAAAAAAAAACAAQAAAABDb2RlUHVzaC9tYWluLmpzYnVuZGxlUEsBAhQDFAAAAAAAG0ciXl8EPcUFAAAABQAAABUAAAAAAAAAAAAAAIABNwAAAENvZGVQdXNoL2Fzc2V0cy9CLnBuZ1BLAQIUAxQAAAAAABtHIl5fBD3FBQAAAAUAAAAVAAAAAAAAAAAAAACAAW8AAABDb2RlUHVzaC9hc3NldHMvYS5wbmdQSwECFAMUAAAAAAAbRyJeXwQ9xQUAAAAFAAAAFwAAAAAAAAAAAAAAgAGnAAAAQ29kZVB1c2gvYXNzZXRzL2EtYi5wbmdQSwECFAMUAAAAAAAbRyJeXwQ9xQUAAAAFAAAAFwAAAAAAAAAAAAAAgAHhAAAAQ29kZVB1c2gvYXNzZXRzL2FfYi5wbmdQSwECFAMUAAAAAAAbRyJeXwQ9xQUAAAAFAAAAGAAAAAAAAAAAAAAAgAEbAQAAQ29kZVB1c2gvYXNzZXRzL2FAMngucG5nUEsBAhQDFAAAAAAAG0ciXl8EPcUFAAAABQAAABYAAAAAAAAAAAAAAIABVgEAAENvZGVQdXNoL2Fzc2V0cy9BMS5wbmdQSwECFAMUAAAAAAAbRyJeXwQ9xQUAAAAFAAAAFwAAAAAAAAAAAAAAgAGPAQAAQ29kZVB1c2gvYXNzZXRzL2ExMC5wbmdQSwECFAMUAAAAAAAbRyJeXwQ9xQUAAAAFAAAAFgAAAAAAAAAAAAAAgAHJAQAAQ29kZVB1c2gvYXNzZXRzL2E5LnBuZ1BLBQYAAAAACQAJAGcCAAACAgAAAAA=",
+        @"272aec1b65273a847d5988a5b60c7bc43f687729a6e83cce306fd17aaf727b05",
+        @"UEsDBBQAAAAAABtHIl7Mh5XjEwAAABMAAAAQAAAAaG90Y29kZXB1c2guanNvbnsiZGVsZXRlZEZpbGVzIjpbXX1QSwMEFAAAAAAAG0ciXmaKyhEDAAAAAwAAABYAAABDb2RlUHVzaC9tYWluLmpzYnVuZGxldHdvUEsBAhQDFAAAAAAAG0ciXsyHleMTAAAAEwAAABAAAAAAAAAAAAAAAIABAAAAAGhvdGNvZGVwdXNoLmpzb25QSwECFAMUAAAAAAAbRyJeZorKEQMAAAADAAAAFgAAAAAAAAAAAAAAgAFBAAAAQ29kZVB1c2gvbWFpbi5qc2J1bmRsZVBLBQYAAAAAAgACAIIAAAB4AAAAAAA=");
+}
+
+#pragma mark - Answers that are not an update
+
+static void checkThatItIsTriedAgain(NSInteger status, NSArray<NSString *> *chunks)
+{
+    serverStatus = status;
+    NSMutableArray *data = [NSMutableArray array];
+    for (NSString *chunk in chunks) {
+        [data addObject:[chunk dataUsingEncoding:NSUTF8StringEncoding]];
+    }
+    serverChunks = data;
+    CHECK(download(OtherHash, NO), @"%ld with %@ was accepted", (long)status, chunks);
+    CHECK(![CodePush isFailedHash:OtherHash], @"%ld with %@ blocks the update", (long)status, chunks);
+}
+
+static void checkAnswers(void)
+{
+    serverHeaders = @{ @"Content-Type": @"text/html" };
+    checkThatItIsTriedAgain(200, @[@"<html>Login</html>"]);
+    checkThatItIsTriedAgain(200, @[@"\uFEFF\r\n\t <!DOCTYPE html>"]);
+    checkThatItIsTriedAgain(200, @[@"\n\n", @"  \n ", @"<html>Login</html>"]);
+    for (NSNumber *status in @[@201, @204, @206, @302]) {
+        checkThatItIsTriedAgain(status.integerValue, @[@"text"]);
+    }
+}
+
+TEST(webPageIsNotAnUpdate)
+{
+    checkAnswers();
+}
+
+TEST(webPageDoesNotBlockASignedUpdate)
+{
+    ourKey(); // The app has a public key from now on.
+    checkAnswers();
+}
+
+TEST(bundleWithALessThanSignIsAnUpdate)
+{
+    serverChunks = @[[@" a<b" dataUsingEncoding:NSUTF8StringEncoding]];
+    NSError *error = download(@"hash", NO);
+    CHECK(!error, @"%@", error);
+}
+
+#pragma mark - A bundle from Metro
+
+TEST(restartKeepsTheBundleOfMetro)
+{
+    NSURL *metro = [NSURL URLWithString:@"http://localhost:8081/index.bundle?platform=ios"];
+    install(@"update", CodePushInstallModeOnNextRestart);
+    RCTBundleManager *manager = module.bundleManager;
+    manager.bundleURL = metro;
+    restart(NO);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK([manager.bundleURL isEqual:metro], @"Loads %@", manager.bundleURL);
+}
 
 #pragma mark - Program
 

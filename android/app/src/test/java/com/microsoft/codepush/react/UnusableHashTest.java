@@ -131,6 +131,13 @@ public class UnusableHashTest {
         assertIsRefused(update("packageHash", "unzipped"));
     }
 
+    // The record of a tried patch has this name, and it is written under the second name first.
+    @Test
+    public void theNameOfTheTriedPatchIsRefused() throws IOException {
+        assertIsRefused(update("packageHash", "bundle-patch-tried"));
+        assertIsRefused(update("packageHash", "bundle-patch-tried.new"));
+    }
+
     // Other servers can use another format than the CLI.
     @Test
     public void aHashInAnotherFormatIsAccepted() {

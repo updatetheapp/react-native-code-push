@@ -10,6 +10,11 @@ export interface CodePushOptions extends SyncOptions {
     checkFrequency: CodePush.CheckFrequency;
 }
 
+/**
+ * The numbers only go up, with one exception: when a patch for the JavaScript bundle failed, they start again once, with
+ * the total of the full update. The last event has receivedBytes equal to totalBytes. It comes when the patch was used or the
+ * full update has arrived, never for a failed patch. It does not come when the server does not send the length.
+ */
 export interface DownloadProgress {
     /**
      * The total number of bytes expected to be received for this update.
@@ -23,6 +28,22 @@ export interface DownloadProgress {
 }
 
 export interface LocalPackage extends Package {
+    /**
+     * What came of the patch for the JavaScript bundle. Only right after the download, and only when the server sent patches.
+     * "applied" means that the patch was used. With every other value the full update was downloaded.
+     * When clearUpdates() or another installed version ends the download, it fails and there is no value:
+     *
+     * - "no_match": no patch was for a bundle on this phone.
+     * - "interrupted": the app ended during an earlier try of this update.
+     * - "download_failed": the patch did not arrive, sent no data for 15 seconds, or there was no free space for it.
+     * - "patch_refused": the patch cannot be used.
+     * - "hash_wrong": the patch gave another bundle than that of the update.
+     * - "too_slow": the try took longer than two minutes.
+     * - "update_failed": the bundle was right, but not the rest of the update, for example its signature.
+     * - "failed": anything else, for example no free space for the new bundle.
+     */
+    bundlePatchResult?: "applied" | "no_match" | "interrupted" | "download_failed" | "patch_refused" | "hash_wrong" | "too_slow" | "update_failed" | "failed";
+
     /**
      * Installs the update by saving it to the location on disk where the runtime expects to find the latest version of the app.
      *

@@ -4,6 +4,17 @@
 
 Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you need a new store build.
 
+### Smaller downloads
+
+- The JavaScript file of an update can now come as a patch for the one that the phone already has, from the installed update or from the store build. Nothing changes in your app, and nothing changes until your update server sends patches: the requests are the same as before, and a server that does not know patches works as before.
+  - The server adds a list to `update_info` in the answer of the update check: `"bundle_patches": [{ "version": 1, "base_hash": "<SHA-256 of the old JavaScript file>", "url": "https://..." }]`. Without the list the phone downloads the full update, so the server can switch patches off at any time. `CodePushBundlePatch.java` describes the zip at this address.
+  - The phone tries a patch once for each update, and gives up after 15 seconds without data or after two minutes in total. On Android a connection that goes silent just before the end can add up to 15 seconds. If anything goes wrong, it downloads the full update at once, and a failed patch never blocks an update.
+  - When `clearUpdates()` runs during the download, or the patch has only the changed files and another version was installed in the meantime, the download fails and no full update starts. The next check tries again.
+  - After a failed patch the download progress starts again once, with the total of the full update. The completed event comes only at the end.
+  - All checks of an update stay, also the one of the signature. With a patch the hash of the content is always checked, also without `CodePushVerifyUpdateHash`.
+  - New: `bundlePatchResult` in the package that `download()` gives. It is `applied`, or it says why the full update was used. The library does not send it to the server.
+  - Only an app with the native code of 9.1.0 uses patches. On an older native part, JavaScript ignores the list.
+
 ### Fixed on Android
 
 - A failed download could remove the update to go back to. If the next update was then broken, the bundle of the store build ran. Each download now has its own folder, also when two run at the same time, for example after `restartApp()` during a download. The update replaces the old folder only when it is complete and checked. What a broken download leaves is removed at once. If the app ended during the download, it is removed at a start one hour or more after the last write. This is also true for an update that is refused. ([#52], [#57])
@@ -26,9 +37,24 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - When the library restarted the app during a download, the new start could load the update again at the same time, into the same files. The second download could then fail. Now each download has its own folder. ([#52])
 - With `ON_NEXT_SUSPEND` and a `minimumBackgroundDuration` of 0, a good update was blocked when the app ended in the background before the update reported ready. ([#59])
 - A good update that ended twice before it reported ready was blocked. Now it starts up to five times, as long as nothing proves that it is broken. ([#60])
-- After a fatal JavaScript error with an empty screen, the broken update could start once more when the user closed the app. Now the next start goes back. This is for apps without their own fatal handler, see [below](#works-differently-now). ([#60], [#72])
+- New Architecture: an update that throws while its bundle loads or while React draws its first screen left an empty screen until the user closed the app. Now the version before appears in the same start, about three seconds after the error. If the app is in the background at that time, this happens after the user opens it. An update that shows something in any root view within the three seconds stays. This is also true for apps with their own fatal handler. The handler and a crash reporter still get the error, once. ([#72])
+- After another fatal JavaScript error before the update reported ready, the broken update could start once more when the user closed the app. Now the next start goes back. This is for apps without their own fatal handler, see [below](#works-differently-now). ([#60], [#72])
 - In an app without scenes, a broken update that started only in the background was not rolled back until the user opened the app. ([#47])
 - A restart in the moment in which the answer to an update check arrives could crash the app. This is fixed for apps that use the `fetch` of React Native. An app with its own `fetch`, also the one that Expo 58 installs, still sends the check through that one. ([#51])
+- A good update could be blocked for ever when the library went back to the version before during the download, and the server had sent only the changed files. Now the download fails, and the next check loads the update. ([#77])
+- A refused update left its files on the disk. Now nothing stays, and what earlier versions left is removed at the next start. ([#57])
+- The phone now keeps why and when an update failed, and how often: `signature_missing`, `signature_wrong`, `hash_wrong`, `not_a_package` (the content cannot be used, for example there is no bundle in it), `crashed` (rolled back after a fatal JavaScript error) or `no_start` (rolled back, it ended without a report and without such an error). Each later check that finds the same update says it in the log, and `getFailedUpdate` and `clearFailedUpdate` work as on Android. What blocks an update is the same as before. A refused update is not reported to the server on iOS yet. ([#71])
+- A broken update could stay without a rollback, or a good one could be blocked, when another bundle ran than that of the installed update. This happens when the app gives React Native a bundle URL that it read once and something else reloads the app, or when the files of the update cannot be read at a start. ([#43])
+- An update that still waited for the restart could be reported to the server as installed. ([#44])
+- In an app with two React Native hosts, a good update was rolled back when the second host started before the update reported ready. An old `RCTBridge` that is left in the AppDelegate counts as a host too, and the log now names it. ([#46])
+- The app crashed at every start when the bundle of an installed update was missing. Now the version before runs, or the bundle of the store, and the phone can load the update again. While the phone is locked, nothing is deleted. ([#84])
+- The files of the running update could be deleted: the server went back to it before a waiting update had started, and then the next update was installed. If that running update itself fails after the server went back to it, the bundle of the store runs, as before. ([#86])
+- An update with a file name such as `é.png` or `중요.png` was refused when the phone got only the changed files, or when the app has a public key. ([#85])
+- A web page, for example the login page of a Wi-Fi network, was installed as an update, or it blocked the update in an app with a public key. Now it is an error of the connection, like every answer other than status 200, and the next check tries again. ([#87])
+- An update whose zip has an empty bundle crashed at its first start. Now it is refused at the download, with the reason `not_a_package`. ([#71])
+- When native code of the app called `[CodePush clearUpdates]` during a download, a good signed update could be blocked, and without a public key an update could be installed with files missing. Now this download fails, and the next check loads the update.
+- The errors of a download no longer have the query of the address in them. It can contain a key, and an app can send the error to a crash reporter.
+- The iOS code no longer uses the calls that React Native has announced to remove (`RCTBridge.bundleURL` and `RCTRootView.h`). It has not been built with React Native 0.90. ([#63])
 
 ### Fixed on Android and iOS
 
@@ -62,12 +88,12 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - Android 11 and newer: an update that hangs without a crash starts four times before the rollback, when the user closes it each time. It can be five times, when Android does not clearly say why one of them ended. Before, it started twice. Android 10 and older do not say why an app ended, so nothing changes there: one retry. ([#60])
 - Android 11 and newer: if the app has its own error handler that keeps it open after a fatal JavaScript error, Android sees no crash. A broken update then also starts four times before the rollback, when the user closes the app each time. Before, it started twice. ([#60])
 - iOS: an update that hangs at its start, without an error, starts up to five times before the rollback. Before, it was two times. An update that crashes on the screen still goes back at the next start. ([#60])
-- iOS, app with its own fatal handler (`RCTSetFatalHandler`, some crash reporters set one): such an app can go on after a fatal JavaScript error, so the error alone does not block an update. If the user leaves the app after such an error and before the first screen, two starts in a row, the next start goes back, as before. If the first screen was there, it starts up to five times. Before, it was two times. ([#60], [#72])
+- iOS, app with its own fatal handler (`RCTSetFatalHandler`, some crash reporters set one): such an app can go on after a fatal JavaScript error, so an error that does not empty the screen, for example in a timer, does not block an update. If the user leaves the app after such an error and before the first screen, two starts in a row, the next start goes back, as before. If the first screen was there, it starts up to five times. Before, it was two times. ([#60], [#72])
 - iOS, app without scenes: a start in the background counts for the same limit. So a good update is rolled back too when iOS ends the app in five such starts before the update reports ready. ([#47])
 
 ### Known limit
 
-- iOS: a broken update can leave an empty screen until the user closes the app. After a fatal error the next start shows the version before, in an app with its own fatal handler the one after that. An update that hangs without an error can take five starts. ([#72])
+- iOS: some broken updates still leave an empty screen until the user closes the app: one that hangs without an error (it can take five starts), one that throws after its first screen was there, and one whose error the JavaScript code of the app catches. ([#72])
 
 ## 9.1.0-beta.2
 
@@ -276,14 +302,17 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#59]: https://github.com/updatetheapp/react-native-code-push/issues/59
 [#60]: https://github.com/updatetheapp/react-native-code-push/issues/60
 [#61]: https://github.com/updatetheapp/react-native-code-push/issues/61
+[#63]: https://github.com/updatetheapp/react-native-code-push/issues/63
 [#65]: https://github.com/updatetheapp/react-native-code-push/issues/65
 [#66]: https://github.com/updatetheapp/react-native-code-push/issues/66
 [#70]: https://github.com/updatetheapp/react-native-code-push/issues/70
 [#71]: https://github.com/updatetheapp/react-native-code-push/issues/71
 [#72]: https://github.com/updatetheapp/react-native-code-push/issues/72
+[#77]: https://github.com/updatetheapp/react-native-code-push/issues/77
 [#79]: https://github.com/updatetheapp/react-native-code-push/issues/79
 [#80]: https://github.com/updatetheapp/react-native-code-push/issues/80
 [#84]: https://github.com/updatetheapp/react-native-code-push/issues/84
+[#85]: https://github.com/updatetheapp/react-native-code-push/issues/85
 [#86]: https://github.com/updatetheapp/react-native-code-push/issues/86
 [#87]: https://github.com/updatetheapp/react-native-code-push/issues/87
 [#88]: https://github.com/updatetheapp/react-native-code-push/issues/88

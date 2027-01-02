@@ -598,6 +598,70 @@ TEST(noMetadataDuringTheCheck)
     }
 }
 
+static NSDictionary *failedUpdate(NSString *hash);
+
+TEST(updateWithAnEmptyBundleIsRefused)
+{
+    Files *content = with(update(@"new"), @{ Bundle: @"" });
+    begin(NO);
+    checkRefused(@"without a key", zip(content), hashOf(content));
+    CHECK([failedUpdate(hashOf(content))[@"reason"] isEqual:@"not_a_package"], @"%@", failedUpdate(hashOf(content)));
+    begin(YES);
+    checkRefused(@"with a key", zip(sign(content, ourKey())), hashOf(content));
+    CHECK([failedUpdate(hashOf(content))[@"reason"] isEqual:@"not_a_package"], @"%@", failedUpdate(hashOf(content)));
+}
+
+// Calls the block when the unzip makes its n-th folder.
+static void duringTheUnzip(int n, dispatch_block_t change, dispatch_block_t download)
+{
+    SEL selector = @selector(createDirectoryAtPath:withIntermediateDirectories:attributes:error:);
+    Method method = class_getInstanceMethod(NSFileManager.class, selector);
+    BOOL (*original)(id, SEL, NSString *, BOOL, id, NSError **) = (void *)method_getImplementation(method);
+    __block int folders = 0;
+    method_setImplementation(method, imp_implementationWithBlock(^BOOL(NSFileManager *self, NSString *path, BOOL intermediates, id attributes, NSError **error) {
+        if ([path containsString:@"/unzipped"] && ++folders == n) {
+            change();
+        }
+        return original(self, selector, path, intermediates, attributes, error);
+    }));
+    download();
+    method_setImplementation(method, (IMP)original);
+    CHECK(folders >= n, @"Only %d folders", folders);
+}
+
+// Native code of the app can call clearUpdates, or remove the files itself, at any time. The unzip makes the folder again and goes on.
+TEST(updateIsNotInstalledWhenItsFilesAreRemovedDuringTheUnzip)
+{
+    NSMutableDictionary *images = [NSMutableDictionary dictionary];
+    for (int i = 0; i < 8; i++) {
+        images[[NSString stringWithFormat:@"CodePush/assets/%d/%d.png", i, i]] = @"image";
+    }
+    Files *content = with(update(@"new"), images);
+    NSString *hash = hashOf(content);
+    for (int i = 0; i < 24; i++) {
+        BOOL hasKey = i & 1, isClear = i / 2 % 3 == 1, isOneFolder = i / 2 % 3 == 2;
+        begin(hasKey);
+        serverChunks = @[zip(hasKey ? sign(content, ourKey()) : content)];
+        duringTheUnzip(2 + i / 6, ^{
+            if (isClear) {
+                [CodePush clearUpdates];
+                return;
+            }
+            for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:file(@"new-update") error:nil]) {
+                NSString *folder = [@"new-update" stringByAppendingPathComponent:name];
+                [NSFileManager.defaultManager removeItemAtPath:file(isOneFolder ? [folder stringByAppendingPathComponent:@"unzipped"] : folder) error:nil];
+            }
+        }, ^{
+            NSError *error = download(hash, NO);
+            CHECK(error, @"%d: accepted", i);
+            CHECK(![CodePush isFailedHash:hash], @"%d: on the failed list", i);
+            CHECK(!exists(hash) && !exists(isClear ? @"" : @"new-update"), @"%d: files are left", i);
+        });
+        checkAccepted([NSString stringWithFormat:@"%d, the next try", i], serverChunks[0], hash);
+        call(^{ [CodePush clearUpdates]; });
+    }
+}
+
 // Mostly there is no free space, so the update can install later.
 TEST(updateThatCannotBeUnzippedIsNotAFailedUpdate)
 {
@@ -690,4 +754,235 @@ TEST(manifestThatCannotBeReadIsNotAFailedUpdate)
             checkDamaged([NSString stringWithFormat:@"'%@', key %@", manifest, hasKey], zip(diff(sign(update(@"new"), ourKey()), manifest)), hashOf(update(@"new")));
         }
     }
+}
+
+#pragma mark - Update with only the changed files
+
+// The changed files fit to "second", which starts the download and goes away before the files are there.
+TEST(changedFilesThatArriveAfterARollbackDoNotBlockTheUpdate)
+{
+    begin(NO);
+    install(@"second", CodePushInstallModeOnNextRestart);
+    [CodePush registerStartOfPendingUpdate];
+    Files *changedFiles = diff(update(@"new"), @"{\"deletedFiles\":[\"app.jsbundle\"]}");
+    NSString *hash = hashOf(update(@"new"));
+    serverChunks = @[zip(changedFiles)];
+
+    HeldDownload *held = [HeldDownload of:hash path:@"/held"];
+    [CodePush rollbackPackage];
+    NSDictionary *before = disk();
+    [held end:@selector(finish)];
+    CHECK(held.error, @"The changed files were put on top of another version");
+    CHECK(![CodePush isFailedHash:hash], @"The good update is on the failed list");
+    NSMutableDictionary *after = [disk() mutableCopy];
+    [after removeObjectsForKeys:before.allKeys];
+    CHECK(after.count == 0, @"Left on the disk: %@", after.allKeys);
+
+    NSError *error = download(hash, NO);
+    CHECK([CodePush isFailedHash:hash] && error, @"Changed files that do not fit must still be refused");
+}
+
+TEST(changedFilesThatArriveWithoutARestartAreAccepted)
+{
+    begin(NO);
+    install(@"second", CodePushInstallModeOnNextRestart);
+    serverChunks = @[zip(diff(update(@"new"), @"{\"deletedFiles\":[\"app.jsbundle\"]}"))];
+    HeldDownload *held = [HeldDownload of:hashOf(update(@"new")) path:@"/held"];
+    [held end:@selector(finish)];
+    CHECK(!held.error, @"%@", held.error);
+}
+
+#pragma mark - Files of a refused update
+
+static BOOL isOnDisk(NSString *name)
+{
+    return [NSFileManager.defaultManager fileExistsAtPath:file(name)];
+}
+
+TEST(refusedUpdateWithoutAKeyLeavesNothing)
+{
+    begin(NO);
+    setOption(@YES);
+    checkRefused(@"zip with another hash", zip(update(@"new")), OtherHash);
+    checkRefused(@"file with another hash", utf8(@"new"), OtherHash);
+    checkRefused(@"changed files with another hash", zip(diff(update(@"new"), @"{}")), OtherHash);
+    checkRefused(@"zip without a bundle", zip(@{ @"readme": @"x" }), OtherHash);
+}
+
+// Versions before 9.1.0 left the folder there. The list of failed updates has its name.
+TEST(filesThatAnEarlierVersionLeftOfARefusedUpdateAreRemoved)
+{
+    if (launchNumber() == 0) {
+        begin(NO);
+        for (NSString *name in @[OtherHash, @"downloaded"]) {
+            writeFile([name stringByAppendingPathComponent:@"CodePush/main.jsbundle"], @"x");
+        }
+        [CodePush saveFailedUpdate:package(OtherHash) failureReason:@"crashed"];
+        [CodePush saveFailedUpdate:package(@"..") failureReason:@"crashed"];
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK(!isOnDisk(OtherHash), @"The refused update is still there");
+    CHECK(isOnDisk(@"downloaded") && isOnDisk(installed ?: @"codepush.json"), @"Too much was removed");
+}
+
+// With rollbackRetryOptions an update can run although it is on the list.
+TEST(failedUpdateThatIsInstalledAgainKeepsItsFiles)
+{
+    if (launchNumber() == 0) {
+        install(@"first", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        confirm();
+        install(@"second", CodePushInstallModeOnNextRestart);
+        [CodePush saveFailedUpdate:package(@"first") failureReason:@"crashed"];
+        [CodePush saveFailedUpdate:package(@"second") failureReason:@"crashed"];
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK(isOnDisk(@"first/app.jsbundle"), @"The update to go back to is gone");
+    CHECK([runningBundle() isEqualToString:@"second"], @"Runs %@", runningBundle());
+}
+
+// Before the first unlock of the phone nobody knows which update is installed.
+TEST(nothingIsRemovedWhenTheStatusFileCannotBeRead)
+{
+    if (launchNumber() == 0) {
+        install(@"first", CodePushInstallModeOnNextRestart);
+        [CodePush saveFailedUpdate:package(@"first") failureReason:@"crashed"];
+        [NSFileManager.defaultManager setAttributes:@{ NSFilePosixPermissions: @0 } ofItemAtPath:file(@"codepush.json") error:nil];
+        launchAgain(UIApplicationStateActive);
+    }
+    [NSFileManager.defaultManager setAttributes:@{ NSFilePosixPermissions: @0644 } ofItemAtPath:file(@"codepush.json") error:nil];
+    CHECK([runningBundle() isEqualToString:@"first"], @"Runs %@", runningBundle());
+}
+
+#pragma mark - Why an update failed
+
+static NSDictionary *failedUpdate(NSString *hash)
+{
+    __block NSDictionary *answer = @{ @"reason": @"the method did not answer" };
+    call(^{ [module getFailedUpdate:hash resolve:^(id result) { answer = result; } reject:ignoreError]; });
+    return answer;
+}
+
+static BOOL canClear(NSString *hash)
+{
+    __block id answer;
+    call(^{ [module clearFailedUpdate:hash resolve:^(id result) { answer = result; } reject:ignoreError]; });
+    CHECK([answer isKindOfClass:NSNumber.class], @"The answer is %@", answer);
+    return [answer boolValue];
+}
+
+static void checkReason(NSString *reason, NSData *body, NSString *hash)
+{
+    checkRefused(reason, body, hash);
+    NSDictionary *failure = failedUpdate(hash);
+    CHECK([failure[@"reason"] isEqual:reason], @"%@ instead of %@", failure, reason);
+    CHECK(failure.count == 3 && [failure[@"time"] doubleValue] > 1e12, @"Answer: %@", failure);
+    BOOL isSignature = [reason hasPrefix:@"signature"];
+    CHECK(canClear(hash) == !isSignature && [CodePush isFailedHash:hash] == isSignature, @"%@ after the try to clear it: %@", reason, failedUpdate(hash));
+}
+
+TEST(phoneKeepsTheReasonOfARefusalWithAKey)
+{
+    begin(YES);
+    Files *content = update(@"new");
+    checkReason(@"signature_missing", zip(content), hashOf(content));
+    checkReason(@"signature_missing", utf8(@"new"), OtherHash);
+    checkReason(@"signature_wrong", zip(sign(content, newKey())), hashOf(content));
+    checkReason(@"signature_wrong", zip(with(content, @{ Signature: @"rubbish" })), hashOf(content));
+    checkReason(@"hash_wrong", zip(sign(content, ourKey())), OtherHash);
+    checkReason(@"not_a_package", zipWithLinks(@[@[@"CodePush/link", @"/"]], sign(content, ourKey())), hashOf(content));
+}
+
+TEST(phoneKeepsTheReasonOfARefusalWithoutAKey)
+{
+    begin(NO);
+    setOption(@YES);
+    checkReason(@"hash_wrong", zip(update(@"new")), OtherHash);
+    checkReason(@"hash_wrong", utf8(@"new"), OtherHash);
+    checkReason(@"not_a_package", zip(@{ @"readme": @"x" }), OtherHash);
+    checkReason(@"not_a_package", zip(diff(update(@"new"), @"[]")), OtherHash);
+}
+
+TEST(reasonIsInTheLogOfTheNextStart)
+{
+    NSString *hash = hashOf(update(@"new"));
+    if (launchNumber() == 0) {
+        begin(YES);
+        checkRefused(@"unsigned", zip(update(@"new")), hash);
+        launchAgain(UIApplicationStateActive);
+    }
+    __block id isFailed;
+    NSString *log = logOf(^{ call(^{ [module isFailedUpdate:hash resolve:^(id result) { isFailed = result; } reject:ignoreError]; }); });
+    CHECK([isFailed isEqual:@YES], @"The answer for JavaScript is %@", isFailed);
+    CHECK([log containsString:@"refused"] && [log containsString:@"no signature"], @"Log: %@", log);
+}
+
+// The reason of a rollback, after the first start of the update ended in "end".
+static void checkReasonOfRollback(NSString *reason, void (^end)(void))
+{
+    if (launchNumber() == 0) {
+        install(@"update", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        end();
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([CodePush isFailedHash:@"update"] && [failedUpdate(@"update")[@"reason"] isEqual:reason], @"%@ instead of %@", failedUpdate(@"update"), reason);
+    NSString *log = logOf(^{ call(^{ [module isFailedUpdate:@"update" resolve:ignoreResult reject:ignoreError]; }); });
+    CHECK([log containsString:@"rolled back"] && ![log containsString:@"refused"], @"Log: %@", log);
+    CHECK(canClear(@"update") && ![CodePush isFailedHash:@"update"] && !failedUpdate(@"update"), @"It is still on the list");
+}
+
+TEST(updateWithAFatalErrorCrashed)
+{
+    checkReasonOfRollback(@"crashed", ^{ failInJavaScript(RCTLogLevelFatal); });
+}
+
+TEST(updateWithAHandledFatalErrorCrashed)
+{
+    checkReasonOfRollback(@"crashed", ^{ RCTSetFatalHandler(^(NSError *error) {}); failInJavaScript(RCTLogLevelFatal); });
+}
+
+TEST(updateThatEndedWithoutAnErrorDidNotStart)
+{
+    checkReasonOfRollback(@"no_start", ^{});
+}
+
+TEST(entryOfAnEarlierVersionHasNoReason)
+{
+    begin(NO);
+    [NSUserDefaults.standardUserDefaults setObject:@[package(@"old")] forKey:@"CODE_PUSH_FAILED_UPDATES"];
+    CHECK([CodePush isFailedHash:@"old"], @"The update is no longer blocked");
+    NSDictionary *expected = @{ @"reason": NSNull.null, @"time": NSNull.null, @"count": @1 };
+    CHECK([failedUpdate(@"old") isEqual:expected], @"Answer: %@", failedUpdate(@"old"));
+    CHECK(!failedUpdate(@"unknown") && !failedUpdate(nil), @"There is an answer for an update that did not fail");
+    CHECK(!canClear(@"unknown") && !canClear(nil), @"An update that did not fail was cleared");
+    [CodePush saveFailedUpdate:package(@"old") failureReason:@"crashed"];
+    CHECK([failedUpdate(@"old")[@"count"] isEqual:@2], @"Answer: %@", failedUpdate(@"old"));
+}
+
+TEST(updateThatIsOnTheListTwiceCanBeCleared)
+{
+    begin(NO);
+    NSMutableDictionary *second = [package(@"old") mutableCopy];
+    second[@"label"] = @"v2";
+    [NSUserDefaults.standardUserDefaults setObject:@[@"onlyAHash", package(@"old"), package(@"other"), second] forKey:@"CODE_PUSH_FAILED_UPDATES"];
+    CHECK(canClear(@"old") && ![CodePush isFailedHash:@"old"], @"It is still blocked");
+    CHECK([CodePush isFailedHash:@"other"], @"Another update is off the list");
+}
+
+// An update can be loaded again, see rollbackRetryOptions in JavaScript. The last end counts.
+TEST(lastReasonCounts)
+{
+    begin(NO);
+    setOption(@YES);
+    [CodePush saveFailedUpdate:with(package(OtherHash), @{ @"failureReason": @"from the server", @"failureCount": @7 }) failureReason:@"crashed"];
+    CHECK([failedUpdate(OtherHash)[@"reason"] isEqual:@"crashed"] && [failedUpdate(OtherHash)[@"count"] isEqual:@1], @"After the rollback: %@", failedUpdate(OtherHash));
+    serverChunks = @[utf8(@"new")];
+    CHECK(download(OtherHash, NO), @"Accepted");
+    CHECK([failedUpdate(OtherHash)[@"reason"] isEqual:@"hash_wrong"] && [failedUpdate(OtherHash)[@"count"] isEqual:@2], @"After the refusal: %@", failedUpdate(OtherHash));
+    CHECK([NSUserDefaults.standardUserDefaults arrayForKey:@"CODE_PUSH_FAILED_UPDATES"].count == 1, @"It is on the list twice");
 }

@@ -118,6 +118,13 @@
 @property (copy) void (^progressCallback)(long long, long long);
 @property (copy) void (^doneCallback)(BOOL);
 @property (copy) void (^failCallback)(NSError *err);
+// Asked twice a second and for each part of the data that arrives. NO ends the download with this error. Nil means no limit.
+@property (copy) BOOL (^canContinue)(NSError **error);
+// Ends the download as a timeout. The limit of the system is not enough: it starts again with each byte, also with the
+// first 512, which it keeps back for some answers. 0 means only the limit of the system.
+@property NSTimeInterval maxSecondsWithoutData;
+// For a doneCallback with much work. Nil means operationQueue.
+@property dispatch_queue_t doneQueue;
 @property NSString *downloadUrl;
 
 - (id)init:(NSString *)downloadFilePath
@@ -130,21 +137,39 @@ failCallback:(void (^)(NSError *err))failCallback;
 
 @end
 
+/*
+ * Why an update is on the list of failed updates. Android uses the same values. They are saved on the phone and JavaScript can read them, so they must not change.
+ */
+extern NSString *const CodePushFailureNoSignature;    // The app has a public key, and the update is not signed.
+extern NSString *const CodePushFailureWrongSignature; // The signature does not fit the key, or does not cover the bundle.
+extern NSString *const CodePushFailureWrongHash;      // The content is not the one that the server named.
+extern NSString *const CodePushFailureNotAPackage;    // The content cannot be used, for example there is no bundle in it.
+extern NSString *const CodePushFailureCrashed;       // It started, had a fatal JavaScript error and was rolled back.
+extern NSString *const CodePushFailureNoStart;       // It started and ended without a report and without such an error.
+
 @interface CodePushErrorUtils : NSObject
 
 + (NSError *)errorWithMessage:(NSString *)errorMessage;
++ (NSError *)errorWithMessage:(NSString *)errorMessage
+                failureReason:(NSString *)failureReason;
 + (BOOL)isCodePushError:(NSError *)error;
++ (NSString *)failureReasonOfError:(NSError *)error;
 
 @end
 
 @interface CodePushPackage : NSObject
 
+/*
+ * bundlePatches is the list of the server, or nil. It is not in updatePackage, because that one is saved.
+ * patchResult says what came of the list. It is nil without one.
+ */
 + (void)downloadPackage:(NSDictionary *)updatePackage
+          bundlePatches:(id)bundlePatches
  expectedBundleFileName:(NSString *)expectedBundleFileName
               publicKey:(NSString *)publicKey
          operationQueue:(dispatch_queue_t)operationQueue
        progressCallback:(void (^)(long long, long long))progressCallback
-           doneCallback:(void (^)())doneCallback
+           doneCallback:(void (^)(NSString *patchResult))doneCallback
            failCallback:(void (^)(NSError *err))failCallback;
 
 + (NSDictionary *)getCurrentPackage:(NSError **)error;
@@ -163,8 +188,10 @@ failCallback:(void (^)(NSError *err))failCallback;
    removePendingUpdate:(BOOL)removePendingUpdate
                  error:(NSError **)error;
 
-+ (void)rollbackPackage;
++ (BOOL)rollbackPackage;
++ (int)openErrorOfCurrentPackage;
 + (void)removeUnfinishedDownloads;
++ (void)removeUnusedPackages:(NSArray *)packageHashes;
 
 // The below methods are only used during tests.
 + (void)clearUpdates;
@@ -218,6 +245,7 @@ failCallback:(void (^)(NSError *err))failCallback;
 
 // The hash that the CLI and the server compute for a release with more than one file.
 + (NSString *)computeHashForFolder:(NSString *)folderPath
+                      expectedHash:(NSString *)expectedHash
                              error:(NSError **)error;
 
 + (NSString *)computeHashForData:(NSData *)inputData;
