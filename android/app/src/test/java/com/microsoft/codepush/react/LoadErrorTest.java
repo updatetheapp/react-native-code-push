@@ -18,6 +18,7 @@ import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.common.JavascriptException;
 import com.facebook.react.defaults.DefaultReactHostDelegate;
 import com.facebook.react.fabric.ComponentFactory;
+import com.facebook.react.fabric.ReactNativeConfig;
 import com.facebook.react.internal.featureflags.ReactNativeFeatureFlags;
 import com.facebook.react.internal.featureflags.ReactNativeFeatureFlagsLocalAccessor;
 import com.facebook.react.runtime.BindingsInstaller;
@@ -218,6 +219,8 @@ public class LoadErrorTest {
             exceptionHandler.invoke(error.getMessage());
         }
 
+        // Only in older versions of React Native.
+        public ReactNativeConfig getReactNativeConfig() { return null; }
         public String getJsMainModulePath() { return "index"; }
         public BindingsInstaller getBindingsInstaller() { return null; }
         public List<ReactPackage> getReactPackages() { return null; }

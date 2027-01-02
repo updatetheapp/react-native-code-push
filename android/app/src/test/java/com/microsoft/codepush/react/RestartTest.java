@@ -147,6 +147,18 @@ public class RestartTest {
         assertTrue(savedErrors(), savedErrors().contains("\"message\":\"new\""));
     }
 
+    // For example after a reload without this library. The modules then belong to the old bundle.
+    @Test
+    public void anErrorOfTheOldBundleIsNotSavedWhenItsModulesCameAfterTheInstall() {
+        startWithReports();
+        app.createModule();
+
+        restart(true);
+        fail("old");
+
+        assertNull(savedErrors());
+    }
+
     private void startWithReports() {
         app.context.strings.put("CodePushReportErrors", "true");
         app.startAgain();

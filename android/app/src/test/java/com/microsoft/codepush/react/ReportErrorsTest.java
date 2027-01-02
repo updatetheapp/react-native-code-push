@@ -305,6 +305,15 @@ public class ReportErrorsTest {
         }
     }
 
+    // The app waits for the search, so a very long message is cut before it. The bundle here comes after the cut.
+    @Test
+    public void onlyTheFirst20000CharactersAreSearched() throws Exception {
+        startUpdate("broken");
+        fail("Error: /" + repeat("a", 20000) + "/index.android.bundle" + STACK);
+
+        assertEquals("/" + repeat("a", 499), savedError("broken").getString("message"));
+    }
+
     // The cut before the search must not leave the start of a path. Many lines are short without their folders.
     @Test
     public void aPathAcrossTheCutIsNotSaved() throws Exception {

@@ -388,6 +388,37 @@ test("an older native part names the deployment of the app as before", async () 
   assert.deepStrictEqual(sent, [["sync-key", "app-key"]]);
 });
 
+test("the report of a failed update has its error and the key that got the report of the store version", async () => {
+  const library = new Map();
+  const bodies = [];
+  const failure = { reason: "crashed", name: "TypeError", message: "x is not a function" };
+  for (const report of [
+    newApp,
+    { status: "DeploymentFailed", package: { label: "v1", appVersion: "1.0.0", deploymentKey: "update-key", packageHash: "hash1" }, failure }
+  ]) {
+    const codePush = loadCodePush(fakeNative({
+      getConfiguration: async () => ({ deploymentKey: "app-key", appVersion: "1.0.0", clientUniqueId: "phone-1", serverUrl: "https://updates.test/" }),
+      getNewStatusReport: async () => report,
+      setLatestRollbackInfo: async () => {},
+      getLibraryValue: async (key) => library.has(key) ? library.get(key) : null,
+      setLibraryValue: async (key, value) => { library.set(key, value); return true; }
+    }), null, {
+      fetch: async (url, { method, body }) => {
+        if (method === "POST") bodies.push(JSON.parse(body));
+        return { status: 200, text: async () => '{"update_info":{"is_available":false}}' };
+      }
+    });
+    await codePush.sync({ deploymentKey: "sync-key" });
+    await settle();
+  }
+
+  assert.strictEqual(bodies.length, 2);
+  assert.deepStrictEqual(bodies[1], {
+    app_version: "1.0.0", deployment_key: "update-key", client_unique_id: "phone-1", label: "v1",
+    status: "DeploymentFailed", previous_deployment_key: "sync-key", failure
+  });
+});
+
 // ---- the component with ON_APP_RESUME
 
 function mount() {
