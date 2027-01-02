@@ -20,6 +20,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.math.BigInteger;
 import java.net.InetAddress;
@@ -37,6 +38,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -370,6 +372,58 @@ public class ParallelDownloadTest {
             failed += endsCompleteOrNotBlocked(download) ? 0 : 1;
         }
         assertTrue("The update was never removed in time", failed > 0);
+    }
+
+    // The download has passed its checks and is about to move the update when clearUpdates() starts.
+    @Test
+    public void clearUpdatesNeverLeavesHalfOfAnUpdate() throws Exception {
+        File workingFolder = workingFolderWithFiles("working", IMAGES);
+        File newUpdate = new File(workingFolder, "update");
+        File update = new File(files.getRoot(), "CodePush/one");
+        Field field = CodePushUpdateManager.class.getDeclaredField("sReplaceLock");
+        field.setAccessible(true);
+        Method replace = CodePushUpdateManager.class.getDeclaredMethod("replaceUpdateFolder", File.class, String.class);
+        replace.setAccessible(true);
+        Thread download = new Thread(() -> {
+            try {
+                replace.invoke(manager, workingFolder, update.getPath());
+            } catch (ReflectiveOperationException e) {
+                // Allowed when clearUpdates() was first.
+            }
+        });
+        Thread clear = new Thread(() -> manager.clearUpdates());
+
+        boolean isDeletedInBetween;
+        synchronized (field.get(null)) {
+            download.start();
+            waitUntil(() -> download.getState() == Thread.State.BLOCKED);
+            clear.start();
+            waitUntil(() -> clear.getState() == Thread.State.BLOCKED || countFiles(newUpdate) < IMAGES);
+            isDeletedInBetween = countFiles(newUpdate) < IMAGES;
+        }
+        download.join(20000);
+        clear.join(20000);
+
+        assertEquals("Files of a half update", 0, countFiles(update));
+        assertFalse("clearUpdates() did not wait for the move", isDeletedInBetween);
+    }
+
+    private File workingFolderWithFiles(String name, int count) throws IOException {
+        File folder = new File(files.getRoot(), "CodePush/unzipped/" + name);
+        assertTrue(new File(folder, "update").mkdirs());
+        assertTrue(new File(folder, "in-use").createNewFile());
+        for (int i = 0; i < count; i++) {
+            assertTrue(new File(folder, "update/" + i).createNewFile());
+        }
+        return folder;
+    }
+
+    private static void waitUntil(BooleanSupplier condition) {
+        long end = System.currentTimeMillis() + 10000;
+        while (!condition.getAsBoolean()) {
+            assertTrue("Waited too long", System.currentTimeMillis() < end);
+            Thread.yield();
+        }
     }
 
     private boolean endsCompleteOrNotBlocked(Download download) throws Exception {
