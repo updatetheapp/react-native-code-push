@@ -48,13 +48,16 @@ class SecondTry {
 
     /** Resolves to null when nothing was sent. headers: pairs of a name and a value. */
     void send(final int id, String url, ReadableArray headers, final Promise promise) {
+        final ConnectionPool connections;
         Call call;
         try {
             NetworkingModule networkingModule = mReactContext.getNativeModule(NetworkingModule.class);
             if (networkingModule == null) {
                 throw new IllegalStateException("there is no NetworkingModule");
             }
-            call = createClient(networkingModule).newCall(createRequest(networkingModule, url, headers));
+            OkHttpClient client = createClient(networkingModule);
+            connections = client.connectionPool();
+            call = client.newCall(createRequest(networkingModule, url, headers));
         } catch (Exception | LinkageError e) {
             CodePushUtils.log("The second try of the update check uses fetch: " + e);
             promise.resolve(null);
@@ -65,7 +68,7 @@ class SecondTry {
         call.enqueue(new Callback() {
             @Override
             public void onFailure(Call call, IOException e) {
-                mCalls.remove(id);
+                end();
                 promise.reject(e);
             }
 
@@ -80,8 +83,13 @@ class SecondTry {
                 } catch (IOException e) {
                     promise.reject(e);
                 } finally {
-                    mCalls.remove(id);
+                    end();
                 }
+            }
+
+            private void end() {
+                mCalls.remove(id);
+                connections.evictAll();
             }
         });
     }
@@ -108,8 +116,9 @@ class SecondTry {
             settings.apply(builder);
         }
         return builder
-                // Keeps no connection after the answer.
-                .connectionPool(new ConnectionPool(0, 1, TimeUnit.SECONDS))
+                // Not 0 connections: OkHttp then closes one after the last byte, before the end of its HTTP/2 stream,
+                // and a good answer becomes an error.
+                .connectionPool(new ConnectionPool(1, 1, TimeUnit.SECONDS))
                 .connectTimeout(CONNECT_LIMIT_MILLIS, TimeUnit.MILLISECONDS)
                 .callTimeout(CALL_LIMIT_MILLIS, TimeUnit.MILLISECONDS)
                 .build();

@@ -20,9 +20,11 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketAddress;
 import java.net.SocketTimeoutException;
@@ -41,12 +43,18 @@ import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
 import okhttp3.Request;
 import okhttp3.Response;
+import okhttp3.internal.concurrent.TaskRunner;
+import okhttp3.internal.http2.Header;
+import okhttp3.internal.http2.Http2Connection;
+import okhttp3.internal.http2.Http2Stream;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
 import okhttp3.mockwebserver.SocketPolicy;
 import okhttp3.tls.HandshakeCertificates;
 import okhttp3.tls.HeldCertificate;
+import okio.BufferedSink;
+import okio.Okio;
 
 // With the real NetworkingModule and OkHttp of React Native, and a server on this computer.
 public class SecondTryTest {
@@ -216,6 +224,36 @@ public class SecondTryTest {
         server.enqueue(new MockResponse().setHeader("Content-Type", "application/json; charset=iso-8859-1").setBody("\u1ea1"));
 
         assertAnswer("\u1ea1", send(app, 1));
+    }
+
+    // A server can announce the length, and end the HTTP/2 stream in a later frame than the last byte.
+    @Test
+    public void waitsForTheEndOfTheStream() throws Exception {
+        useClient(app, createClient().protocols(Arrays.asList(Protocol.H2_PRIOR_KNOWLEDGE)).build(), "app/1");
+        try (ServerSocket lateServer = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))) {
+            FakePromise promise = new FakePromise();
+            app.module.sendSecondTry(1, "http://localhost:" + lateServer.getLocalPort() + "/", HEADERS, promise.create());
+            Http2Connection connection = new Http2Connection.Builder(false, TaskRunner.INSTANCE)
+                    .socket(lateServer.accept())
+                    .listener(new Http2Connection.Listener() {
+                        @Override
+                        public void onStream(Http2Stream stream) throws IOException {
+                            stream.writeHeaders(Arrays.asList(new Header(":status", "200"), new Header("content-length", "6")), false, true);
+                            BufferedSink body = Okio.buffer(stream.getSink());
+                            body.writeUtf8("answer").flush();
+                            try {
+                                Thread.sleep(300);
+                            } catch (InterruptedException e) {
+                                throw new InterruptedIOException();
+                            }
+                            body.close();
+                        }
+                    }).build();
+            connection.start();
+
+            assertAnswer("answer", promise);
+            connection.close();
+        }
     }
 
     @Test

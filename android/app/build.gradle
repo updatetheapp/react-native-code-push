@@ -35,7 +35,11 @@ android {
     testOptions {
         unitTests.returnDefaultValues = true
         // The working directory of an Android app. The paths of the bundles are built with it.
-        unitTests.all { workingDir = '/' }
+        unitTests.all {
+            workingDir = '/'
+            // The message of a failed test, also in the log of CI.
+            testLogging { exceptionFormat = 'full' }
+        }
     }
 }
 
