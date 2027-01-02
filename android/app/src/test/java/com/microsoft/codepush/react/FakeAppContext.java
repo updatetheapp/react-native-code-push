@@ -3,6 +3,7 @@ package com.microsoft.codepush.react;
 import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.AssetManager;
 import android.content.res.Resources;
 
 import com.facebook.react.ReactApplication;
@@ -10,7 +11,10 @@ import com.facebook.react.ReactHost;
 import com.facebook.react.ReactNativeHost;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 
 // An app with its own files and preferences.
@@ -21,7 +25,9 @@ class FakeAppContext extends Application implements ReactApplication {
 
     String buildTime = "1";
     ReactHost reactHost = null;
-    // The strings that the library looked for. It finds none.
+    // The string resources of the app, besides the build time.
+    final Map<String, String> strings = new LinkedHashMap<>();
+    // The strings that the library looked for.
     final Set<String> askedStrings = new HashSet<>();
 
     FakeAppContext(File filesDir) {
@@ -52,6 +58,11 @@ class FakeAppContext extends Application implements ReactApplication {
     }
 
     @Override
+    public AssetManager getAssets() {
+        return new AssetManager();
+    }
+
+    @Override
     public File getFilesDir() {
         return filesDir;
     }
@@ -72,11 +83,14 @@ class FakeAppContext extends Application implements ReactApplication {
             @Override
             public int getIdentifier(String name, String type, String packageName) {
                 askedStrings.add(name);
-                return 0;
+                return new ArrayList<>(strings.keySet()).indexOf(name) + 1;
             }
 
             @Override
             public String getString(int id) {
+                if (id > 0) {
+                    return new ArrayList<>(strings.values()).get(id - 1);
+                }
                 if (buildTime == null) {
                     throw new NotFoundException();
                 }

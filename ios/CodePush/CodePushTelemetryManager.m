@@ -116,15 +116,13 @@ static const NSUInteger MaxErrorStackFrames = 20;
         return;
     }
 
-    @synchronized (self) {
-        NSMutableArray *packages = [self unreportedRollbacksWithout:packageHash];
-        NSMutableDictionary *package = [[CodePushPackage removeNullFields:failedPackage] mutableCopy];
-        package[FailedReasonKey] = [CodePush failureReasonOfUpdate:packageHash];
-        [packages addObject:package];
-        [self saveUnreportedRollbacks:packages];
-        [self setLastRollbackReportFailed:NO];
-        [rollbackReportsOnTheWay removeObject:packageHash];
-    }
+    NSMutableDictionary *package = [[CodePushPackage removeNullFields:failedPackage] mutableCopy];
+    package[FailedReasonKey] = [CodePush failureReasonOfUpdate:packageHash];
+    [CodePushPreferences changeObjectForKey:UnreportedRollbacksKey by:^id(NSArray *packages) {
+        return [[self packages:packages without:packageHash] arrayByAddingObject:package];
+    }];
+    [self setLastRollbackReportFailed:NO];
+    [self reportIsNotOnTheWay:packageHash];
 }
 
 + (BOOL)didLastRollbackReportFail
@@ -145,22 +143,24 @@ static const NSUInteger MaxErrorStackFrames = 20;
  */
 + (NSDictionary *)getSavedRollbackReport
 {
+    NSDictionary *nextPackage;
     @synchronized (self) {
-        for (NSDictionary *package in [self unreportedRollbacksWithout:nil]) {
+        for (NSDictionary *package in [CodePushPreferences objectForKey:UnreportedRollbacksKey]) {
             NSString *packageHash = package[PackageHashKey];
             if (![rollbackReportsOnTheWay containsObject:packageHash]) {
                 rollbackReportsOnTheWay = rollbackReportsOnTheWay ?: [NSMutableSet set];
                 [rollbackReportsOnTheWay addObject:packageHash];
-                return [self getRollbackReport:package];
+                nextPackage = package;
+                break;
             }
         }
     }
-    return nil;
+    return nextPackage ? [self getRollbackReport:nextPackage] : nil;
 }
 
 + (BOOL)hasSavedRollbackReport:(NSString *)packageHash
 {
-    for (NSDictionary *package in [self unreportedRollbacksWithout:nil]) {
+    for (NSDictionary *package in [CodePushPreferences objectForKey:UnreportedRollbacksKey]) {
         if ([package[PackageHashKey] isEqualToString:packageHash]) {
             return YES;
         }
@@ -210,10 +210,11 @@ static const NSUInteger MaxErrorStackFrames = 20;
     if ([DeploymentFailed isEqualToString:statusReport[StatusKey]]) {
         NSString *packageHash = statusReport[PackageKey][PackageHashKey];
         if (packageHash) {
-            @synchronized (self) {
-                [self saveUnreportedRollbacks:[self unreportedRollbacksWithout:packageHash]];
-                [rollbackReportsOnTheWay removeObject:packageHash];
-            }
+            [CodePushPreferences changeObjectForKey:UnreportedRollbacksKey by:^id(NSArray *packages) {
+                NSArray *otherPackages = [self packages:packages without:packageHash];
+                return otherPackages.count > 0 ? otherPackages : nil;
+            }];
+            [self reportIsNotOnTheWay:packageHash];
         }
         return;
     }
@@ -230,14 +231,16 @@ static const NSUInteger MaxErrorStackFrames = 20;
 {
     NSString *packageHash = statusReport[PackageKey][PackageHashKey];
     if (packageHash && [DeploymentFailed isEqualToString:statusReport[StatusKey]]) {
+        BOOL isOnTheWay;
         @synchronized (self) {
-            if ([rollbackReportsOnTheWay containsObject:packageHash]) {
-                // It is still saved, so it only has to be sent again, after the other rollbacks.
-                [self moveUnreportedRollbackToTheEnd:packageHash];
-                [self setLastRollbackReportFailed:YES];
-                [rollbackReportsOnTheWay removeObject:packageHash];
-                return;
-            }
+            isOnTheWay = [rollbackReportsOnTheWay containsObject:packageHash];
+        }
+        if (isOnTheWay) {
+            // It is still saved, so it only has to be sent again, after the other rollbacks.
+            [self moveUnreportedRollbackToTheEnd:packageHash];
+            [self setLastRollbackReportFailed:YES];
+            [self reportIsNotOnTheWay:packageHash];
+            return;
         }
     }
     [self setLastRollbackReportFailed:NO];
@@ -251,7 +254,7 @@ static const NSUInteger MaxErrorStackFrames = 20;
 
 + (NSDictionary<NSString *, NSDictionary *> *)savedErrors
 {
-    return [[NSUserDefaults standardUserDefaults] dictionaryForKey:UpdateErrorsKey] ?: @{};
+    return [CodePushPreferences objectForKey:UpdateErrorsKey];
 }
 
 + (void)saveError:(NSError *)error ofUpdate:(NSString *)packageHash
@@ -260,13 +263,13 @@ static const NSUInteger MaxErrorStackFrames = 20;
         return;
     }
 
-    // Before the lock, because the main thread needs the lock for a rollback.
+    // Not in the block, because that runs inside a lock and this can take time.
     NSDictionary *entry = [self entryOfError:error];
-    @synchronized (self) {
-        NSMutableDictionary *errors = [[self savedErrors] mutableCopy];
+    [CodePushPreferences changeObjectForKey:UpdateErrorsKey by:^id(NSDictionary *oldErrors) {
+        NSMutableDictionary *errors = [NSMutableDictionary dictionaryWithDictionary:oldErrors];
         errors[packageHash] = errors[packageHash] ?: entry;
-        [self saveErrors:errors];
-    }
+        return errors;
+    }];
 }
 
 + (BOOL)hasSavedError:(NSString *)packageHash
@@ -307,25 +310,19 @@ static const NSUInteger MaxErrorStackFrames = 20;
  */
 + (void)removeErrorsOfUpdatesExcept:(NSString *)packageHash
 {
-    @synchronized (self) {
-        NSDictionary *errors = [self savedErrors];
+    BOOL reportsErrors = [CodePushConfig current].reportsErrors;
+    [CodePushPreferences changeObjectForKey:UpdateErrorsKey by:^id(NSDictionary *errors) {
         NSMutableDictionary *errorsToKeep = [NSMutableDictionary dictionary];
-        for (NSString *hash in [CodePushConfig current].reportsErrors ? errors : nil) {
+        for (NSString *hash in reportsErrors ? errors : nil) {
             if ([hash isEqualToString:packageHash] || [self hasSavedRollbackReport:hash]) {
                 errorsToKeep[hash] = errors[hash];
             }
         }
-        if (errorsToKeep.count != errors.count) {
-            [self saveErrors:errorsToKeep];
+        if (errorsToKeep.count == errors.count) {
+            return errors;
         }
-    }
-}
-
-+ (void)saveErrors:(NSDictionary *)errors
-{
-    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-    [preferences setObject:errors.count > 0 ? errors : nil forKey:UpdateErrorsKey];
-    [preferences synchronize];
+        return errorsToKeep.count > 0 ? errorsToKeep : nil;
+    }];
 }
 
 + (NSString *)textOfStack:(NSArray<NSDictionary *> *)stack
@@ -384,33 +381,33 @@ static const NSUInteger MaxErrorStackFrames = 20;
 
 #pragma mark - private methods
 
-+ (NSMutableArray<NSDictionary *> *)unreportedRollbacksWithout:(NSString *)packageHash
++ (void)reportIsNotOnTheWay:(NSString *)packageHash
 {
-    NSMutableArray *packages = [NSMutableArray array];
-    for (NSDictionary *package in [[NSUserDefaults standardUserDefaults] arrayForKey:UnreportedRollbacksKey]) {
+    @synchronized (self) {
+        [rollbackReportsOnTheWay removeObject:packageHash];
+    }
+}
+
++ (NSArray<NSDictionary *> *)packages:(NSArray<NSDictionary *> *)packages
+                              without:(NSString *)packageHash
+{
+    NSMutableArray *otherPackages = [NSMutableArray array];
+    for (NSDictionary *package in packages) {
         if (![package[PackageHashKey] isEqualToString:packageHash]) {
-            [packages addObject:package];
+            [otherPackages addObject:package];
         }
     }
-    return packages;
+    return otherPackages;
 }
 
 + (void)moveUnreportedRollbackToTheEnd:(NSString *)packageHash
 {
-    NSMutableArray *packages = [self unreportedRollbacksWithout:packageHash];
-    for (NSDictionary *package in [self unreportedRollbacksWithout:nil]) {
-        if ([package[PackageHashKey] isEqualToString:packageHash]) {
-            [packages addObject:package];
-        }
-    }
-    [self saveUnreportedRollbacks:packages];
-}
-
-+ (void)saveUnreportedRollbacks:(NSArray<NSDictionary *> *)packages
-{
-    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-    [preferences setObject:packages.count > 0 ? packages : nil forKey:UnreportedRollbacksKey];
-    [preferences synchronize];
+    [CodePushPreferences changeObjectForKey:UnreportedRollbacksKey by:^id(NSArray *packages) {
+        NSArray *otherPackages = [self packages:packages without:packageHash];
+        NSMutableArray *movedPackages = [NSMutableArray arrayWithArray:packages];
+        [movedPackages removeObjectsInArray:otherPackages];
+        return packages ? [otherPackages arrayByAddingObjectsFromArray:movedPackages] : nil;
+    }];
 }
 
 + (void)clearRetryStatusReport

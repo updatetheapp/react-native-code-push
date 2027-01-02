@@ -612,15 +612,15 @@ TEST(updateWithAnEmptyBundleIsRefused)
     CHECK([failedUpdate(hashOf(content))[@"reason"] isEqual:@"not_a_package"], @"%@", failedUpdate(hashOf(content)));
 }
 
-// Calls the block when the unzip makes its n-th folder.
-static void duringTheUnzip(int n, dispatch_block_t change, dispatch_block_t download)
+// Calls the block when the n-th folder is made whose path has the text in it.
+static void atTheFolder(int n, NSString *text, dispatch_block_t change, dispatch_block_t download)
 {
     SEL selector = @selector(createDirectoryAtPath:withIntermediateDirectories:attributes:error:);
     Method method = class_getInstanceMethod(NSFileManager.class, selector);
     BOOL (*original)(id, SEL, NSString *, BOOL, id, NSError **) = (void *)method_getImplementation(method);
     __block int folders = 0;
     method_setImplementation(method, imp_implementationWithBlock(^BOOL(NSFileManager *self, NSString *path, BOOL intermediates, id attributes, NSError **error) {
-        if ([path containsString:@"/unzipped"] && ++folders == n) {
+        if ([path containsString:text] && ++folders == n) {
             change();
         }
         return original(self, selector, path, intermediates, attributes, error);
@@ -630,20 +630,25 @@ static void duringTheUnzip(int n, dispatch_block_t change, dispatch_block_t down
     CHECK(folders >= n, @"Only %d folders", folders);
 }
 
-// Native code of the app can call clearUpdates, or remove the files itself, at any time. The unzip makes the folder again and goes on.
-TEST(updateIsNotInstalledWhenItsFilesAreRemovedDuringTheUnzip)
+static Files *updateWithEightFolders(void)
 {
     NSMutableDictionary *images = [NSMutableDictionary dictionary];
     for (int i = 0; i < 8; i++) {
         images[[NSString stringWithFormat:@"CodePush/assets/%d/%d.png", i, i]] = @"image";
     }
-    Files *content = with(update(@"new"), images);
+    return with(update(@"new"), images);
+}
+
+// Native code of the app can call clearUpdates, or remove the files itself, at any time. The unzip makes the folder again and goes on.
+TEST(updateIsNotInstalledWhenItsFilesAreRemovedDuringTheUnzip)
+{
+    Files *content = updateWithEightFolders();
     NSString *hash = hashOf(content);
     for (int i = 0; i < 24; i++) {
         BOOL hasKey = i & 1, isClear = i / 2 % 3 == 1, isOneFolder = i / 2 % 3 == 2;
         begin(hasKey);
         serverChunks = @[zip(hasKey ? sign(content, ourKey()) : content)];
-        duringTheUnzip(2 + i / 6, ^{
+        atTheFolder(2 + i / 6, @"/unzipped", ^{
             if (isClear) {
                 [CodePush clearUpdates];
                 return;
@@ -661,6 +666,74 @@ TEST(updateIsNotInstalledWhenItsFilesAreRemovedDuringTheUnzip)
         checkAccepted([NSString stringWithFormat:@"%d, the next try", i], serverChunks[0], hash);
         call(^{ [CodePush clearUpdates]; });
     }
+}
+
+// The files are complete and then gone, so the checks find an update without a bundle.
+TEST(updateIsNotBlockedWhenItsFilesAreRemovedBeforeTheChecks)
+{
+    SEL selector = @selector(findMainBundleInFolder:expectedFileName:error:);
+    Method method = class_getClassMethod(CodePushUpdateUtils.class, selector);
+    for (NSNumber *hasKey in @[@NO, @YES]) {
+        begin(hasKey.boolValue);
+        Files *content = update(@"new");
+        NSString *hash = hashOf(content);
+        serverChunks = @[zip(hasKey.boolValue ? sign(content, ourKey()) : content)];
+        NSString *(*original)(id, SEL, NSString *, NSString *, NSError **) = (void *)method_getImplementation(method);
+        method_setImplementation(method, imp_implementationWithBlock(^NSString *(id self, NSString *folder, NSString *name, NSError **error) {
+            [CodePush clearUpdates];
+            return nil; // What it finds, when the folder goes away while it looks.
+        }));
+        NSError *error = download(hash, NO);
+        method_setImplementation(method, (IMP)original);
+        CHECK(error && ![CodePushErrorUtils isCodePushError:error], @"Key %@: %@", hasKey, error);
+        CHECK(![CodePush isFailedHash:hash], @"Key %@: on the failed list", hasKey);
+        checkAccepted([NSString stringWithFormat:@"Key %@, the next try", hasKey], serverChunks[0], hash);
+    }
+}
+
+// To remove a folder takes time. It can be half done when the last files of the update arrive there.
+TEST(updateIsNotInstalledWhenItsFilesAreRemovedDuringTheCopy)
+{
+    begin(NO);
+    Files *content = updateWithEightFolders();
+    NSString *hash = hashOf(content);
+    serverChunks = @[zip(content)];
+    __block BOOL isRemoved = NO;
+    atTheFolder(4, @"/update/CodePush/assets/", ^{
+        for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:file(@"new-update") error:nil]) {
+            NSString *folder = [file(@"new-update") stringByAppendingPathComponent:name];
+            for (NSString *path in [NSFileManager.defaultManager enumeratorAtPath:folder]) {
+                if ([path containsString:@"assets/"] && [path hasSuffix:@".png"] && ![path hasPrefix:@"unzipped"] && !isRemoved) {
+                    isRemoved = [NSFileManager.defaultManager removeItemAtPath:[folder stringByAppendingPathComponent:path] error:nil];
+                }
+            }
+            [NSFileManager.defaultManager removeItemAtPath:[folder stringByAppendingPathComponent:@"in-use"] error:nil];
+        }
+    }, ^{
+        NSError *error = download(hash, NO);
+        CHECK(isRemoved, @"No file was removed");
+        CHECK(error, @"An update with a file missing was accepted");
+        CHECK(!exists(hash), @"An update with a file missing is on the disk");
+        CHECK(![CodePush isFailedHash:hash], @"On the failed list");
+    });
+    checkAccepted(@"The next try", serverChunks[0], hash);
+}
+
+// Otherwise a download could write into a folder that is half gone, and the removal would stop there.
+TEST(clearUpdatesTakesAllFilesAwayAtOnce)
+{
+    begin(NO);
+    Method method = class_getInstanceMethod(NSFileManager.class, @selector(removeItemAtPath:error:));
+    BOOL (*original)(id, SEL, NSString *, NSError **) = (void *)method_getImplementation(method);
+    __block int removals = 0;
+    method_setImplementation(method, imp_implementationWithBlock(^BOOL(id self, NSString *path, NSError **error) {
+        removals++;
+        CHECK(!exists(@""), @"The updates are still there when %@ is removed", path.lastPathComponent);
+        return original(self, @selector(removeItemAtPath:error:), path, error);
+    }));
+    [CodePush clearUpdates];
+    method_setImplementation(method, (IMP)original);
+    CHECK(removals == 1, @"%d removals", removals);
 }
 
 // Mostly there is no free space, so the update can install later.

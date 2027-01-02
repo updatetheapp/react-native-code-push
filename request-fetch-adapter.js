@@ -5,7 +5,16 @@ const packageJson = require("./package.json");
 const SDK_VERSION = "4.2.3";
 
 // On Android fetch has no limit of its own. A dead connection would keep sync() busy until the process ends.
-const REQUEST_TIMEOUT_MILLIS = 60 * 1000;
+// One limit for each try. Only the update check has a second one, because the server can count a report twice.
+const REPORT_LIMITS_MILLIS = [60 * 1000];
+const CHECK_LIMITS_MILLIS = [15 * 1000, 15 * 1000];
+
+const LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK";
+const LOCAL_NETWORK_HINT = " If it is in the Wi-Fi or Ethernet network of the phone, the app needs the permission " +
+  "ACCESS_LOCAL_NETWORK, which it does not have.";
+
+// The errors of requests that got no answer from the server.
+const noAnswerErrors = new WeakSet();
 
 module.exports = {
   async request(verb, url, requestBody, callback) {
@@ -26,8 +35,7 @@ module.exports = {
       requestBody = JSON.stringify(requestBody);
     }
 
-    const abortController = createAbortController();
-    const send = async () => {
+    const send = async (abortController) => {
       if (Platform.OS === "ios" && getHttpMethodName(verb) === "GET" && isFetchOfReactNative()) {
         return await getText(url, headers, abortController);
       }
@@ -42,24 +50,123 @@ module.exports = {
       return { statusCode: response.status, body: needsBody(verb) ? await response.text() : "" };
     };
 
-    let timeout;
-    // Not only the signal, because an app can have its own fetch that ignores it.
-    const timeLimit = new Promise((resolve, reject) => {
-      timeout = setTimeout(() => {
-        reject(new Error(`The server did not answer within ${REQUEST_TIMEOUT_MILLIS / 1000} seconds.`));
-        abortController && abortController.abort();
-      }, REQUEST_TIMEOUT_MILLIS);
-    });
-
     try {
-      callback(null, await Promise.race([send(), timeLimit]));
+      callback(null, await getAnswer(send, url, getHttpMethodName(verb) === "GET" ? CHECK_LIMITS_MILLIS : REPORT_LIMITS_MILLIS));
     } catch (err) {
       callback(err);
-    } finally {
-      clearTimeout(timeout);
     }
+  },
+
+  // True for an error of a request that the server did not answer, for example without a network.
+  isNoAnswer(error) {
+    return noAnswerErrors.has(error);
   }
 };
+
+async function getAnswer(send, url, limits) {
+  try {
+    return await sendInTime(send, url, limits);
+  } catch (error) {
+    // An app can have its own fetch, which can fail with anything. A WeakSet takes only objects.
+    if (Object(error) === error) noAnswerErrors.add(error);
+    throw error;
+  }
+}
+
+// Starts the next try when the time of the last one is over. The earlier one stays open until there is an answer or
+// no time left: the server can be slow and not dead. Over HTTP/1.1 each try has its own connection, over HTTP/2 not.
+function sendInTime(send, url, limits) {
+  return new Promise((resolve, reject) => {
+    const running = new Set();
+    let refusal;
+    let timeout;
+    let isOver = false;
+
+    const end = (settle, result) => {
+      if (isOver) return;
+      isOver = true;
+      clearTimeout(timeout);
+      settle(result);
+      running.forEach(({ abortController }) => abortController && abortController.abort());
+    };
+
+    const startTry = (number) => {
+      const attempt = { abortController: createAbortController() };
+      running.add(attempt);
+      send(attempt.abortController).then((answer) => {
+        running.delete(attempt);
+        if (running.size > 0 && canPass(answer.statusCode)) {
+          refusal = answer;
+        } else {
+          end(resolve, answer);
+        }
+      }, (error) => {
+        running.delete(attempt);
+        if (running.size === 0) refusal ? end(resolve, refusal) : end(reject, error);
+      });
+
+      // Not only the signal, because an app can have its own fetch that ignores it.
+      timeout = setTimeout(async () => {
+        const isForbidden = await isLocalNetworkForbidden(url);
+        if (isOver) return;
+        if (number < limits.length && !(isForbidden && !canBeInVpn(url))) {
+          startTry(number + 1);
+        } else if (refusal) {
+          end(resolve, refusal);
+        } else {
+          const seconds = limits.slice(0, number).reduce((sum, limit) => sum + limit, 0) / 1000;
+          end(reject, new Error(`The server did not answer within ${seconds} seconds.${isForbidden ? LOCAL_NETWORK_HINT : ""}`));
+        }
+      }, limits[number - 1]);
+    };
+
+    startTry(1);
+  });
+}
+
+// A server that is too busy for one try can still answer the other one.
+function canPass(statusCode) {
+  return statusCode >= 500 || statusCode === 408 || statusCode === 429;
+}
+
+// Android 17 lets a connection into the local network run into a timeout when the app targets API level 37 and the
+// user did not allow it. An app with a lower target has the permission without asking.
+async function isLocalNetworkForbidden(url) {
+  if (Platform.OS !== "android" || !(Platform.Version >= 37) || !isLocalAddress(url)) return false;
+
+  try {
+    return !(await require("react-native").PermissionsAndroid.check(LOCAL_NETWORK_PERMISSION));
+  } catch (e) {
+    return false;
+  }
+}
+
+// Only what the address itself says. A name that leads to a local address is not seen.
+function isLocalAddress(url) {
+  const host = getHost(url);
+  const [first, second] = getIpv4(host);
+  return canBeInVpn(url) ||
+    first === 192 && second === 168 ||
+    first === 172 && second >= 16 && second <= 31 ||
+    first === 169 && second === 254 ||
+    /\.local$/i.test(host) ||
+    /^\[(fe[89ab]|f[cd])/i.test(host);
+}
+
+// A VPN does not need the permission, and the address does not say if there is one. Most use these two ranges.
+function canBeInVpn(url) {
+  const [first, second] = getIpv4(getHost(url));
+  return first === 10 || first === 100 && second >= 64 && second <= 127;
+}
+
+function getHost(url) {
+  const [, host = ""] = /^https?:\/\/(?:[^/?#@]*@)?(\[[^\]]*\]|[^/:?#]*)/i.exec(url) || [];
+  return host;
+}
+
+function getIpv4(host) {
+  return /^\d+\.\d+\.\d+\.\d+$/.test(host) ? host.split(".").map(Number) : [];
+}
 
 // React Native takes its fetch from whatwg-fetch, which marks it. An app can have its own fetch, for example with
 // its own certificates, and then the update check must go through that one.

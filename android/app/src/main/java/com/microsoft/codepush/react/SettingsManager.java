@@ -8,6 +8,8 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.nio.charset.Charset;
+
 public class SettingsManager {
 
     // For the pending update: the activity events and the JavaScript change it on different threads, and an
@@ -15,6 +17,14 @@ public class SettingsManager {
     private static final Object sPendingUpdateLock = new Object();
 
     private static final Object sFailedUpdatesLock = new Object();
+
+    private static final Object sLibraryValuesLock = new Object();
+
+    // All values under one key, so that no name can meet a key of CodePushConstants. The limits are the same on iOS.
+    private static final String LIBRARY_VALUES_KEY = "CODE_PUSH_LIBRARY_VALUES";
+    private static final int MAX_LIBRARY_KEY_LENGTH = 64;
+    private static final int MAX_LIBRARY_VALUE_LENGTH = 4096;
+    private static final int MAX_LIBRARY_VALUES = 50;
 
     private static final int MAX_UNKNOWN_STARTS = 3;
     private static final int MAX_ENDS_FROM_OUTSIDE = 3;
@@ -214,6 +224,42 @@ public class SettingsManager {
             CodePushUtils.setJSONValueForKey(failedPackage, CodePushConstants.FAILED_COUNT_KEY, count + 1);
             saveFailedUpdates(getFailedUpdatesWithout(packageHash).put(failedPackage));
             return before == null;
+        }
+    }
+
+    // Null takes the key out. Returns false when nothing was saved. Only for one process of the app: each one keeps its
+    // own copy of all preferences and writes all of them, so two that write at the same time can overwrite each other.
+    boolean setLibraryValue(String key, String value) {
+        if (key == null || key.isEmpty() || key.length() > MAX_LIBRARY_KEY_LENGTH
+                || (value != null && value.length() > MAX_LIBRARY_VALUE_LENGTH)
+                // Half of a character would be another one after the next start.
+                || !Charset.forName("UTF-8").newEncoder().canEncode(key + "\n" + (value == null ? "" : value))) {
+            return false;
+        }
+
+        synchronized (sLibraryValuesLock) {
+            try {
+                // With null, put removes the key.
+                JSONObject values = getLibraryValues().put(key, value);
+                return values.length() <= MAX_LIBRARY_VALUES
+                        && mSettings.edit().putString(LIBRARY_VALUES_KEY, values.toString()).commit();
+            } catch (JSONException | RuntimeException e) {
+                CodePushUtils.log("The value could not be saved: " + e);
+                return false;
+            }
+        }
+    }
+
+    // Null when there is none.
+    String getLibraryValue(String key) {
+        return key == null ? null : getLibraryValues().optString(key, null);
+    }
+
+    private JSONObject getLibraryValues() {
+        try {
+            return new JSONObject(mSettings.getString(LIBRARY_VALUES_KEY, "{}"));
+        } catch (JSONException e) {
+            return new JSONObject();
         }
     }
 

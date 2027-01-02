@@ -194,6 +194,26 @@ extern NSString *const CodePushFailureNoStart;       // It started and ended wit
 
 @end
 
+/*
+ * For a value in the user defaults that several threads read and change.
+ *
+ * An app can listen to the user defaults on the main queue. Then a write on another thread waits for the main thread. So
+ * no code of the library writes them while it holds a lock that the main thread can wait for, otherwise the app freezes.
+ */
+@interface CodePushPreferences : NSObject
+
++ (id)objectForKey:(NSString *)key;
+
+/*
+ * The block gets the newest value and returns the new one. It runs inside a lock, so it must not write the user defaults
+ * and not call code of the app. The write comes after the lock, and is done when this method returns. If the block
+ * returns the same object, nothing is written.
+ */
++ (void)changeObjectForKey:(NSString *)key
+                        by:(id (^)(id value))change;
+
+@end
+
 @interface CodePushTelemetryManager : NSObject
 
 + (NSDictionary *)getBinaryUpdateReport:(NSString *)appVersion;
