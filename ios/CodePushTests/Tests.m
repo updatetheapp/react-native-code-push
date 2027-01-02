@@ -3,6 +3,7 @@
 #import <crt_externs.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <sys/stat.h>
 #import "SSZipArchive.h"
 
 #define CHECK(condition, ...) do { if (!(condition)) { printf("%s:%d: %s\n", __FILE_NAME__, __LINE__, [NSString stringWithFormat:__VA_ARGS__].UTF8String); failures++; } } while (0)
@@ -2442,6 +2443,136 @@ TEST(hashInAnotherFormatIsAccepted)
 }
 
 #import "SignatureTests.h"
+
+#pragma mark - An update without its bundle
+
+static void runUpdate(NSString *hash)
+{
+    startModule();
+    install(hash, CodePushInstallModeOnNextRestart);
+    restart(NO);
+    confirm();
+    CHECK([runningBundle() isEqualToString:hash], @"%@ runs", runningBundle());
+}
+
+static BOOL exists(NSString *path)
+{
+    return [NSFileManager.defaultManager fileExistsAtPath:file(path)];
+}
+
+TEST(binaryRunsWhenTheBundleOfTheUpdateIsMissing)
+{
+    runUpdate(@"a");
+    [NSFileManager.defaultManager removeItemAtPath:file(@"a/app.jsbundle") error:nil];
+    CHECK([[CodePush bundleURL] isEqual:[CodePush binaryBundleURL]], @"%@", [CodePush bundleURL]);
+}
+
+static void removeBundle(NSString *hash)
+{
+    [NSFileManager.defaultManager removeItemAtPath:file([hash stringByAppendingPathComponent:@"app.jsbundle"]) error:nil];
+}
+
+static NSError *installError(NSString *hash)
+{
+    __block NSError *result;
+    call(^{
+        [module installUpdate:package(hash) installMode:CodePushInstallModeImmediate minimumBackgroundDuration:0 resolver:ignoreResult
+                     rejecter:^(NSString *code, NSString *message, NSError *error) { result = error; }];
+    });
+    return result;
+}
+
+TEST(versionBeforeRunsWhenTheBundleIsMissing)
+{
+    for (NSString *missing in @[@"b/app.jsbundle", @"c"]) {
+        NSString *hash = missing.pathComponents[0];
+        runUpdate(@"a");
+        runUpdate(hash);
+        [NSFileManager.defaultManager removeItemAtPath:file(missing) error:nil];
+        CHECK([runningBundle() isEqualToString:@"a"], @"Without %@: %@ runs", missing, runningBundle());
+        CHECK(![CodePush isFailedHash:hash], @"The update is blocked");
+    }
+}
+
+TEST(storeBundleRunsWhenTheVersionBeforeIsIncompleteToo)
+{
+    runUpdate(@"a");
+    runUpdate(@"b");
+    removeBundle(@"a");
+    removeBundle(@"b");
+    CHECK([runningBundle() hasPrefix:@"binary"], @"%@ runs", runningBundle());
+}
+
+// The start before ended in the crash that the missing bundle causes, in an earlier version of the library.
+TEST(missingBundleIsNotACrashOfTheUpdate)
+{
+    if (launchNumber() == 0) {
+        install(@"update", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        CHECK([pendingUpdate()[@"isLoading"] boolValue], @"The update did not start");
+        removeBundle(@"update");
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"%@ runs", runningBundle());
+    CHECK(![CodePush isFailedHash:@"update"], @"The update is blocked");
+    CHECK(!pendingUpdate(), @"Still waits: %@", pendingUpdate());
+}
+
+TEST(nothingIsDeletedWhileThePhoneIsLocked)
+{
+    runUpdate(@"a");
+    runUpdate(@"b");
+    RCTSharedApplication().protectedDataAvailable = NO;
+    [NSFileManager.defaultManager moveItemAtPath:file(@"b") toPath:file(@"hidden") error:nil];
+    CHECK([runningBundle() hasPrefix:@"binary"], @"%@ runs", runningBundle());
+    [NSFileManager.defaultManager moveItemAtPath:file(@"hidden") toPath:file(@"b") error:nil];
+    CHECK([runningBundle() isEqualToString:@"b"], @"%@ runs after the unlock", runningBundle());
+
+    chmod(file(@"b/app.jsbundle").fileSystemRepresentation, 0);
+    CHECK([runningBundle() hasPrefix:@"binary"], @"%@ runs", runningBundle());
+    RCTSharedApplication().protectedDataAvailable = YES;
+    CHECK([runningBundle() hasPrefix:@"binary"], @"%@ runs", runningBundle());
+    chmod(file(@"b/app.jsbundle").fileSystemRepresentation, 0600);
+    CHECK([runningBundle() isEqualToString:@"b"], @"%@ runs when the file can be read", runningBundle());
+}
+
+// The system ended the app in the background. The next start cannot open the files, and the user opens the app.
+TEST(startWithoutTheFilesDoesNotMakeAnEndInTheBackgroundACrash)
+{
+    NSString *bundle = file(@"update/app.jsbundle");
+    if (launchNumber() == 0) {
+        install(@"update", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateBackground);
+    }
+    if (launchNumber() == 1) {
+        chmod(bundle.fileSystemRepresentation, 0);
+        launchAgain(UIApplicationStateBackground);
+    }
+    if (launchNumber() == 2) {
+        [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
+        chmod(bundle.fileSystemRepresentation, 0600);
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() isEqualToString:@"update"], @"%@ runs", runningBundle());
+}
+
+TEST(updateThatLosesItsBundleAgainRestartsOnlyOnce)
+{
+    install(@"a", CodePushInstallModeOnNextRestart);
+    removeBundle(@"a");
+    restart(YES);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK([runningBundle() hasPrefix:@"binary"], @"%@ runs", runningBundle());
+
+    [NSFileManager.defaultManager createDirectoryAtPath:file(@"a") withIntermediateDirectories:YES attributes:nil error:nil];
+    NSError *error = installError(@"a");
+    CHECK(error && ![CodePushErrorUtils isCodePushError:error], @"The second install: %@", error);
+    restart(YES);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK(!installError(@"other"), @"Another update cannot be installed");
+}
 
 #pragma mark - Program
 

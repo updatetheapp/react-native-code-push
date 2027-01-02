@@ -1,4 +1,5 @@
 #import "CodePush.h"
+#import <fcntl.h>
 #import <sys/stdio.h>
 #if __has_include(<SSZipArchive/SSZipArchive.h>)
 #import <SSZipArchive/SSZipArchive.h>
@@ -819,19 +820,43 @@ static NSString *const UnzippedFolderName = @"unzipped";
     return YES;
 }
 
-+ (void)rollbackPackage
+/*
+ * Returns the errno of the first file of the installed update that cannot be opened, or 0. A file that the phone
+ * protects while it is locked exists, but cannot be opened.
+ */
++ (int)openErrorOfCurrentPackage
+{
+    NSString *metadataPath = [[self getCurrentPackageFolderPath:nil] stringByAppendingPathComponent:UpdateMetadataFileName];
+    return metadataPath ? ([self openErrorOfFile:metadataPath] ?: [self openErrorOfFile:[self getCurrentPackageBundlePath:nil]]) : 0;
+}
+
++ (int)openErrorOfFile:(NSString *)path
+{
+    if (!path) {
+        return 0;
+    }
+    int file = open(path.fileSystemRepresentation, O_RDONLY);
+    if (file == -1) {
+        return errno;
+    }
+    close(file);
+    return 0;
+}
+
+// Returns NO if the version before did not become the current one.
++ (BOOL)rollbackPackage
 {
     NSError *error;
     NSMutableDictionary *info = [self getCurrentPackageInfo:&error];
     if (!info) {
         CPLog(@"Error getting current package info: %@", error);
-        return;
+        return NO;
     }
     
     NSString *currentPackageFolderPath = [self getCurrentPackageFolderPath:&error];        
     if (!currentPackageFolderPath) {
         CPLog(@"Error getting current package folder path: %@", error);
-        return;
+        return NO;
     }
     
     NSError *deleteError;
@@ -844,7 +869,7 @@ static NSString *const UnzippedFolderName = @"unzipped";
     [info setValue:info[@"previousPackage"] forKey:@"currentPackage"];
     [info removeObjectForKey:@"previousPackage"];
     
-    [self updateCurrentPackageInfo:info error:&error];
+    return [self updateCurrentPackageInfo:info error:&error];
 }
 
 + (BOOL)updateCurrentPackageInfo:(NSDictionary *)packageInfo

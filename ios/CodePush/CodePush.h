@@ -174,7 +174,8 @@ extern NSString *const CodePushRefusalCrashed;        // Not refused before its 
    removePendingUpdate:(BOOL)removePendingUpdate
                  error:(NSError **)error;
 
-+ (void)rollbackPackage;
++ (BOOL)rollbackPackage;
++ (int)openErrorOfCurrentPackage;
 + (void)removeUnfinishedDownloads;
 + (void)removeUnusedPackages:(NSArray *)packageHashes;
 

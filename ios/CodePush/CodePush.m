@@ -101,6 +101,9 @@ static BOOL testConfigurationFlag = NO;
 static BOOL isAppLaunch = YES;
 static BOOL pendingUpdateStartIsRegistered = NO;
 
+// The updates that were there at a restart without their files. In this launch they must not restart the app again.
+static NSMutableSet *updatesWithoutFilesAfterRestart;
+
 // How many reloads there were when a module took its start, to tell a second host from a reload.
 static NSUInteger numberOfReloadsAtStart = NSNotFound;
 
@@ -264,6 +267,20 @@ static NSString *const LatestRollbackCountKey = @"count";
     NSString *packageFile = [CodePushPackage getCurrentPackageBundlePath:&error];
     NSURL *binaryBundleURL = [self binaryBundleURL];
 
+    int openError = [CodePushPackage openErrorOfCurrentPackage];
+    if (openError) {
+        if ([self leaveUpdateWithoutFiles:openError isFirstBundleOfLaunch:isFirstBundleOfLaunch]) {
+            return [self bundleURLForResource:resourceName
+                                withExtension:resourceExtension
+                                 subdirectory:resourceSubdirectory
+                                       bundle:resourceBundle];
+        }
+        CPLog(@"The files of the installed update cannot be opened now: %s", strerror(openError));
+        CPLog(logMessageFormat, binaryBundleURL);
+        isRunningBinaryVersion = YES;
+        return binaryBundleURL;
+    }
+
     if (error || !packageFile) {
         if ([self isBrokenFileError:error]) {
             // Without this, the install of every later update fails too.
@@ -314,6 +331,30 @@ static NSString *const LatestRollbackCountKey = @"count";
         isRunningBinaryVersion = YES;
         return binaryBundleURL;
     }
+}
+
+/*
+ * Goes back to the version before, when files of the installed update are missing. The update is not broken, so the
+ * phone can load it again. This returns NO if the files can come back, or if nothing could be changed.
+ */
++ (BOOL)leaveUpdateWithoutFiles:(int)openError
+          isFirstBundleOfLaunch:(BOOL)isFirstBundleOfLaunch
+{
+    // One look at a locked phone proves nothing.
+    BOOL isMissing = (openError == ENOENT || openError == ENOTDIR) && RCTSharedApplication().isProtectedDataAvailable;
+    NSString *packageHash = [CodePushPackage getCurrentPackageHash:nil];
+    if (!isMissing || ![CodePushPackage rollbackPackage]) {
+        return NO;
+    }
+
+    CPLog(@"Files of the installed update %@ are missing, going back to the version before.", packageHash);
+    if (!isFirstBundleOfLaunch) {
+        updatesWithoutFilesAfterRestart = updatesWithoutFilesAfterRestart ?: [NSMutableSet set];
+        [updatesWithoutFilesAfterRestart addObject:packageHash];
+    }
+    [self removePendingUpdate];
+    pendingUpdateStartIsRegistered = NO;
+    return YES;
 }
 
 /*
@@ -834,7 +875,8 @@ static NSString *const LatestRollbackCountKey = @"count";
 {
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
     NSMutableDictionary *pendingUpdate = [[preferences objectForKey:PendingUpdateKey] mutableCopy];
-    if (![pendingUpdate[PendingUpdateIsLoadingKey] boolValue] ||
+    // The bundle of the store can run instead of it, when the files cannot be opened.
+    if (isRunningBinaryVersion || ![pendingUpdate[PendingUpdateIsLoadingKey] boolValue] ||
         [pendingUpdate[PendingUpdateIsInterruptedKey] boolValue] == isInterrupted) {
         return;
     }
@@ -1416,6 +1458,15 @@ RCT_EXPORT_METHOD(installUpdate:(NSDictionary*)updatePackage
                        resolver:(RCTPromiseResolveBlock)resolve
                        rejecter:(RCTPromiseRejectBlock)reject)
 {
+    if ([updatesWithoutFilesAfterRestart containsObject:updatePackage[PackageHashKey]]) {
+        // Not a CodePush error, because the next launch can try it again.
+        NSError *error = [NSError errorWithDomain:NSCocoaErrorDomain
+                                             code:NSFileNoSuchFileError
+                                         userInfo:@{ NSLocalizedDescriptionKey: @"The files of this update were missing after a restart, so it is not installed again before the next launch." }];
+        reject([NSString stringWithFormat:@"%ld", (long)error.code], error.localizedDescription, error);
+        return;
+    }
+
     BOOL removePendingUpdate = [[self class] isPendingUpdate:nil];
     NSDictionary *replacedUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
 
