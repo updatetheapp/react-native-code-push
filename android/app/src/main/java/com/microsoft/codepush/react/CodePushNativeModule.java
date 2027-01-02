@@ -90,7 +90,7 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         reactContext.addLifecycleEventListener(mLifecycleEventListener);
 
         // Initialize module state while we have a reference to the current context.
-        mBinaryContentsHash = CodePushUpdateUtils.getHashForBinaryContents(reactContext, mCodePush.isDebugMode());
+        mBinaryContentsHash = CodePushUpdateUtils.getHashForBinaryContents(mCodePush.getContext(), mCodePush.isDebugMode());
 
         SharedPreferences preferences = codePush.getContext().getSharedPreferences(CodePushConstants.CODE_PUSH_PREFERENCES, 0);
         mClientUniqueId = preferences.getString(CodePushConstants.CLIENT_UNIQUE_ID_KEY, null);

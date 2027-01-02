@@ -3,14 +3,19 @@ package com.microsoft.codepush.react;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.common.JavascriptException;
 
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.lang.reflect.Field;
 import java.util.Iterator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import kotlin.Unit;
+import kotlin.jvm.functions.Function1;
 
 /**
  * For the option CodePushReportErrors: the first fatal JavaScript error of each update that did not report ready.
@@ -40,6 +45,8 @@ class UpdateErrors {
     private static final Pattern FOLDERS_OF_BUNDLE = Pattern.compile("(file://)?/[^\\n():]*/(?=[^/\\n():]*bundle)");
 
     private static final Object sLock = new Object();
+    // An error can come through React Native and then as an uncaught one. The app must not wait twice for the disk.
+    private static volatile JavascriptException sLastError = null;
 
     private final SharedPreferences mSettings;
     private final boolean mIsOn;
@@ -64,6 +71,34 @@ class UpdateErrors {
         }
     }
 
+    // On the New Architecture React Native calls its host for an error while the bundle loads, and the process ends
+    // before a handler for uncaught errors runs. No public API comes before that, so our step goes in front of the
+    // private handler of the default delegate. The modules are created before the bundle loads. The delegate itself
+    // stays in its place, because the restart into an update sets the bundle loader on it. An Expo app has another
+    // delegate without this handler: nothing changes there, and the report has only the reason.
+    void observeLoading(ReactApplicationContext reactContext, SettingsManager settingsManager) {
+        if (!mIsOn) {
+            return;
+        }
+
+        try {
+            if (!reactContext.isBridgeless()) {
+                return;
+            }
+            // The second names are the ones of older versions of React Native.
+            Object host = CodePushNativeModule.findField(reactContext.getClass(), "reactHost", "mReactHost").get(reactContext);
+            Object delegate = CodePushNativeModule.findField(host.getClass(), "reactHostDelegate", "mReactHostDelegate").get(host);
+            Field handlerField = CodePushNativeModule.findField(delegate.getClass(), "exceptionHandler", "exceptionHandler");
+            Object handlerBefore = handlerField.get(delegate);
+            // React Native creates the modules again for each restart.
+            if (handlerBefore != null && !(handlerBefore instanceof LoadingObserver)) {
+                handlerField.set(delegate, new LoadingObserver(this, settingsManager, (Function1<?, ?>) handlerBefore));
+            }
+        } catch (Throwable e) {
+            CodePushUtils.log("An error while the bundle loads cannot be saved with this version of React Native or Expo. " + e);
+        }
+    }
+
     private static class Observer implements Thread.UncaughtExceptionHandler {
         private final UpdateErrors mErrors;
         private final SettingsManager mSettingsManager;
@@ -77,25 +112,47 @@ class UpdateErrors {
 
         @Override
         public void uncaughtException(Thread thread, Throwable error) {
-            try {
-                String message = getJavaScriptMessage(error);
-                if (message != null) {
-                    save(message);
-                }
-            } catch (Throwable ownError) {
-                // Also an OutOfMemoryError. The error of the app is the one that counts.
-            }
+            mErrors.saveBeforeTheEnd(error, mSettingsManager);
             mHandlerBefore.uncaughtException(thread, error);
         }
+    }
 
-        private void save(final String message) throws InterruptedException {
+    private static class LoadingObserver implements Function1<Exception, Unit> {
+        private final UpdateErrors mErrors;
+        private final SettingsManager mSettingsManager;
+        private final Function1<Exception, Unit> mHandlerBefore;
+
+        @SuppressWarnings("unchecked")
+        LoadingObserver(UpdateErrors errors, SettingsManager settingsManager, Function1<?, ?> handlerBefore) {
+            mErrors = errors;
+            mSettingsManager = settingsManager;
+            mHandlerBefore = (Function1<Exception, Unit>) handlerBefore;
+        }
+
+        @Override
+        public Unit invoke(Exception error) {
+            mErrors.saveBeforeTheEnd(error, mSettingsManager);
+            return mHandlerBefore.invoke(error);
+        }
+    }
+
+    // Never throws and never waits for long. The error of the app is the one that counts.
+    private void saveBeforeTheEnd(Throwable error, final SettingsManager settingsManager) {
+        try {
+            JavascriptException javaScriptError = getJavaScriptError(error);
+            if (javaScriptError == null || javaScriptError == sLastError) {
+                return;
+            }
+            sLastError = javaScriptError;
+            final String message = String.valueOf(javaScriptError.getMessage());
+
             Thread saving = new Thread("CodePushSaveError") {
                 @Override
                 public void run() {
                     try {
-                        String packageHash = CodePush.getHashOfLoadingUpdate(mSettingsManager);
+                        String packageHash = CodePush.getHashOfLoadingUpdate(settingsManager);
                         if (packageHash != null) {
-                            mErrors.save(packageHash, message, CodePush.getRunningBundleFileName());
+                            save(packageHash, message, CodePush.getRunningBundleFileName());
                         }
                     } catch (Throwable ownError) {
                         CodePushUtils.log("The error of the update could not be saved: " + ownError);
@@ -105,14 +162,16 @@ class UpdateErrors {
             saving.setDaemon(true);
             saving.start();
             saving.join(MAX_SAVE_MILLIS);
+        } catch (Throwable ownError) {
+            // Also an OutOfMemoryError.
         }
     }
 
     // Null when it is not an error of JavaScript.
-    private static String getJavaScriptMessage(Throwable error) {
+    private static JavascriptException getJavaScriptError(Throwable error) {
         for (int i = 0; i < MAX_CAUSES && error != null; i++) {
             if (error instanceof JavascriptException) {
-                return String.valueOf(error.getMessage());
+                return (JavascriptException) error;
             }
             error = error.getCause();
         }

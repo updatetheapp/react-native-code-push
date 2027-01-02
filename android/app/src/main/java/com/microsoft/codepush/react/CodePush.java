@@ -608,6 +608,7 @@ public class CodePush implements ReactPackage {
         if (!mIsStartRegistered) {
             initializeUpdateAfterRestart();
         }
+        mTelemetryManager.observeLoadingErrors(reactApplicationContext);
 
         CodePushNativeModule codePushModule = new CodePushNativeModule(reactApplicationContext, this, mUpdateManager, mTelemetryManager, mSettingsManager);
         CodePushDialog dialogModule = new CodePushDialog(reactApplicationContext);

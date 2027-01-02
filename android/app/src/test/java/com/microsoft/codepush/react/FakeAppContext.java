@@ -3,6 +3,7 @@ package com.microsoft.codepush.react;
 import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.AssetManager;
 import android.content.res.Resources;
 
 import com.facebook.react.ReactApplication;
@@ -54,6 +55,11 @@ class FakeAppContext extends Application implements ReactApplication {
     @Override
     public Context getApplicationContext() {
         return this;
+    }
+
+    @Override
+    public AssetManager getAssets() {
+        return new AssetManager();
     }
 
     @Override

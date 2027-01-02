@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import com.facebook.react.bridge.Arguments;
+import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.bridge.ReadableMap;
 import com.facebook.react.bridge.WritableMap;
 
@@ -120,6 +121,10 @@ public class CodePushTelemetryManager {
 
     void observeErrors() {
         mUpdateErrors.observe(mSettingsManager);
+    }
+
+    void observeLoadingErrors(ReactApplicationContext reactContext) {
+        mUpdateErrors.observeLoading(reactContext, mSettingsManager);
     }
 
     boolean hasError(String packageHash) {

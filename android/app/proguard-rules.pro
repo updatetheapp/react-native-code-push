@@ -29,6 +29,11 @@
 }
 -keepclassmembers class com.facebook.react.defaults.DefaultReactHostDelegate {
     ** jsBundleLoader;
+    ** exceptionHandler;
+}
+-keepclassmembers class com.facebook.react.runtime.BridgelessReactContext {
+    ** reactHost;
+    ** mReactHost;
 }
 -keepclassmembers class expo.modules.ExpoReactHostFactory$ExpoReactHostDelegate {
     ** _jsBundleLoader;
