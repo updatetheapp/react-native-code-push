@@ -339,6 +339,11 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
             return;
         }
 
+        if (!mCodePush.mayRestartIntoPendingUpdate()) {
+            CodePushUtils.log("The bundle of the update was missing after a restart, so the update waits for the next start of the app.");
+            return;
+        }
+
         this._restartInProgress = true;
         if (!onlyIfUpdateIsPending || mSettingsManager.isPendingUpdate(null)) {
             // From here on the old bundle cannot confirm the update that starts now.

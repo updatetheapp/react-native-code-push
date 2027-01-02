@@ -25,6 +25,7 @@ public class CodePushInstancesTest {
     @Before
     public void installPendingUpdate() throws IOException {
         write("CodePush/codepush.json", "{\"currentPackage\":\"new\"}");
+        write("CodePush/new/index.android.bundle", "bundle");
         write("CodePush/new/app.json", "{\"packageHash\":\"new\",\"appVersion\":\"1.0.0\",\"binaryModifiedTime\":\"1\"}");
         context = new FakeAppContext(files.getRoot());
         settings = new SettingsManager(context);

@@ -5,6 +5,8 @@ import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
+import android.os.Build;
+import android.os.UserManager;
 
 import com.facebook.react.ReactInstanceManager;
 import com.facebook.react.ReactPackage;
@@ -20,7 +22,10 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.lang.reflect.Method;
 
 public class CodePush implements ReactPackage {
@@ -29,6 +34,10 @@ public class CodePush implements ReactPackage {
     private static boolean sNeedToReportRollback = false;
     private static boolean sTestConfigurationFlag = false;
     private static String sAppVersion = null;
+
+    // For the life of the process: the updates whose bundle was missing, and the ones the app restarted into.
+    static final Set<String> sUpdatesWithoutBundle = Collections.synchronizedSet(new HashSet<String>());
+    static final Set<String> sRestartedUpdates = Collections.synchronizedSet(new HashSet<String>());
 
     private boolean mDidUpdate = false;
     private boolean mIsStartRegistered = false;
@@ -269,7 +278,13 @@ public class CodePush implements ReactPackage {
 
         String packageFilePath = null;
         try {
-            packageFilePath = mUpdateManager.getCurrentPackageBundlePath(this.mAssetsBundleFileName);
+            // At most two: the current update and the one before.
+            for (int i = 0; i < 2 && mUpdateManager.isCurrentBundleMissing(assetsBundleFileName); i++) {
+                leaveUpdateWithoutBundle();
+            }
+            if (!mUpdateManager.isCurrentBundleMissing(assetsBundleFileName)) {
+                packageFilePath = mUpdateManager.getCurrentPackageBundlePath(this.mAssetsBundleFileName);
+            }
         } catch (CodePushMalformedDataException e) {
             // We need to recover the app in case 'codepush.json' is corrupted
             CodePushUtils.log(e.getMessage());
@@ -299,6 +314,49 @@ public class CodePush implements ReactPackage {
             sIsRunningBinaryVersion = true;
             return binaryJsBundleUrl;
         }
+    }
+
+    // React Native stops the app when the file is not there, at each start. The update is not blocked, so the
+    // phone can download it again.
+    private void leaveUpdateWithoutBundle() {
+        mDidUpdate = false;
+        if (!isStorageUnlocked()) {
+            CodePushUtils.log("The bundle of the update cannot be read before the phone is unlocked.");
+            return;
+        }
+
+        String packageHash = mUpdateManager.getCurrentPackageHash();
+        CodePushUtils.log("The bundle of the update " + packageHash + " is missing, going back to the version before.");
+        sUpdatesWithoutBundle.add(packageHash);
+        JSONObject pendingUpdate = mSettingsManager.getPendingUpdate();
+        if (pendingUpdate != null && packageHash.equals(pendingUpdate.optString(CodePushConstants.PENDING_UPDATE_HASH_KEY))) {
+            mSettingsManager.removePendingUpdate();
+        }
+        try {
+            mUpdateManager.rollbackPackage();
+        } catch (CodePushUnknownException e) {
+            // No free space. The folder of the update is deleted, so the version in the app runs.
+            CodePushUtils.log(e);
+        }
+    }
+
+    // Before the first unlock after a start of the phone, Android shows the files of the app as missing.
+    boolean isStorageUnlocked() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return true;
+        }
+        UserManager userManager = (UserManager) mContext.getSystemService(Context.USER_SERVICE);
+        return userManager == null || userManager.isUserUnlocked();
+    }
+
+    // An update that loses its bundle again and again would otherwise be downloaded and restart the app for ever.
+    // After one such restart it waits for the next start of the process.
+    boolean mayRestartIntoPendingUpdate() {
+        if (!mSettingsManager.isPendingUpdate(null)) {
+            return true;
+        }
+        String packageHash = mSettingsManager.getPendingUpdate().optString(CodePushConstants.PENDING_UPDATE_HASH_KEY);
+        return sRestartedUpdates.add(packageHash) || !sUpdatesWithoutBundle.contains(packageHash);
     }
 
     public String getServerUrl() {
@@ -356,6 +414,11 @@ public class CodePush implements ReactPackage {
                         mSettingsManager.removePendingUpdate();
                         return;
                     }
+                }
+
+                if (mUpdateManager.isCurrentBundleMissing(mAssetsBundleFileName)) {
+                    leaveUpdateWithoutBundle();
+                    return;
                 }
 
                 packageMetadata = this.mUpdateManager.getCurrentPackage();

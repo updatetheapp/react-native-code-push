@@ -1,6 +1,7 @@
 package com.microsoft.codepush.react;
 
 import android.os.Build;
+import android.os.SystemClock;
 
 import org.json.JSONObject;
 
@@ -118,6 +119,27 @@ public class CodePushUpdateManager {
         } else {
             return CodePushUtils.appendPathComponent(packageFolder, relativeBundlePath);
         }
+    }
+
+    // An empty file counts too: the phone can lose the content when it loses power. False when nobody can know it,
+    // because the name of the bundle comes later.
+    boolean isCurrentBundleMissing(String bundleFileName) {
+        JSONObject currentPackage = getCurrentPackage();
+        if (currentPackage == null
+                || (bundleFileName == null && !currentPackage.has(CodePushConstants.RELATIVE_BUNDLE_PATH_KEY))) {
+            return false;
+        }
+
+        // More than one look, because another process can replace the folder of the update right now.
+        for (int i = 0; i < 3; i++) {
+            synchronized (sReplaceLock) {
+                if (new File(getCurrentPackageBundlePath(bundleFileName)).length() > 0) {
+                    return false;
+                }
+            }
+            SystemClock.sleep(50);
+        }
+        return true;
     }
 
     public String getPackageFolderPath(String packageHash) {
