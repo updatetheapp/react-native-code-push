@@ -21,6 +21,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - In an app without scenes, a broken update that started only in the background was not rolled back until the user opened the app. ([#47])
 - A restart in the moment in which the answer to an update check arrives could crash the app. This is fixed for apps that use the `fetch` of React Native. An app with its own `fetch`, also the one that Expo 58 installs, still sends the check through that one. ([#51])
 - A good update could be blocked for ever when the library went back to the version before during the download, and the server had sent only the changed files. Now the download fails, and the next check loads the update. ([#77])
+- A refused update left its files on the disk. Now nothing stays, and what earlier versions left is removed at the next start. ([#57])
 
 ### Works differently now
 

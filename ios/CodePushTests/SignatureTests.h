@@ -569,3 +569,67 @@ TEST(changedFilesThatArriveWithoutARestartAreAccepted)
     [held end:@selector(finish)];
     CHECK(!held.error, @"%@", held.error);
 }
+
+#pragma mark - Files of a refused update
+
+static BOOL isOnDisk(NSString *name)
+{
+    return [NSFileManager.defaultManager fileExistsAtPath:file(name)];
+}
+
+TEST(refusedUpdateWithoutAKeyLeavesNothing)
+{
+    begin(NO);
+    setOption(@YES);
+    checkRefused(@"zip with another hash", zip(update(@"new")), OtherHash);
+    checkRefused(@"file with another hash", utf8(@"new"), OtherHash);
+    checkRefused(@"changed files with another hash", zip(diff(update(@"new"), @"{}")), OtherHash);
+    checkRefused(@"zip without a bundle", zip(@{ @"readme": @"x" }), OtherHash);
+}
+
+// Versions before 9.1.0 left the folder there. The list of failed updates has its name.
+TEST(filesThatAnEarlierVersionLeftOfARefusedUpdateAreRemoved)
+{
+    if (launchNumber() == 0) {
+        begin(NO);
+        for (NSString *name in @[OtherHash, @"downloaded"]) {
+            writeFile([name stringByAppendingPathComponent:@"CodePush/main.jsbundle"], @"x");
+        }
+        [CodePush saveFailedUpdate:package(OtherHash)];
+        [CodePush saveFailedUpdate:package(@"..")];
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK(!isOnDisk(OtherHash), @"The refused update is still there");
+    CHECK(isOnDisk(@"downloaded") && isOnDisk(installed ?: @"codepush.json"), @"Too much was removed");
+}
+
+// With rollbackRetryOptions an update can run although it is on the list.
+TEST(failedUpdateThatIsInstalledAgainKeepsItsFiles)
+{
+    if (launchNumber() == 0) {
+        install(@"first", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        confirm();
+        install(@"second", CodePushInstallModeOnNextRestart);
+        [CodePush saveFailedUpdate:package(@"first")];
+        [CodePush saveFailedUpdate:package(@"second")];
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK(isOnDisk(@"first/app.jsbundle"), @"The update to go back to is gone");
+    CHECK([runningBundle() isEqualToString:@"second"], @"Runs %@", runningBundle());
+}
+
+// Before the first unlock of the phone nobody knows which update is installed.
+TEST(nothingIsRemovedWhenTheStatusFileCannotBeRead)
+{
+    if (launchNumber() == 0) {
+        install(@"first", CodePushInstallModeOnNextRestart);
+        [CodePush saveFailedUpdate:package(@"first")];
+        [NSFileManager.defaultManager setAttributes:@{ NSFilePosixPermissions: @0 } ofItemAtPath:file(@"codepush.json") error:nil];
+        launchAgain(UIApplicationStateActive);
+    }
+    [NSFileManager.defaultManager setAttributes:@{ NSFilePosixPermissions: @0644 } ofItemAtPath:file(@"codepush.json") error:nil];
+    CHECK([runningBundle() isEqualToString:@"first"], @"Runs %@", runningBundle());
+}

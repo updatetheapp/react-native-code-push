@@ -165,6 +165,7 @@ failCallback:(void (^)(NSError *err))failCallback;
 
 + (void)rollbackPackage;
 + (void)removeUnfinishedDownloads;
++ (void)removeUnusedPackages:(NSArray *)packageHashes;
 
 // The below methods are only used during tests.
 + (void)clearUpdates;

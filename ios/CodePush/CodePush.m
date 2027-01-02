@@ -251,6 +251,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     if (isFirstBundleOfLaunch) {
         [self repairPendingUpdate];
         [CodePushPackage removeUnfinishedDownloads];
+        [self removeFilesOfFailedUpdates];
     }
 
     NSString *logMessageFormat = @"Loading JS bundle from %@";
@@ -853,6 +854,20 @@ static NSString *const LatestRollbackCountKey = @"count";
     } else {
         return 0;
     }
+}
+
+/*
+ * Versions of the library before 9.1.0 left the files of a refused update on the disk. Nobody else knows their names.
+ */
++ (void)removeFilesOfFailedUpdates
+{
+    NSMutableArray *packageHashes = [NSMutableArray array];
+    for (NSDictionary *failedPackage in [[NSUserDefaults standardUserDefaults] arrayForKey:FailedUpdatesKey]) {
+        if ([failedPackage isKindOfClass:[NSDictionary class]] && failedPackage[PackageHashKey]) {
+            [packageHashes addObject:failedPackage[PackageHashKey]];
+        }
+    }
+    [CodePushPackage removeUnusedPackages:packageHashes];
 }
 
 /*

@@ -754,6 +754,25 @@ static NSString *const UnzippedFolderName = @"unzipped";
     }
 }
 
+/*
+ * A failed update can be installed again, see rollbackRetryOptions in JavaScript. So this keeps the files of the
+ * installed update and of the one to go back to.
+ */
++ (void)removeUnusedPackages:(NSArray *)packageHashes
+{
+    NSDictionary *info = [self getCurrentPackageInfo:nil];
+    if (!info) {
+        return;
+    }
+    for (NSString *packageHash in packageHashes) {
+        if ([self isUsablePackageHash:packageHash] &&
+            ![packageHash isEqualToString:info[@"currentPackage"]] &&
+            ![packageHash isEqualToString:info[@"previousPackage"]]) {
+            [[NSFileManager defaultManager] removeItemAtPath:[self getPackageFolderPath:packageHash] error:nil];
+        }
+    }
+}
+
 + (NSString *)getStatusFilePath
 {
     return [[self getCodePushPath] stringByAppendingPathComponent:StatusFile];

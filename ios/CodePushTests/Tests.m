@@ -25,6 +25,7 @@
 @interface CodePush (TestsOfPrivateClassMethods)
 + (BOOL)registerStartOfPendingUpdate;
 + (void)rollbackPackage;
++ (void)saveFailedUpdate:(NSDictionary *)failedPackage;
 @end
 
 @interface CodePushPackage (Tests)
