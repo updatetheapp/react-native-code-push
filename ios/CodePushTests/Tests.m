@@ -1815,6 +1815,134 @@ TEST(updateThatRunsWithoutAScreenIsConfirmed)
     CHECK([runningBundle() isEqualToString:@"good"], @"Runs %@", runningBundle());
 }
 
+#pragma mark - Another bundle than that of the installed update
+
+// React Native got the URL once, so a reload by someone else runs the same bundle again.
+static void reloadBundle(NSString *hash)
+{
+    startModule();
+    module.bundleManager.bundleURL = [NSURL fileURLWithPath:file([hash stringByAppendingPathComponent:@"app.jsbundle"])];
+    settle();
+}
+
+static void installSecondInLaunch1(void)
+{
+    if (launchNumber() == 0) {
+        install(@"first", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        confirm();
+        install(@"second", CodePushInstallModeOnNextRestart);
+    }
+}
+
+TEST(olderUpdateDoesNotConfirmTheWaitingOne)
+{
+    installSecondInLaunch1();
+    if (launchNumber() == 1) {
+        reloadBundle(@"first");
+        confirm();
+        CHECK([CodePush isPendingUpdate:@"second"], @"Pending: %@", pendingUpdate());
+    }
+    if (launchNumber() < 3) {
+        launchAgain(UIApplicationStateActive); // Launch 2 crashes.
+    }
+    CHECK([runningBundle() isEqualToString:@"first"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"second"], @"The broken update is not on the failed list");
+}
+
+TEST(endOfAnOlderUpdateIsNotACrashOfTheWaitingOne)
+{
+    installSecondInLaunch1();
+    if (launchNumber() == 1) {
+        reloadBundle(@"first");
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() isEqualToString:@"second"], @"Runs %@", runningBundle());
+}
+
+TEST(reloadIntoTheWaitingUpdateIsItsStart)
+{
+    installSecondInLaunch1();
+    reloadBundle(@"second");
+    CHECK([pendingUpdate()[@"isLoading"] boolValue], @"Pending: %@", pendingUpdate());
+    confirm();
+    CHECK(!pendingUpdate(), @"The update is not confirmed");
+}
+
+TEST(bundleOfTheStoreDoesNotConfirmTheWaitingUpdate)
+{
+    if (launchNumber() == 0) {
+        install(@"broken", CodePushInstallModeOnNextRestart);
+        startModule();
+        settle();
+        confirm();
+        CHECK([CodePush isPendingUpdate:@"broken"], @"Pending: %@", pendingUpdate());
+    }
+    if (launchNumber() < 2) {
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
+}
+
+// The next launch cannot read app.json, so the bundle of the store runs.
+static void launchWithAFileThatCannotBeRead(void)
+{
+    [NSFileManager.defaultManager setAttributes:@{ NSFilePosixPermissions: @0 } ofItemAtPath:file(@"update/app.json") error:nil];
+    launchAgain(UIApplicationStateActive);
+}
+
+static void makeTheFileReadable(void)
+{
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    [NSFileManager.defaultManager setAttributes:@{ NSFilePosixPermissions: @0644 } ofItemAtPath:file(@"update/app.json") error:nil];
+}
+
+TEST(storeBundleInsteadOfAnUnreadableUpdateDoesNotConfirmIt)
+{
+    if (launchNumber() == 0) {
+        install(@"update", CodePushInstallModeOnNextRestart);
+        launchWithAFileThatCannotBeRead();
+    }
+    if (launchNumber() == 1) {
+        makeTheFileReadable();
+        confirm();
+        CHECK([CodePush isPendingUpdate:@"update"], @"Pending: %@", pendingUpdate());
+    }
+}
+
+TEST(endOfTheStoreBundleIsNotACrashOfAnUnreadableUpdate)
+{
+    if (launchNumber() == 0) {
+        install(@"update", CodePushInstallModeOnNextRestart);
+        launchWithAFileThatCannotBeRead();
+    }
+    if (launchNumber() == 1) {
+        makeTheFileReadable();
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() isEqualToString:@"update"], @"Runs %@", runningBundle());
+}
+
+TEST(crashBeforeAnUnreadableStartStillCounts)
+{
+    if (launchNumber() == 0) {
+        install(@"update", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        launchWithAFileThatCannotBeRead(); // It crashes.
+    }
+    if (launchNumber() == 2) {
+        makeTheFileReadable();
+        confirm();
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"update"], @"The update is not on the failed list");
+}
+
 #pragma mark - Rollback report
 
 // What notifyAppReady() does after it confirmed the update.

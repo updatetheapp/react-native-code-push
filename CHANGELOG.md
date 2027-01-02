@@ -23,6 +23,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - A good update could be blocked for ever when the library went back to the version before during the download, and the server had sent only the changed files. Now the download fails, and the next check loads the update. ([#77])
 - A refused update left its files on the disk. Now nothing stays, and what earlier versions left is removed at the next start. ([#57])
 - The phone now keeps why an update failed: `signature_missing`, `signature_wrong`, `hash_wrong` (the content is not the one that the server named, or cannot be used) or `crashed`. Each later check that finds the same update says it in the log. JavaScript still adds the line "previously rolled back". The server is not told yet. ([#71])
+- A broken update could stay without a rollback, or a good one could be blocked, when another bundle ran than that of the installed update. This happens when the app gives React Native a bundle URL that it read once and something else reloads the app, or when the files of the update cannot be read at a start. ([#43])
 
 ### Works differently now
 

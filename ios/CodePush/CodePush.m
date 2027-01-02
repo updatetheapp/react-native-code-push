@@ -592,13 +592,49 @@ static NSString *const LatestRollbackCountKey = @"count";
 #endif
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
     NSDictionary *pendingUpdate = [preferences objectForKey:PendingUpdateKey];
-    if (pendingUpdate) {
+    // The bundle of the store also runs when the files of the update cannot be read now. Then the update does not start.
+    if (pendingUpdate && !isRunningBinaryVersion) {
         _isFirstRunAfterUpdate = YES;
-        if (!pendingUpdateStartIsRegistered && ![CodePush registerStartOfPendingUpdate]) {
-            [self loadBundle];
+        if (!pendingUpdateStartIsRegistered) {
+            if ([CodePush registerStartOfPendingUpdate]) {
+                [self undoStartIfAnotherUpdateRuns:pendingUpdate];
+            } else {
+                [self loadBundle];
+            }
         }
         pendingUpdateStartIsRegistered = NO;
     }
+}
+
+/*
+ * An app can give React Native a URL that it read once. Then a reload by someone else runs the old bundle again.
+ * The bundle manager is not there in init, and an update can crash before it is, so the start is registered first.
+ */
+- (void)undoStartIfAnotherUpdateRuns:(NSDictionary *)recordBeforeStart
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+        BOOL isStillTheSameUpdate = [pendingUpdate[PendingUpdateHashKey] isEqual:recordBeforeStart[PendingUpdateHashKey]];
+        if (self == currentModule && isStillTheSameUpdate && [self isRunningAnotherUpdate]) {
+            self->_isFirstRunAfterUpdate = NO;
+            pendingUpdateStartIsRegistered = NO;
+            [CodePush restorePendingUpdate:recordBeforeStart];
+        }
+    });
+}
+
+// NO when it is not known.
+- (BOOL)isRunningAnotherUpdate
+{
+    NSURL *runningBundleURL = self.bundleManager.bundleURL;
+    NSString *currentFolder = [CodePushPackage getCurrentPackageFolderPath:nil].stringByStandardizingPath;
+    if (!runningBundleURL.isFileURL || !currentFolder) {
+        return NO;
+    }
+    NSString *runningBundle = runningBundleURL.path.stringByStandardizingPath;
+    NSString *folderOfUpdates = currentFolder.stringByDeletingLastPathComponent;
+    return [runningBundle hasPrefix:[folderOfUpdates stringByAppendingString:@"/"]] &&
+           ![runningBundle hasPrefix:[currentFolder stringByAppendingString:@"/"]];
 }
 
 /*
@@ -1515,8 +1551,9 @@ RCT_EXPORT_METHOD(notifyApplicationReady:(RCTPromiseResolveBlock)resolve
     }
 
     // If the installed update waits for the next restart, the bundle before it calls this. It cannot
-    // confirm an update that did not run yet, because that would switch off the rollback for it.
-    if ([CodePush isPendingUpdate:nil]) {
+    // confirm an update that did not run yet, because that would switch off the rollback for it. The bundle of the
+    // store can never confirm an update.
+    if (isRunningBinaryVersion || [CodePush isPendingUpdate:nil]) {
         [CodePush hidePendingUpdate];
     } else {
         [CodePush removePendingUpdate];
