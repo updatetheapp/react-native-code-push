@@ -577,10 +577,13 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
     // Null when there is nothing to report.
     private WritableMap getReportOfRunningVersion() {
         if (mCodePush.didUpdate()) {
-            JSONObject currentPackage = mUpdateManager.getCurrentPackage();
-            return currentPackage == null
+            // The next update can be installed already. It did not run yet, so the one before still runs.
+            JSONObject runningPackage = mSettingsManager.isPendingUpdate(null)
+                    ? mUpdateManager.getPreviousPackage()
+                    : mUpdateManager.getCurrentPackage();
+            return runningPackage == null
                     ? null
-                    : mTelemetryManager.getUpdateReport(CodePushUtils.convertJsonObjectToWritable(currentPackage));
+                    : mTelemetryManager.getUpdateReport(CodePushUtils.convertJsonObjectToWritable(runningPackage));
         }
         if (mCodePush.isRunningBinaryVersion()) {
             return mTelemetryManager.getBinaryUpdateReport(mCodePush.getAppVersion());

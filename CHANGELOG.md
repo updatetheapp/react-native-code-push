@@ -15,6 +15,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - With `updateDialog`, the dialog was lost when Android closed the activity, for example after a change of the font size. From then on the app got no update until its process ended. Now the next activity shows the dialog again. ([#88])
 - An update that the phone refuses, for example because of its signature, was logged as "previously rolled back" and not reported. Now the log says why an update failed, and the next start reports a refused one to the server as a failed update, in the same form as a rollback. So the number of failed installs of a release can go up. New: `getFailedUpdate(packageHash)` tells the reason, and `clearFailedUpdate(packageHash)` lets an update come again that was not refused for its signature. ([#71])
 - An update could miss files when the system froze the app for more than one hour while it unpacked, and another process of the app started in that time. Now this is a failed download, and the next check tries again. ([#79])
+- After a reload without this library, an update that still waited for a restart was reported as installed. Now only the update that runs is reported. ([#44])
 
 ### Fixed on iOS
 

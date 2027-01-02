@@ -96,6 +96,43 @@ public class RollbackReportTest {
         return promise.value;
     }
 
+    // The app was reloaded without this library, so the old bundle runs again.
+    @Test
+    public void theOldBundleDoesNotReportTheUpdateThatWaits() throws IOException {
+        for (String hash : new String[]{"first", "second"}) {
+            app.download(hash);
+        }
+        app.install("first", CodePushInstallMode.ON_NEXT_RESTART, 0);
+        app.startAgain();
+        CodePush.getJSBundleFile();
+        app.module.notifyApplicationReady(new FakePromise().create());
+        ReadableMap report = statusReport();
+        assertEquals("first", report.getMap("package").getString("packageHash"));
+        app.module.recordStatusReported(report);
+        app.module.recordStatusReported(statusReport());
+        app.install("second", CodePushInstallMode.ON_NEXT_RESTART, 0);
+
+        assertNull(statusReport());
+        app.module.notifyApplicationReady(new FakePromise().create());
+        assertNull(statusReport());
+
+        app.startAgain();
+        CodePush.getJSBundleFile();
+        assertEquals("second", statusReport().getMap("package").getString("packageHash"));
+    }
+
+    @Test
+    public void theReportOfTheRunningUpdateIsNotLostWhenTheNextOneWaits() throws IOException {
+        app.download("first");
+        app.download("second");
+        app.install("first", CodePushInstallMode.ON_NEXT_RESTART, 0);
+        app.startAgain();
+        CodePush.getJSBundleFile();
+        app.install("second", CodePushInstallMode.ON_NEXT_RESTART, 0);
+
+        assertEquals("first", statusReport().getMap("package").getString("packageHash"));
+    }
+
     @Test
     public void theReportSurvivesTheEndOfTheProcess() {
         app.startAgain();
