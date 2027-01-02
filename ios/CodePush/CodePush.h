@@ -130,10 +130,23 @@ failCallback:(void (^)(NSError *err))failCallback;
 
 @end
 
+/*
+ * Why an update is on the list of failed updates. Android uses the same values. They are saved on the phone and JavaScript can read them, so they must not change.
+ */
+extern NSString *const CodePushFailureNoSignature;    // The app has a public key, and the update is not signed.
+extern NSString *const CodePushFailureWrongSignature; // The signature does not fit the key, or does not cover the bundle.
+extern NSString *const CodePushFailureWrongHash;      // The content is not the one that the server named.
+extern NSString *const CodePushFailureNotAPackage;    // The content cannot be used, for example there is no bundle in it.
+extern NSString *const CodePushFailureCrashed;       // It started, had a fatal JavaScript error and was rolled back.
+extern NSString *const CodePushFailureNoStart;       // It started and ended without a report and without such an error.
+
 @interface CodePushErrorUtils : NSObject
 
 + (NSError *)errorWithMessage:(NSString *)errorMessage;
++ (NSError *)errorWithMessage:(NSString *)errorMessage
+                failureReason:(NSString *)failureReason;
 + (BOOL)isCodePushError:(NSError *)error;
++ (NSString *)failureReasonOfError:(NSError *)error;
 
 @end
 
@@ -163,12 +176,34 @@ failCallback:(void (^)(NSError *err))failCallback;
    removePendingUpdate:(BOOL)removePendingUpdate
                  error:(NSError **)error;
 
-+ (void)rollbackPackage;
++ (BOOL)rollbackPackage;
++ (int)openErrorOfCurrentPackage;
 + (void)removeUnfinishedDownloads;
++ (void)removeUnusedPackages:(NSArray *)packageHashes;
 
 // The below methods are only used during tests.
 + (void)clearUpdates;
 + (void)downloadAndReplaceCurrentBundle:(NSString *)remoteBundleUrl;
+
+@end
+
+/*
+ * For a value in the user defaults that several threads read and change.
+ *
+ * An app can listen to the user defaults on the main queue. Then a write on another thread waits for the main thread. So
+ * no code of the library writes them while it holds a lock that the main thread can wait for, otherwise the app freezes.
+ */
+@interface CodePushPreferences : NSObject
+
++ (id)objectForKey:(NSString *)key;
+
+/*
+ * The block gets the newest value and returns the new one. It runs inside a lock, so it must not write the user defaults
+ * and not call code of the app. The write comes after the lock, and is done when this method returns. If the block
+ * returns the same object, nothing is written.
+ */
++ (void)changeObjectForKey:(NSString *)key
+                        by:(id (^)(id value))change;
 
 @end
 
@@ -218,6 +253,7 @@ failCallback:(void (^)(NSError *err))failCallback;
 
 // The hash that the CLI and the server compute for a release with more than one file.
 + (NSString *)computeHashForFolder:(NSString *)folderPath
+                      expectedHash:(NSString *)expectedHash
                              error:(NSError **)error;
 
 + (NSString *)computeHashForData:(NSData *)inputData;

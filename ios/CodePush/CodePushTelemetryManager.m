@@ -83,13 +83,12 @@ static NSMutableSet<NSString *> *rollbackReportsOnTheWay;
         return;
     }
 
-    @synchronized (self) {
-        NSMutableArray *packages = [self unreportedRollbacksWithout:packageHash];
-        [packages addObject:[CodePushPackage removeNullFields:failedPackage]];
-        [self saveUnreportedRollbacks:packages];
-        [self setLastRollbackReportFailed:NO];
-        [rollbackReportsOnTheWay removeObject:packageHash];
-    }
+    NSDictionary *package = [CodePushPackage removeNullFields:failedPackage];
+    [CodePushPreferences changeObjectForKey:UnreportedRollbacksKey by:^id(NSArray *packages) {
+        return [[self packages:packages without:packageHash] arrayByAddingObject:package];
+    }];
+    [self setLastRollbackReportFailed:NO];
+    [self reportIsNotOnTheWay:packageHash];
 }
 
 + (BOOL)didLastRollbackReportFail
@@ -110,22 +109,24 @@ static NSMutableSet<NSString *> *rollbackReportsOnTheWay;
  */
 + (NSDictionary *)getSavedRollbackReport
 {
+    NSDictionary *nextPackage;
     @synchronized (self) {
-        for (NSDictionary *package in [self unreportedRollbacksWithout:nil]) {
+        for (NSDictionary *package in [CodePushPreferences objectForKey:UnreportedRollbacksKey]) {
             NSString *packageHash = package[PackageHashKey];
             if (![rollbackReportsOnTheWay containsObject:packageHash]) {
                 rollbackReportsOnTheWay = rollbackReportsOnTheWay ?: [NSMutableSet set];
                 [rollbackReportsOnTheWay addObject:packageHash];
-                return [self getRollbackReport:package];
+                nextPackage = package;
+                break;
             }
         }
     }
-    return nil;
+    return nextPackage ? [self getRollbackReport:nextPackage] : nil;
 }
 
 + (BOOL)hasSavedRollbackReport:(NSString *)packageHash
 {
-    for (NSDictionary *package in [self unreportedRollbacksWithout:nil]) {
+    for (NSDictionary *package in [CodePushPreferences objectForKey:UnreportedRollbacksKey]) {
         if ([package[PackageHashKey] isEqualToString:packageHash]) {
             return YES;
         }
@@ -175,10 +176,11 @@ static NSMutableSet<NSString *> *rollbackReportsOnTheWay;
     if ([DeploymentFailed isEqualToString:statusReport[StatusKey]]) {
         NSString *packageHash = statusReport[PackageKey][PackageHashKey];
         if (packageHash) {
-            @synchronized (self) {
-                [self saveUnreportedRollbacks:[self unreportedRollbacksWithout:packageHash]];
-                [rollbackReportsOnTheWay removeObject:packageHash];
-            }
+            [CodePushPreferences changeObjectForKey:UnreportedRollbacksKey by:^id(NSArray *packages) {
+                NSArray *otherPackages = [self packages:packages without:packageHash];
+                return otherPackages.count > 0 ? otherPackages : nil;
+            }];
+            [self reportIsNotOnTheWay:packageHash];
         }
         return;
     }
@@ -195,14 +197,16 @@ static NSMutableSet<NSString *> *rollbackReportsOnTheWay;
 {
     NSString *packageHash = statusReport[PackageKey][PackageHashKey];
     if (packageHash && [DeploymentFailed isEqualToString:statusReport[StatusKey]]) {
+        BOOL isOnTheWay;
         @synchronized (self) {
-            if ([rollbackReportsOnTheWay containsObject:packageHash]) {
-                // It is still saved, so it only has to be sent again, after the other rollbacks.
-                [self moveUnreportedRollbackToTheEnd:packageHash];
-                [self setLastRollbackReportFailed:YES];
-                [rollbackReportsOnTheWay removeObject:packageHash];
-                return;
-            }
+            isOnTheWay = [rollbackReportsOnTheWay containsObject:packageHash];
+        }
+        if (isOnTheWay) {
+            // It is still saved, so it only has to be sent again, after the other rollbacks.
+            [self moveUnreportedRollbackToTheEnd:packageHash];
+            [self setLastRollbackReportFailed:YES];
+            [self reportIsNotOnTheWay:packageHash];
+            return;
         }
     }
     [self setLastRollbackReportFailed:NO];
@@ -214,33 +218,33 @@ static NSMutableSet<NSString *> *rollbackReportsOnTheWay;
 
 #pragma mark - private methods
 
-+ (NSMutableArray<NSDictionary *> *)unreportedRollbacksWithout:(NSString *)packageHash
++ (void)reportIsNotOnTheWay:(NSString *)packageHash
 {
-    NSMutableArray *packages = [NSMutableArray array];
-    for (NSDictionary *package in [[NSUserDefaults standardUserDefaults] arrayForKey:UnreportedRollbacksKey]) {
+    @synchronized (self) {
+        [rollbackReportsOnTheWay removeObject:packageHash];
+    }
+}
+
++ (NSArray<NSDictionary *> *)packages:(NSArray<NSDictionary *> *)packages
+                              without:(NSString *)packageHash
+{
+    NSMutableArray *otherPackages = [NSMutableArray array];
+    for (NSDictionary *package in packages) {
         if (![package[PackageHashKey] isEqualToString:packageHash]) {
-            [packages addObject:package];
+            [otherPackages addObject:package];
         }
     }
-    return packages;
+    return otherPackages;
 }
 
 + (void)moveUnreportedRollbackToTheEnd:(NSString *)packageHash
 {
-    NSMutableArray *packages = [self unreportedRollbacksWithout:packageHash];
-    for (NSDictionary *package in [self unreportedRollbacksWithout:nil]) {
-        if ([package[PackageHashKey] isEqualToString:packageHash]) {
-            [packages addObject:package];
-        }
-    }
-    [self saveUnreportedRollbacks:packages];
-}
-
-+ (void)saveUnreportedRollbacks:(NSArray<NSDictionary *> *)packages
-{
-    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-    [preferences setObject:packages.count > 0 ? packages : nil forKey:UnreportedRollbacksKey];
-    [preferences synchronize];
+    [CodePushPreferences changeObjectForKey:UnreportedRollbacksKey by:^id(NSArray *packages) {
+        NSArray *otherPackages = [self packages:packages without:packageHash];
+        NSMutableArray *movedPackages = [NSMutableArray arrayWithArray:packages];
+        [movedPackages removeObjectsInArray:otherPackages];
+        return packages ? [otherPackages arrayByAddingObjectsFromArray:movedPackages] : nil;
+    }];
 }
 
 + (void)clearRetryStatusReport
