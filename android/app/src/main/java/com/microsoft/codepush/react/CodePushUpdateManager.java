@@ -37,6 +37,10 @@ public class CodePushUpdateManager {
     // folder without a write for this long.
     private static final long UNUSED_AFTER_MILLIS = 60 * 60 * 1000L;
 
+    // In the working folder of a running download. Without it another process removed the folder, and what is in
+    // there now came later and is not the whole update.
+    private static final String IN_USE_FILE_NAME = "in-use";
+
     // The working folders of the downloads in this process. Static, because there can be more than one instance.
     private static final Set<String> sWorkingFolders = Collections.synchronizedSet(new HashSet<String>());
 
@@ -235,6 +239,7 @@ public class CodePushUpdateManager {
 
         File workingFolder = createWorkingFolder();
         try {
+            new File(workingFolder, IN_USE_FILE_NAME).createNewFile();
             downloadAndCheckPackage(updatePackage, expectedBundleFileName, progressCallback, stringPublicKey, workingFolder);
         } catch (IOException | RuntimeException e) {
             // Nothing of an update that was not verified may stay on the disk.
@@ -261,7 +266,10 @@ public class CodePushUpdateManager {
     }
 
     private void deleteWorkingFolder(File folder) {
-        FileUtils.deleteFileOrFolderSilently(folder);
+        // First away with one call, because a process that the system froze for a long time can go on right now and
+        // put the folder in the place of an update.
+        File unused = new File(folder.getPath() + ".unused");
+        FileUtils.deleteFileOrFolderSilently(folder.renameTo(unused) ? unused : folder);
         sWorkingFolders.remove(folder.getPath());
         // Only works when no other download has a folder in it.
         new File(getUnzippedFolderPath()).delete();
@@ -306,6 +314,12 @@ public class CodePushUpdateManager {
     private void replaceUpdateFolder(File workingFolder, String folderPath) throws IOException {
         File newFolder = new File(workingFolder, "update");
         File folder = new File(folderPath);
+        File inUse = new File(workingFolder, IN_USE_FILE_NAME);
+        if (!inUse.exists()) {
+            throw new IOException("Another process removed the files of the download " + workingFolder);
+        }
+        // The next lines need the folder a moment longer.
+        inUse.setLastModified(System.currentTimeMillis());
         synchronized (sReplaceLock) {
             // More than one try, because another process has another lock. Its update is complete too.
             for (int i = 0; i < 10; i++) {
