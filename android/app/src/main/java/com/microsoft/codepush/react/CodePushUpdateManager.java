@@ -367,6 +367,11 @@ public class CodePushUpdateManager {
         String downloadUrlString = updatePackage.optString(CodePushConstants.DOWNLOAD_URL_KEY, null);
         HttpURLConnection connection = null;
         BufferedInputStream bin = null;
+    // Some file stores put an access token there, and apps send the errors of a download to their error service.
+    private static String withoutParameters(String url) {
+        return url == null ? null : url.replaceFirst("(?s)[?#].*", "");
+    }
+
         FileOutputStream fos = null;
         BufferedOutputStream bout = null;
         File downloadFile = null;
@@ -391,10 +396,10 @@ public class CodePushUpdateManager {
             connection.setConnectTimeout(mDownloadTimeoutMillis);
             connection.setReadTimeout(mDownloadTimeoutMillis);
             connection.setRequestProperty("Accept-Encoding", "identity");
-            bin = new BufferedInputStream(connection.getInputStream());
-            // For example a redirect from https to http, which is not followed, or a part of the file.
+            // For example a redirect from https to http, which is not followed, or a part of the file. Before the
+            // stream, because its error for a status like 404 has the whole address.
             if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) {
-                throw new IOException("Received status " + connection.getResponseCode() + " from " + downloadUrlString);
+                throw new IOException("Received status " + connection.getResponseCode() + " from " + withoutParameters(downloadUrlString));
             }
 
             long totalBytes = connection.getContentLength();
@@ -407,6 +412,7 @@ public class CodePushUpdateManager {
             byte[] header = new byte[4];
 
             int numBytesRead = 0;
+            bin = new BufferedInputStream(connection.getInputStream());
             while ((numBytesRead = bin.read(data, 0, CodePushConstants.DOWNLOAD_BUFFER_SIZE)) >= 0) {
                 if (receivedBytes < 4) {
                     for (int i = 0; i < numBytesRead; i++) {
@@ -431,11 +437,12 @@ public class CodePushUpdateManager {
 
             isZip = ByteBuffer.wrap(header).getInt() == 0x504b0304;
             isLengthUnknown = totalBytes < 0;
-            if (isLengthUnknown && receivedBytes < header.length) {
+            // Nothing at all is never an update, also when the server says so.
+            if (receivedBytes == 0 || (isLengthUnknown && receivedBytes < header.length)) {
                 throw new IOException("The download ended after " + receivedBytes + " bytes.");
             }
         } catch (MalformedURLException e) {
-            throw new CodePushMalformedDataException(downloadUrlString, e);
+            throw new CodePushMalformedDataException(withoutParameters(downloadUrlString), e);
         } finally {
             try {
                 if (bout != null) bout.close();
@@ -449,7 +456,7 @@ public class CodePushUpdateManager {
 
         // Before the check of the signature, because that one blocks the update.
         if (!isZip && isWebPage(downloadFile)) {
-            throw new IOException("Received a web page and not an update from " + downloadUrlString);
+            throw new IOException("Received a web page and not an update from " + withoutParameters(downloadUrlString));
         }
 
         if (isZip) {
@@ -511,6 +518,9 @@ public class CodePushUpdateManager {
 
                 String signaturePath = CodePushUpdateUtils.getSignatureFilePath(newUpdateFolderPath);
                 boolean isSignatureAppearedInBundle = FileUtils.fileAtPathExists(signaturePath);
+            } else if (new File(newUpdateFolderPath, relativeBundlePath).length() == 0) {
+                // The start would take it for a file that the phone lost, and the update would come again and again.
+                throw new CodePushInvalidUpdateException("Update is invalid - The JS bundle file \"" + relativeBundlePath + "\" is empty.");
 
                 if (isSignatureVerificationEnabled) {
                     if (isSignatureAppearedInBundle) {
