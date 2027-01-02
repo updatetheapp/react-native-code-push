@@ -279,10 +279,14 @@ public class CodePush implements ReactPackage {
         String packageFilePath = null;
         try {
             // At most two: the current update and the one before.
-            for (int i = 0; i < 2 && mUpdateManager.isCurrentBundleMissing(assetsBundleFileName); i++) {
-                leaveUpdateWithoutBundle();
+            String currentHash = mUpdateManager.getCurrentPackageHash();
+            boolean isMissing = mUpdateManager.isBundleMissing(currentHash, assetsBundleFileName);
+            for (int i = 0; i < 2 && isMissing; i++) {
+                leaveUpdateWithoutBundle(currentHash);
+                currentHash = mUpdateManager.getCurrentPackageHash();
+                isMissing = mUpdateManager.isBundleMissing(currentHash, assetsBundleFileName);
             }
-            if (!mUpdateManager.isCurrentBundleMissing(assetsBundleFileName)) {
+            if (!isMissing) {
                 packageFilePath = mUpdateManager.getCurrentPackageBundlePath(this.mAssetsBundleFileName);
             }
         } catch (CodePushMalformedDataException e) {
@@ -318,14 +322,13 @@ public class CodePush implements ReactPackage {
 
     // React Native stops the app when the file is not there, at each start. The update is not blocked, so the
     // phone can download it again.
-    private void leaveUpdateWithoutBundle() {
+    private void leaveUpdateWithoutBundle(String packageHash) {
         mDidUpdate = false;
         if (!isStorageUnlocked()) {
             CodePushUtils.log("The bundle of the update cannot be read before the phone is unlocked.");
             return;
         }
 
-        String packageHash = mUpdateManager.getCurrentPackageHash();
         CodePushUtils.log("The bundle of the update " + packageHash + " is missing, going back to the version before.");
         sUpdatesWithoutBundle.add(packageHash);
         JSONObject pendingUpdate = mSettingsManager.getPendingUpdate();
@@ -333,7 +336,7 @@ public class CodePush implements ReactPackage {
             mSettingsManager.removePendingUpdate();
         }
         try {
-            mUpdateManager.rollbackPackage();
+            mUpdateManager.rollbackPackage(packageHash);
         } catch (CodePushUnknownException e) {
             // No free space. The folder of the update is deleted, so the version in the app runs.
             CodePushUtils.log(e);
@@ -377,8 +380,10 @@ public class CodePush implements ReactPackage {
             // After the mark, because that can roll back an update that is not confirmed, and delete its files.
             restart.run(getJSBundleFileInternal(mAssetsBundleFileName));
         } catch (Exception e) {
-            // Nothing restarted. Marked as loading, a good update would look broken at the next start.
-            if (waitingUpdate != null) {
+            // Nothing restarted. Marked as loading, a good update would look broken at the next start. An update that
+            // is not the current one any more lost its bundle, and must not look like one that waits.
+            if (waitingUpdate != null && waitingUpdate.optString(CodePushConstants.PENDING_UPDATE_HASH_KEY)
+                    .equals(mUpdateManager.getCurrentPackageHash())) {
                 mSettingsManager.savePendingUpdate(waitingUpdate);
                 mDidUpdate = didUpdate;
             }
@@ -416,12 +421,12 @@ public class CodePush implements ReactPackage {
                     }
                 }
 
-                if (mUpdateManager.isCurrentBundleMissing(mAssetsBundleFileName)) {
-                    leaveUpdateWithoutBundle();
+                if (mUpdateManager.isBundleMissing(currentHash, mAssetsBundleFileName)) {
+                    leaveUpdateWithoutBundle(currentHash);
                     return;
                 }
 
-                packageMetadata = this.mUpdateManager.getCurrentPackage();
+                packageMetadata = mUpdateManager.getPackage(currentHash);
             } catch (CodePushMalformedDataException e) {
                 // We need to recover the app in case 'codepush.json' is corrupted
                 CodePushUtils.log(e);
@@ -442,6 +447,7 @@ public class CodePush implements ReactPackage {
             }
 
             try {
+                String pendingHash = pendingUpdate.getString(CodePushConstants.PENDING_UPDATE_HASH_KEY);
                 boolean updateIsLoading = pendingUpdate.getBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY);
                 ProcessExit.Cause lastEnd = !updateIsLoading ? null
                         : ProcessExit.getCause(mContext, pendingUpdate.optInt(CodePushConstants.PENDING_UPDATE_PROCESS_ID_KEY));
@@ -453,7 +459,7 @@ public class CodePush implements ReactPackage {
                     // Therefore, deduce that it is a broken update and rollback.
                     CodePushUtils.log("Update did not finish loading the last time, rolling back to a previous version.");
                     sNeedToReportRollback = true;
-                    rollbackPackage(lastEnd == ProcessExit.Cause.CRASH
+                    rollbackPackage(packageMetadata, pendingHash, lastEnd == ProcessExit.Cause.CRASH
                             ? CodePushConstants.FAILED_REASON_CRASHED
                             : CodePushConstants.FAILED_REASON_NO_START);
                 } else {
@@ -463,7 +469,7 @@ public class CodePush implements ReactPackage {
 
                     // Mark that we tried to initialize the new update, so that if it crashes,
                     // we will know that we need to rollback when the app next starts.
-                    mSettingsManager.savePendingUpdate(pendingUpdate.getString(CodePushConstants.PENDING_UPDATE_HASH_KEY),
+                    mSettingsManager.savePendingUpdate(pendingHash,
                             /* isLoading */true);
                     // After a restart in the running app no event of the activity comes. Without the observer
                     // no event comes at all.
@@ -532,14 +538,13 @@ public class CodePush implements ReactPackage {
         sAppVersion = appVersionOverride;
     }
 
-    private void rollbackPackage(String reason) {
-        JSONObject failedPackage = mUpdateManager.getCurrentPackage();
+    private void rollbackPackage(JSONObject failedPackage, String failedHash, String reason) {
         mSettingsManager.saveFailedUpdate(failedPackage, reason);
         mTelemetryManager.saveUnreportedRollback(failedPackage);
         // Here and not with the report, which can come late, more than once or never.
         mSettingsManager.setLatestRollbackInfo(failedPackage.optString(CodePushConstants.PACKAGE_HASH_KEY));
         try {
-            mUpdateManager.rollbackPackage();
+            mUpdateManager.rollbackPackage(failedHash);
         } catch (CodePushUnknownException e) {
             // No free space. The broken update is deleted, so the version in the app runs.
             CodePushUtils.log(e);
