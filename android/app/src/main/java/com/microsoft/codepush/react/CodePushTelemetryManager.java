@@ -113,7 +113,9 @@ public class CodePushTelemetryManager {
         failure.putString("reason", reason == null ? CodePushConstants.FAILED_REASON_CRASHED : reason);
         if (error != null) {
             for (String key : new String[]{UpdateErrors.NAME_KEY, UpdateErrors.MESSAGE_KEY, UpdateErrors.STACK_KEY}) {
-                failure.putString(key, error.optString(key));
+                if (error.has(key)) {
+                    failure.putString(key, error.optString(key));
+                }
             }
         }
         reportMap.putMap("failure", failure);

@@ -206,7 +206,10 @@ class UpdateErrors {
             error.put(NAME_KEY, cut(name, MAX_MESSAGE_LENGTH));
             // On some paths React Native names the bundle with its folder.
             error.put(MESSAGE_KEY, cut(FOLDERS_OF_BUNDLE.matcher(message).replaceAll(""), MAX_MESSAGE_LENGTH));
-            error.put(STACK_KEY, cut(formatStack(stack, bundleFileName), MAX_STACK_LENGTH));
+            // What is not known is left out.
+            if (!stack.isEmpty()) {
+                error.put(STACK_KEY, cut(formatStack(stack, bundleFileName), MAX_STACK_LENGTH));
+            }
             error.put(TIME_KEY, System.currentTimeMillis());
             errors.put(packageHash, error);
             saveAll(errors);

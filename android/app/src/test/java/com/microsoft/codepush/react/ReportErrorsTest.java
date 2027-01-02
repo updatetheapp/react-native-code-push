@@ -233,7 +233,11 @@ public class ReportErrorsTest {
 
         assertEquals("Error", savedError("broken").getString("name"));
         assertEquals("it broke: badly", savedError("broken").getString("message"));
-        assertEquals("", savedError("broken").getString("stack"));
+        assertFalse(savedError("broken").has("stack"));
+
+        startAgain();
+        // What is not known is left out, as on iOS.
+        assertFailure(statusReport(), "reason", "crashed", "name", "Error", "message", "it broke: badly");
     }
 
     @Test
