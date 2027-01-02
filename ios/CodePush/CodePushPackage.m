@@ -44,6 +44,7 @@ static NSString *const NewUpdateFolderName = @"update";
 // In the folder of a running download. Without it someone removed the folder, and what is in there now came later and
 // is not the whole update.
 static NSString *const InUseFileName = @"in-use";
+static NSString *const InstalledVersionChanged = @"The installed version changed during the download, so the changed files do not fit to it.";
 static NSString *const RelativeBundlePathKey = @"bundlePath";
 static NSString *const StatusFile = @"codepush.json";
 static NSString *const UpdateBundleFileName = @"app.jsbundle";
@@ -234,6 +235,9 @@ static NSString *const UnzippedFolderName = @"unzipped";
                              }
                              // Also when the update was refused. Only the full update can say that the update itself is wrong.
                              [patch failed:err];
+                             if ([err.localizedDescription isEqualToString:InstalledVersionChanged]) {
+                                 return failCallback(err);
+                             }
                              NSError *error = nil;
                              if (![self emptyDownloadFolder:downloadFolderPath error:&error]) {
                                  return failCallback(error);
@@ -388,7 +392,7 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                                 // Not a CodePush error, because the update is good and can install later.
                                                                 failCallback([NSError errorWithDomain:NSCocoaErrorDomain
                                                                                                  code:NSFileReadUnknownError
-                                                                                             userInfo:@{ NSLocalizedDescriptionKey: @"The installed version changed during the download, so the changed files do not fit to it." }]);
+                                                                                             userInfo:@{ NSLocalizedDescriptionKey: InstalledVersionChanged }]);
                                                                 return;
                                                             }
 

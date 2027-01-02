@@ -422,7 +422,9 @@ static NSError *downloadDuring(dispatch_block_t change, Try try, BOOL isDiff)
         newFiles = with(update(@"installed-2"), @{ @"CodePush/assets/old.png": @"old" });
         newHash = hashOf(newFiles);
         fullAnswer = @[zip(@{ Bundle: @"installed-2", @"hotcodepush.json": @"{\"deletedFiles\":[]}" })];
-        patchAnswer = @[patchZip(newFiles, goodPatch())];
+        NSMutableDictionary *changed = [with(newFiles, @{ @"hotcodepush.json": @"{\"deletedFiles\":[]}" }) mutableCopy];
+        changed[@"CodePush/assets/old.png"] = nil;
+        patchAnswer = @[patchZip(changed, goodPatch())];
     }
     // A real app has its assets next to its bundle.
     [NSFileManager.defaultManager createDirectoryAtPath:[CodePush bundleAssetsPath] withIntermediateDirectories:YES attributes:nil error:nil];
@@ -480,6 +482,15 @@ TEST(anotherUpdateIsInstalledDuringTheTry)
 TEST(rollbackDuringTheTry)
 {
     checkBaseThatChanges(@"rollback", ^{ call(^{ [CodePush rollbackPackage]; }); });
+}
+
+// The full update would have the changed files for the old version too. The same as on Android.
+TEST(patchThatFindsAnotherInstalledVersionEndsTheDownload)
+{
+    checkIsAnOrdinaryError(@"install", downloadDuring(^{ install(@"other", CodePushInstallModeOnNextRestart); }, PatchIsGood, YES));
+    checkRequests(@"install", @[@"/held"]);
+    NSString *record = [NSString stringWithContentsOfFile:[patchRecordFolder() stringByAppendingPathComponent:@"bundle-patch-tried"] encoding:NSUTF8StringEncoding error:nil];
+    CHECK([record isEqualToString:[newHash stringByAppendingString:@"\nupdate_failed"]], @"%@", record);
 }
 
 static void checkNothingIsLeft(NSString *name)
