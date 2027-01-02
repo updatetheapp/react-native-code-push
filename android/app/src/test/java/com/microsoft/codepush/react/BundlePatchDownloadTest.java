@@ -405,6 +405,40 @@ public class BundlePatchDownloadTest {
     }
 
     @Test
+    public void aPatchThatRunsOutOfMemoryEndsInTheFullUpdate() throws Exception {
+        boolean[] hasFailed = {false};
+        // Without a length the first event comes during the download.
+        patchAnswer = new String(patchAnswer, "ISO-8859-1").replaceFirst("Content-Length: \\d+\r\n", "").getBytes("ISO-8859-1");
+
+        String result = app.manager.downloadPackage(CodePushUtils.convertReadableToJsonObject(update(patches("installed"))), NAME, progress -> {
+            if (!hasFailed[0]) {
+                hasFailed[0] = true;
+                throw new StackOverflowError();
+            }
+        }, null);
+
+        assertTrue(hasFailed[0]);
+        assertEquals("download_failed", result);
+        assertRequests("/patch", "/full");
+        assertEquals("installed-2", new String(Files.readAllBytes(new File(codePush(), hash + "/" + BUNDLE).toPath())));
+        assertNoLeftovers();
+    }
+
+    @Test
+    public void aDownloadThatRunsOutOfMemoryLeavesNothing() throws Exception {
+        for (boolean hasList : new boolean[]{false, true}) {
+            startFresh(false);
+            assertThrows(StackOverflowError.class, () -> app.manager.downloadPackage(
+                    CodePushUtils.convertReadableToJsonObject(update(hasList ? patches("other") : null)), NAME, progress -> {
+                        throw new StackOverflowError();
+                    }, null));
+
+            assertFalse(new File(codePush(), hash).exists());
+            assertNoLeftovers();
+        }
+    }
+
+    @Test
     public void afterAProcessThatEndedInTheTryTheFullUpdateIsLoaded() throws Exception {
         JSONObject update = CodePushUtils.convertReadableToJsonObject(update(patches("installed")));
         assertThrows(ProcessDied.class, () -> app.manager.downloadPackage(update, NAME, progress -> {
