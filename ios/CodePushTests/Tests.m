@@ -2574,6 +2574,49 @@ TEST(updateThatLosesItsBundleAgainRestartsOnlyOnce)
     CHECK(!installError(@"other"), @"Another update cannot be installed");
 }
 
+#pragma mark - The same update as the current and the previous one
+
+// B waits, the server goes back to A, and then C is released. All before a restart.
+TEST(runningUpdateStaysWhenItReplacedAWaitingOne)
+{
+    runUpdate(@"a");
+    install(@"b", CodePushInstallModeOnNextRestart);
+    install(@"a", CodePushInstallModeOnNextRestart);
+    install(@"c", CodePushInstallModeOnNextRestart);
+    CHECK(exists(@"a/app.jsbundle"), @"The running update was deleted");
+}
+
+// The same, but A starts again and is confirmed before C comes.
+TEST(runningUpdateStaysAfterARestartToo)
+{
+    runUpdate(@"a");
+    install(@"b", CodePushInstallModeOnNextRestart);
+    install(@"a", CodePushInstallModeOnNextRestart);
+    restart(NO);
+    confirm();
+    install(@"c", CodePushInstallModeOnNextRestart);
+    CHECK(exists(@"a/app.jsbundle"), @"The running update was deleted");
+}
+
+TEST(rollbackKeepsTheVersionBeforeWhenItIsTheSame)
+{
+    runUpdate(@"a");
+    install(@"b", CodePushInstallModeOnNextRestart);
+    install(@"a", CodePushInstallModeOnNextRestart);
+    call(^{ [CodePush rollbackPackage]; });
+    CHECK([runningBundle() isEqualToString:@"a"], @"%@ runs", runningBundle());
+}
+
+TEST(crashOfTheNextUpdateGoesBackToTheRunningOne)
+{
+    runUpdate(@"a");
+    for (NSString *hash in @[@"b", @"a", @"c", @"d"]) {
+        install(hash, CodePushInstallModeOnNextRestart);
+    }
+    call(^{ [CodePush rollbackPackage]; });
+    CHECK([runningBundle() isEqualToString:@"a"], @"%@ runs", runningBundle());
+}
+
 #pragma mark - Program
 
 int main(int argc, char **argv)

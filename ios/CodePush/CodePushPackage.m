@@ -808,7 +808,9 @@ static NSString *const UnzippedFolderName = @"unzipped";
     }
 
     // Only now, because the update above fails without free space, and then the old state stays valid.
-    if (unusedPackageHash && ![unusedPackageHash isEqualToString:packageHash]) {
+    // After "A, B, back to A" before a restart, A is the current and the previous package.
+    if (unusedPackageHash && ![unusedPackageHash isEqualToString:packageHash] &&
+        ![unusedPackageHash isEqualToString:info[@"previousPackage"]]) {
         // Error in deleting old package will not cause the entire operation to fail.
         NSError *deleteError;
         [[NSFileManager defaultManager] removeItemAtPath:[self getPackageFolderPath:unusedPackageHash]
@@ -859,13 +861,15 @@ static NSString *const UnzippedFolderName = @"unzipped";
         return NO;
     }
     
-    NSError *deleteError;
-    BOOL result = [[NSFileManager defaultManager] removeItemAtPath:currentPackageFolderPath
-                                               error:&deleteError];
-    if (!result) {
-        CPLog(@"Error deleting current package contents at %@ error %@", currentPackageFolderPath, deleteError);
+    if (![info[@"currentPackage"] isEqualToString:info[@"previousPackage"]]) {
+        NSError *deleteError;
+        BOOL result = [[NSFileManager defaultManager] removeItemAtPath:currentPackageFolderPath
+                                                   error:&deleteError];
+        if (!result) {
+            CPLog(@"Error deleting current package contents at %@ error %@", currentPackageFolderPath, deleteError);
+        }
     }
-    
+
     [info setValue:info[@"previousPackage"] forKey:@"currentPackage"];
     [info removeObjectForKey:@"previousPackage"];
     
