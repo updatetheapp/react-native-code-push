@@ -85,7 +85,8 @@ function getText(url, headers, abortController) {
 function decodeUtf8(buffer) {
   const bytes = Array.from(new Uint8Array(buffer), (byte) => "%" + byte.toString(16).padStart(2, "0"));
   try {
-    return decodeURIComponent(bytes.join(""));
+    // The native text() of fetch drops a byte order mark too. JSON.parse fails with it.
+    return decodeURIComponent(bytes.join("")).replace(/^\uFEFF/, "");
   } catch (e) {
     return ""; // Not UTF-8. fetch has no text then either.
   }

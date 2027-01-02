@@ -75,6 +75,14 @@ test("iOS: the update check is read as UTF-8, also when the server names another
   assert.deepStrictEqual({ ...result.response }, { statusCode: 200, body });
 });
 
+test("iOS: a byte order mark at the start of the update check is dropped", async () => {
+  const { calls, globals } = reactNative();
+  const result = request("ios", GET, globals);
+  calls.requests[0].answer(200, "\uFEFF{}");
+  await result.done;
+  assert.deepStrictEqual({ ...result.response }, { statusCode: 200, body: "{}" });
+});
+
 test("iOS: a refusal that is not UTF-8 keeps its status", async () => {
   const { calls, globals } = reactNative();
   const result = request("ios", GET, globals);
