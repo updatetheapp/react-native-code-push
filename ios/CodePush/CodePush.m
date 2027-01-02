@@ -100,6 +100,9 @@ static BOOL contentDidAppear = NO;
 // So long a restart waits for the first content.
 static const NSTimeInterval MaxWaitForFirstScreen = 5;
 
+// After a fatal error most apps end. One that is still there after this time stays open.
+static const NSTimeInterval WaitForEndAfterFatalError = 1;
+
 // After a reload, React Native can keep the old module for some time. It must not restart the new one.
 static __weak CodePush *currentModule;
 
@@ -673,6 +676,27 @@ static NSString *const LatestRollbackCountKey = @"count";
     pendingUpdate[PendingUpdateHasFatalErrorKey] = @YES;
     [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
     [preferences synchronize];
+
+    // Not at once: an app that ends in the middle of a rollback could lose the version before.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(WaitForEndAfterFatalError * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self leaveUpdateWithFatalError];
+    });
+}
+
+/*
+ * The app is still open and shows nothing, and only the user could end it. So this does what the next start of
+ * the app would do. With content on the screen the user can go on, and the next start goes back.
+ */
++ (void)leaveUpdateWithFatalError
+{
+    NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+    if (contentDidAppear || ![pendingUpdate[PendingUpdateHasFatalErrorKey] boolValue] || [self registerStartOfPendingUpdate]) {
+        return;
+    }
+
+    // Without a module, React Native asks the app for the URL.
+    currentModule.bundleManager.bundleURL = [self bundleURL];
+    RCTTriggerReloadCommandListeners(@"react-native-code-push: The update had a fatal error");
 }
 
 /*

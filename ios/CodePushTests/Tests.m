@@ -795,6 +795,14 @@ TEST(updateThatCrashesAfterARestartOnTheScreenIsRolledBackAtOnce)
     CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
 }
 
+// The next launch, up to the moment when the JavaScript runs but the first screen is not there.
+static void startWithoutContent(RCTBridge *bridge)
+{
+    [CodePush bundleURL];
+    startModule();
+    module.bridge = bridge;
+}
+
 #pragma mark - Starts without a report
 
 // Launch 0 installs the update. The user leaves the app and closes it in launch 1 and in those after it.
@@ -887,6 +895,78 @@ TEST(fatalErrorOfTheVersionBeforeDoesNotCount)
     }
     CHECK([runningBundle() isEqualToString:@"waiting"], @"Runs %@", runningBundle());
     CHECK(pendingUpdate() && !pendingUpdate()[@"hasFatalError"], @"Pending: %@", pendingUpdate());
+}
+
+#pragma mark - Fatal error in an app that stays open
+
+static const NSTimeInterval MoreThanTheWaitForACrash = 1.3;
+
+// Launch 1 runs "first", which reported ready. Launch 2 is the first start of "broken".
+static void startBrokenUpdateInLaunch2(void)
+{
+    if (launchNumber() == 0) {
+        install(@"first", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        confirm();
+        install(@"broken", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    [CodePush bundleURL]; // The content that every test starts with is gone.
+}
+
+static NSDictionary *nextReport(void);
+
+TEST(fatalErrorBeforeTheFirstScreenLoadsTheVersionBefore)
+{
+    startBrokenUpdateInLaunch2();
+    failInJavaScript(RCTLogLevelFatal);
+    failInJavaScript(RCTLogLevelFatal); // React Native can log the same error twice.
+    CHECK(reloads == 0, @"Did not wait for the end of the app");
+    pass(MoreThanTheWaitForACrash);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"first"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
+    NSDictionary *report = nextReport();
+    CHECK([report[@"status"] isEqualToString:@"DeploymentFailed"], @"Report: %@", report);
+}
+
+TEST(fatalErrorAfterTheFirstScreenDoesNotReload)
+{
+    startBrokenUpdateInLaunch2();
+    showContent();
+    failInJavaScript(RCTLogLevelFatal);
+    pass(MoreThanTheWaitForACrash);
+    CHECK(reloads == 0, @"%d restarts", reloads);
+}
+
+TEST(fatalErrorAfterTheReportDoesNotReload)
+{
+    startBrokenUpdateInLaunch2();
+    confirm();
+    failInJavaScript(RCTLogLevelFatal);
+    pass(MoreThanTheWaitForACrash);
+    CHECK(reloads == 0, @"%d restarts", reloads);
+    CHECK(![CodePush isFailedHash:@"broken"], @"The update is on the failed list");
+}
+
+TEST(reportAfterAFatalErrorKeepsTheUpdate)
+{
+    startBrokenUpdateInLaunch2();
+    failInJavaScript(RCTLogLevelFatal);
+    confirm();
+    pass(MoreThanTheWaitForACrash);
+    CHECK(reloads == 0, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"broken"], @"Runs %@", runningBundle());
+}
+
+TEST(fatalErrorOfTheVersionOfTheStoreDoesNotReload)
+{
+    startWithoutContent(nil);
+    failInJavaScript(RCTLogLevelFatal);
+    pass(MoreThanTheWaitForACrash);
+    CHECK(reloads == 0, @"%d restarts", reloads);
 }
 
 TEST(fatalErrorIsLoggedOnceAfterManyRestarts)
@@ -1044,14 +1124,6 @@ static const NSTimeInterval MoreThanTheLongestWait = 5.3;
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)selector { return [RCTBridge instanceMethodSignatureForSelector:selector]; }
 - (void)forwardInvocation:(NSInvocation *)invocation { CHECK(NO, @"%@ is unsupported", NSStringFromSelector(invocation.selector)); }
 @end
-
-// The next launch, up to the moment when the JavaScript runs but the first screen is not there.
-static void startWithoutContent(RCTBridge *bridge)
-{
-    [CodePush bundleURL];
-    startModule();
-    module.bridge = bridge;
-}
 
 TEST(restartWaitsForTheFirstScreen)
 {
