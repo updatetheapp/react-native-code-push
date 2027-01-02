@@ -225,6 +225,34 @@ public class SignatureCheckTest {
         download(zip(withSignature(content, text + "." + good[2])), hash, publicKey());
     }
 
+    /** A mistake in the key of the build must not open the app for every update. */
+    @Test
+    public void aPublicKeyThatCannotBeReadRefusesEveryUpdate() throws Exception {
+        Map<String, String> content = update("new");
+        String hash = hashOf(content);
+        byte[] good = ours.getPublic().getEncoded();
+        byte[] changed = good.clone();
+        changed[0] = 0;
+
+        Map<String, String> keys = new TreeMap<>();
+        keys.put("cut key", pem(Arrays.copyOf(good, good.length / 2)));
+        keys.put("key with a changed byte", pem(changed));
+        keys.put("EC key", pem(KeyPairGenerator.getInstance("EC").generateKeyPair().getPublic().getEncoded()));
+        keys.put("private key", pem(ours.getPrivate().getEncoded()));
+        keys.put("text", "the public key");
+        keys.put("only the first and the last line", pem(new byte[0]));
+
+        for (Map.Entry<String, String> key : keys.entrySet()) {
+            for (Map<String, String> sent : Arrays.asList(content, sign(content, hash, ours), sign(content, hash, foreign))) {
+                try {
+                    assertRefused(zip(sent), hash, key.getValue());
+                } catch (AssertionError wrong) {
+                    throw new AssertionError(key.getKey(), wrong);
+                }
+            }
+        }
+    }
+
     /** The CLI signs with RS256 only. */
     @Test
     public void anotherAlgorithmIsRefusedAlsoWithTheRightKey() throws Exception {
@@ -571,9 +599,13 @@ public class SignatureCheckTest {
     }
 
     private void assertRefused(byte[] body, String hash) throws Exception {
+        assertRefused(body, hash, publicKey());
+    }
+
+    private void assertRefused(byte[] body, String hash, String key) throws Exception {
         Map<String, String> before = snapshot();
 
-        assertThrows(CodePushInvalidUpdateException.class, () -> download(body, hash, publicKey()));
+        assertThrows(CodePushInvalidUpdateException.class, () -> download(body, hash, key));
 
         assertEquals("nothing may be left on the disk", before, snapshot());
         assertEquals(installed, manager.getCurrentPackageHash());
@@ -679,8 +711,12 @@ public class SignatureCheckTest {
     }
 
     private static String publicKey() {
+        return pem(ours.getPublic().getEncoded());
+    }
+
+    private static String pem(byte[] key) {
         return "-----BEGIN PUBLIC KEY-----\n"
-                + Base64.getMimeEncoder(64, "\n".getBytes()).encodeToString(ours.getPublic().getEncoded())
+                + Base64.getMimeEncoder(64, "\n".getBytes()).encodeToString(key)
                 + "\n-----END PUBLIC KEY-----";
     }
 
