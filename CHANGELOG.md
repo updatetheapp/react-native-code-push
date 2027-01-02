@@ -1,5 +1,29 @@
 # Release notes
 
+## 9.1.0
+
+Not released yet. Changes since 9.1.0-beta.2.
+
+### Fixed on iOS
+
+- A failed download could remove the version to go back to. A download now goes into a folder of its own and replaces the old version only when it is complete and checked. What a broken download leaves is removed at the next start. ([#52])
+- When the library restarted the app during a download, the new start could load the update again at the same time, into the same files. The second download could then fail. Now each download has its own folder. ([#52])
+- With `ON_NEXT_SUSPEND` and a `minimumBackgroundDuration` of 0, a good update was blocked when the app ended in the background before the update reported ready. ([#59])
+- A good update that ended twice before it reported ready was blocked. Now it starts up to five times, as long as nothing proves that it is broken. ([#60])
+- After a fatal JavaScript error with an empty screen, the broken update could start once more when the user closed the app. Now the next start goes back. This is for apps without their own fatal handler, see [below](#works-differently-now). ([#60], [#72])
+- In an app without scenes, a broken update that started only in the background was not rolled back until the user opened the app. ([#47])
+- A restart in the moment in which the answer to an update check arrives could crash the app. This is fixed for apps that use the `fetch` of React Native. An app with its own `fetch`, also the one that Expo 58 installs, still sends the check through that one. ([#51])
+
+### Works differently now
+
+- iOS: an update that hangs at its start, without an error, starts up to five times before the rollback. Before, it was two times. An update that crashes on the screen still goes back at the next start. ([#60])
+- iOS, app with its own fatal handler (`RCTSetFatalHandler`, some crash reporters set one): such an app can go on after a fatal JavaScript error, so the error alone does not block an update. If the user leaves the app after such an error and before the first screen, two starts in a row, the next start goes back, as before. If the first screen was there, it starts up to five times. Before, it was two times. ([#60], [#72])
+- iOS, app without scenes: a start in the background counts for the same limit. So a good update is rolled back too when iOS ends the app in five such starts before the update reports ready. ([#47])
+
+### Known limit
+
+- iOS: a broken update can leave an empty screen until the user closes the app. After a fatal error the next start shows the version before, in an app with its own fatal handler the one after that. An update that hangs without an error can take five starts. ([#72])
+
 ## 9.1.0-beta.2
 
 2026-12-30. Two [security fixes](#security) and bug fixes for Android, iOS and the JavaScript code, since 9.1.0-beta.1. They do not depend on the update server you use.
@@ -206,3 +230,4 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#57]: https://github.com/updatetheapp/react-native-code-push/issues/57
 [#59]: https://github.com/updatetheapp/react-native-code-push/issues/59
 [#60]: https://github.com/updatetheapp/react-native-code-push/issues/60
+[#72]: https://github.com/updatetheapp/react-native-code-push/issues/72

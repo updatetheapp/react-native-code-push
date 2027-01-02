@@ -14,5 +14,6 @@ typedef NS_ENUM(NSInteger, UIApplicationState) { UIApplicationStateActive, UIApp
 
 extern NSString *const UIApplicationWillResignActiveNotification;
 extern NSString *const UIApplicationDidBecomeActiveNotification;
+extern NSString *const UIApplicationDidEnterBackgroundNotification;
 extern NSString *const UIApplicationWillEnterForegroundNotification;
 extern NSString *const UISceneWillEnterForegroundNotification;
