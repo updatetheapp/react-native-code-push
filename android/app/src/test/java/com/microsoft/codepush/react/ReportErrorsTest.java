@@ -25,7 +25,9 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Random;
 import java.util.concurrent.CountDownLatch;
+import java.util.regex.Pattern;
 
 // The option CodePushReportErrors.
 public class ReportErrorsTest {
@@ -254,6 +256,66 @@ public class ReportErrorsTest {
         fail("Error: see https://a.test/b/c\n    at App (/data/user/0/app/files/CodePush/x/index.android.bundle:1:2)" + STACK);
 
         assertEquals("see https://a.test/b/c\n    at App (index.android.bundle:1:2)", savedError("broken").getString("message"));
+    }
+
+    // The same texts and results as in the tests for iOS.
+    @Test
+    public void onlyTheFoldersOfABundleAreRemoved() {
+        String[][] texts = {
+                {"", ""},
+                {"no path", "no path"},
+                {"/app.jsbundle", "/app.jsbundle"},
+                {"a bundle and /var/ID/x.png", "a bundle and /var/ID/x.png"},
+                {"/var/ID/x.bundle/image.png", "x.bundle/image.png"},
+                {"/a/one.bundle /b/two.bundle", "two.bundle"},
+                {"/a/one.bundle\n/b/two.bundle", "one.bundle\ntwo.bundle"},
+                {"at file:///a/x.bundle:1 and /b/y.bundle:2", "at x.bundle:1 and y.bundle:2"},
+                {"file:///x.bundle", "file:x.bundle"},
+        };
+        for (String[] text : texts) {
+            assertEquals(text[1], UpdateErrors.withoutFolders(text[0]));
+        }
+    }
+
+    @Test
+    public void theFoldersAreTheOnesOfThePattern() {
+        Pattern pattern = Pattern.compile("(file://)?/[^\\n():]*/(?=[^/\\n():]*bundle)");
+        String[] parts = {"/", "/", "/", "bundle", "bundl", "file:", "file://", ":", "(", ")", "\n", "a", " "};
+        Random random = new Random(1);
+        for (int i = 0; i < 100000; i++) {
+            StringBuilder text = new StringBuilder();
+            for (int length = random.nextInt(14); length > 0; length--) {
+                text.append(parts[random.nextInt(parts.length)]);
+            }
+            assertEquals(text.toString(), pattern.matcher(text).replaceAll(""), UpdateErrors.withoutFolders(text.toString()));
+        }
+    }
+
+    // A phone is much slower than a computer, and the handler of the app waits for one second only. The limit here is
+    // far above what the search takes, and far below what it took with the pattern.
+    @Test
+    public void aTextFullOfSlashesIsSearchedAtOnce() {
+        for (String part : new String[]{"/", "/b", "/bundl", "/bundle", "file:///", ":/", "x"}) {
+            String text = repeat(part, 20000 / part.length());
+            long start = System.nanoTime();
+            UpdateErrors.withoutFolders(text);
+            long millis = (System.nanoTime() - start) / 1000000;
+            assertTrue(part + " took " + millis + " ms", millis < 100);
+        }
+    }
+
+    // The cut before the search must not leave the start of a path. Many lines are short without their folders.
+    @Test
+    public void aPathAcrossTheCutIsNotSaved() throws Exception {
+        String line = "/mnt/expand/57f8f4bc-abf4-655f-bf67-946fc0f9f25b/user/0/com.example.a.long.name.of.the.application.production/files/CodePush/"
+                + repeat("a", 64) + "/CodePush/index.android.bundle:1:2\n";
+        startUpdate("broken");
+        for (int i = 0; i < line.length(); i += 3) {
+            app.context.fakePreferences.stored.remove(KEY);
+            fail("Error: " + repeat("x", i) + "\n" + repeat(line, 200) + STACK);
+            String message = savedError("broken").getString("message");
+            assertFalse(message, message.contains("/"));
+        }
     }
 
     // For example a crash in native code.

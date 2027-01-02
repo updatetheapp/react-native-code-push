@@ -32,8 +32,8 @@ class UpdateErrors {
     private static final int MAX_MESSAGE_LENGTH = 500;
     private static final int MAX_STACK_LENGTH = 4000;
     private static final int MAX_STACK_FRAMES = 20;
-    // Before the message is searched, because that takes long for a very long text.
-    private static final int MAX_SEARCHED_LENGTH = 4000;
+    // Before the message is searched, because the app waits for that. The same on iOS.
+    private static final int MAX_SEARCHED_LENGTH = 20000;
     private static final int MAX_CAUSES = 10;
     // The app must end even if the disk does not answer.
     private static final long MAX_SAVE_MILLIS = 1000;
@@ -42,7 +42,6 @@ class UpdateErrors {
     private static final String STACK_MARK = ", stack:\n";
     private static final Pattern NAME = Pattern.compile("^([A-Z][A-Za-z0-9_$]*): ");
     private static final Pattern FRAME = Pattern.compile("(.*)@(?:([^@:]*\\.js):)?(-?\\d+)(?::(-?\\d+))?");
-    private static final Pattern FOLDERS_OF_BUNDLE = Pattern.compile("(file://)?/[^\\n():]*/(?=[^/\\n():]*bundle)");
 
     private static final Object sLock = new Object();
     // An error can come through React Native and then as an uncaught one. The app must not wait twice for the disk.
@@ -179,41 +178,80 @@ class UpdateErrors {
     }
 
     private void save(String packageHash, String text, String bundleFileName) throws JSONException {
+        if (getAll().has(packageHash)) {
+            return;
+        }
+
+        // Before the lock, because the main thread needs the lock too.
+        JSONObject error = parse(text, bundleFileName);
         synchronized (sLock) {
             JSONObject errors = getAll();
-            if (errors.has(packageHash)) {
-                return;
+            if (!errors.has(packageHash)) {
+                errors.put(packageHash, error);
+                saveAll(errors);
             }
-
-            // For example "[runtime not ready]: TypeError: x is not a function, stack:\nrender@1:2345\n".
-            int stackMark = text.lastIndexOf(STACK_MARK);
-            String message = stackMark < 0 ? text : text.substring(0, stackMark);
-            String stack = stackMark < 0 ? "" : text.substring(stackMark + STACK_MARK.length());
-            for (String prefix : new String[]{"Unhandled JS Exception: ", "[runtime not ready]: "}) {
-                if (message.startsWith(prefix)) {
-                    message = message.substring(prefix.length());
-                }
-            }
-            message = cut(message, MAX_SEARCHED_LENGTH);
-            String name = "Error";
-            Matcher matcher = NAME.matcher(message);
-            if (matcher.find()) {
-                name = matcher.group(1);
-                message = message.substring(matcher.end());
-            }
-
-            JSONObject error = new JSONObject();
-            error.put(NAME_KEY, cut(name, MAX_MESSAGE_LENGTH));
-            // On some paths React Native names the bundle with its folder.
-            error.put(MESSAGE_KEY, cut(FOLDERS_OF_BUNDLE.matcher(message).replaceAll(""), MAX_MESSAGE_LENGTH));
-            // What is not known is left out.
-            if (!stack.isEmpty()) {
-                error.put(STACK_KEY, cut(formatStack(stack, bundleFileName), MAX_STACK_LENGTH));
-            }
-            error.put(TIME_KEY, System.currentTimeMillis());
-            errors.put(packageHash, error);
-            saveAll(errors);
         }
+    }
+
+    private static JSONObject parse(String text, String bundleFileName) throws JSONException {
+        // For example "[runtime not ready]: TypeError: x is not a function, stack:\nrender@1:2345\n".
+        int stackMark = text.lastIndexOf(STACK_MARK);
+        String message = stackMark < 0 ? text : text.substring(0, stackMark);
+        String stack = stackMark < 0 ? "" : text.substring(stackMark + STACK_MARK.length());
+        for (String prefix : new String[]{"Unhandled JS Exception: ", "[runtime not ready]: "}) {
+            if (message.startsWith(prefix)) {
+                message = message.substring(prefix.length());
+            }
+        }
+        message = cut(message, MAX_SEARCHED_LENGTH);
+        String name = "Error";
+        Matcher matcher = NAME.matcher(message);
+        if (matcher.find()) {
+            name = matcher.group(1);
+            message = message.substring(matcher.end());
+        }
+
+        JSONObject error = new JSONObject();
+        error.put(NAME_KEY, cut(name, MAX_MESSAGE_LENGTH));
+        error.put(MESSAGE_KEY, cut(withoutFolders(message), MAX_MESSAGE_LENGTH));
+        // What is not known is left out.
+        if (!stack.isEmpty()) {
+            error.put(STACK_KEY, cut(formatStack(stack, bundleFileName), MAX_STACK_LENGTH));
+        }
+        error.put(TIME_KEY, System.currentTimeMillis());
+        return error;
+    }
+
+    // On some paths React Native names the bundle with its folder. This removes what the pattern
+    // (file://)?/[^\n():]*/(?=[^/\n():]*bundle) finds, as on iOS. But it reads each part of the text only once: with the
+    // pattern, the time grows with the square of the number of slashes.
+    static String withoutFolders(String text) {
+        StringBuilder result = new StringBuilder(text.length());
+        int start = 0;
+        while (start < text.length()) {
+            int end = start;
+            while (end < text.length() && "\n():".indexOf(text.charAt(end)) < 0) {
+                end++;
+            }
+            end = Math.min(end + 1, text.length());
+            String part = text.substring(start, end);
+            start = end;
+
+            int firstSlash = part.indexOf('/');
+            int bundle = part.lastIndexOf("bundle");
+            int lastSlash = bundle < 0 ? -1 : part.lastIndexOf('/', bundle);
+            if (lastSlash <= firstSlash) {
+                result.append(part);
+                continue;
+            }
+
+            int prefix = result.length() - "file:".length();
+            if (part.startsWith("///") && lastSlash > 2 && prefix >= 0 && result.indexOf("file:", prefix) == prefix) {
+                result.setLength(prefix);
+            }
+            result.append(part, 0, firstSlash).append(part, lastSlash + 1, part.length());
+        }
+        return result.toString();
     }
 
     // React Native writes "function@line:column", and -1 for an unknown line. It names the file only when that is not
