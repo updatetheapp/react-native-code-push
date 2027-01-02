@@ -16,7 +16,8 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - When the library restarted the app during a download, the new start could load the update again at the same time, into the same files. The second download could then fail. Now each download has its own folder. ([#52])
 - With `ON_NEXT_SUSPEND` and a `minimumBackgroundDuration` of 0, a good update was blocked when the app ended in the background before the update reported ready. ([#59])
 - A good update that ended twice before it reported ready was blocked. Now it starts up to five times, as long as nothing proves that it is broken. ([#60])
-- After a fatal JavaScript error with an empty screen, the broken update could start once more when the user closed the app. Now the next start goes back. This is for apps without their own fatal handler, see [below](#works-differently-now). ([#60], [#72])
+- New Architecture: an update that throws while its bundle loads or while React draws its first screen left an empty screen until the user closed the app. Now the version before appears in the same start, one to three seconds after the error. This is also true for apps with their own fatal handler. The handler and a crash reporter still get the error, once. ([#72])
+- After another fatal JavaScript error before the update reported ready, the broken update could start once more when the user closed the app. Now the next start goes back. This is for apps without their own fatal handler, see [below](#works-differently-now). ([#60], [#72])
 - In an app without scenes, a broken update that started only in the background was not rolled back until the user opened the app. ([#47])
 - A restart in the moment in which the answer to an update check arrives could crash the app. This is fixed for apps that use the `fetch` of React Native. An app with its own `fetch`, also the one that Expo 58 installs, still sends the check through that one. ([#51])
 
@@ -25,12 +26,12 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - Android 11 and newer: an update that hangs without a crash starts four times before the rollback, when the user closes it each time. It can be five times, when Android does not clearly say why one of them ended. Before, it started twice. Android 10 and older do not say why an app ended, so nothing changes there: one retry. ([#60])
 - Android 11 and newer: if the app has its own error handler that keeps it open after a fatal JavaScript error, Android sees no crash. A broken update then also starts four times before the rollback, when the user closes the app each time. Before, it started twice. ([#60])
 - iOS: an update that hangs at its start, without an error, starts up to five times before the rollback. Before, it was two times. An update that crashes on the screen still goes back at the next start. ([#60])
-- iOS, app with its own fatal handler (`RCTSetFatalHandler`, some crash reporters set one): such an app can go on after a fatal JavaScript error, so the error alone does not block an update. If the user leaves the app after such an error and before the first screen, two starts in a row, the next start goes back, as before. If the first screen was there, it starts up to five times. Before, it was two times. ([#60], [#72])
+- iOS, app with its own fatal handler (`RCTSetFatalHandler`, some crash reporters set one): such an app can go on after a fatal JavaScript error, so an error that does not empty the screen, for example in a timer, does not block an update. If the user leaves the app after such an error and before the first screen, two starts in a row, the next start goes back, as before. If the first screen was there, it starts up to five times. Before, it was two times. ([#60], [#72])
 - iOS, app without scenes: a start in the background counts for the same limit. So a good update is rolled back too when iOS ends the app in five such starts before the update reports ready. ([#47])
 
 ### Known limit
 
-- iOS: a broken update can leave an empty screen until the user closes the app. After a fatal error the next start shows the version before, in an app with its own fatal handler the one after that. An update that hangs without an error can take five starts. ([#72])
+- iOS: some broken updates still leave an empty screen until the user closes the app: one that hangs without an error (it can take five starts), one that throws after its first screen was there, and one whose error the JavaScript code of the app catches. In the background nothing is loaded again either. ([#72])
 
 ## 9.1.0-beta.2
 

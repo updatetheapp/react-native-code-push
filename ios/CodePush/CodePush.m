@@ -106,6 +106,19 @@ static BOOL contentDidAppear = NO;
 // Whether the fatal handler of the app got an error since then.
 static BOOL appHandledFatalError = NO;
 
+// What React Native writes into the message of a fatal error that ends the screen. It writes the first one when the
+// bundle did not run to its end, and the second one when React took the components away.
+static NSString *const LoadErrorMark = @"[runtime not ready]: ";
+static NSString *const ComponentErrorMark = @"This error is located at:";
+
+// So long the app can still end, show something or report ready. It is longer after an error while the bundle
+// loads: if the bundle had registered the app before the error, newer versions of React Native can still show it.
+static const NSTimeInterval WaitAfterLoadError = 3;
+static const NSTimeInterval WaitAfterComponentError = 1;
+
+// A reload by anyone makes an error before it meaningless.
+static NSUInteger numberOfReloads = 0;
+
 // So long a restart waits for the first content.
 static const NSTimeInterval MaxWaitForFirstScreen = 5;
 
@@ -136,6 +149,12 @@ static NSString *const LatestRollbackCountKey = @"count";
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(contentDidAppear)
                                                      name:RCTContentDidAppearNotification
+                                                   object:nil];
+
+        // By name, and not the reload command itself, because this only has to know that there was one.
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(reactNativeWillReload)
+                                                     name:@"RCTTriggerReloadCommandNotification"
                                                    object:nil];
 
         // Both, because a restart can come between the two. Not in init either: after such a restart the new
@@ -509,6 +528,11 @@ static NSString *const LatestRollbackCountKey = @"count";
     contentDidAppear = YES;
 }
 
++ (void)reactNativeWillReload
+{
+    numberOfReloads++;
+}
+
 /*
  * In the New Architecture, React Native starts the first screen on other queues after the JS bundle ran.
  * A reload at this moment takes away the instance that the start still uses, and the app crashes. React Native
@@ -680,6 +704,7 @@ static NSString *const LatestRollbackCountKey = @"count";
         } else {
             [self loadingUpdateHadFatalError];
         }
+        [self leaveUpdateIfErrorEndsTheScreen:message];
     });
     functionWithObserver = RCTGetLogFunction();
 }
@@ -695,6 +720,52 @@ static NSString *const LatestRollbackCountKey = @"count";
     pendingUpdate[PendingUpdateHasFatalErrorKey] = @YES;
     [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
     [preferences synchronize];
+}
+
+/*
+ * In the New Architecture the app can stay open after a fatal error, and only the user could end the empty screen.
+ * An error of another kind, for example in a timer, does not end the screen, so there the next start decides.
+ */
++ (void)leaveUpdateIfErrorEndsTheScreen:(NSString *)message
+{
+    BOOL isLoadError = [message containsString:LoadErrorMark];
+    if (!isLoadError && ![message containsString:ComponentErrorMark]) {
+        return;
+    }
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSUInteger reloadsBefore = numberOfReloads;
+        // Not at once: an app that ends in the middle of a rollback could lose the version before, and a crash
+        // reporter needs time.
+        NSTimeInterval wait = isLoadError ? WaitAfterLoadError : WaitAfterComponentError;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (numberOfReloads == reloadsBefore) {
+                [self leaveUpdateWithEmptyScreen];
+            }
+        });
+    });
+}
+
+/*
+ * This does what the next start of the app would do, at most once in a launch.
+ */
++ (void)leaveUpdateWithEmptyScreen
+{
+    static BOOL didLeaveUpdate = NO;
+    NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+    // In the background an app with scenes never has a screen.
+    BOOL isScreenEmpty = !contentDidAppear && RCTSharedApplication().applicationState != UIApplicationStateBackground;
+    if (didLeaveUpdate || !isScreenEmpty || isRunningBinaryVersion || ![pendingUpdate[PendingUpdateIsLoadingKey] boolValue]) {
+        return;
+    }
+    didLeaveUpdate = YES;
+
+    CPLog(@"The update had a fatal error and shows nothing, loading the version before.");
+    needToReportRollback = YES;
+    [self rollbackPackage];
+    // Without a module, React Native asks the app for the URL.
+    currentModule.bundleManager.bundleURL = [self bundleURL];
+    RCTTriggerReloadCommandListeners(@"react-native-code-push: The update had a fatal error");
 }
 
 /*

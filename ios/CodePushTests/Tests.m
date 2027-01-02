@@ -57,6 +57,7 @@ static void startModule(void)
 void RCTTriggerReloadCommandListeners(NSString *reason)
 {
     reloads++;
+    [NSNotificationCenter.defaultCenter postNotificationName:@"RCTTriggerReloadCommandNotification" object:nil];
     CodePush *oldModule = module;
     if (invalidateIsLate) {
         moduleInvalidatedLate = oldModule;
@@ -864,9 +865,14 @@ TEST(updateThatCrashesAfterTheUserClosedTheAppIsRolledBackAtOnce)
 }
 
 // RCTFatal writes this line before it calls the error handler. In the New Architecture the app can stay open after it.
+static void failWithMessage(RCTLogLevel level, NSString *message)
+{
+    RCTGetLogFunction()(level, RCTLogSourceNative, nil, nil, [@"Unhandled JS Exception: " stringByAppendingString:message]);
+}
+
 static void failInJavaScript(RCTLogLevel level)
 {
-    RCTGetLogFunction()(level, RCTLogSourceNative, nil, nil, @"Unhandled JS Exception");
+    failWithMessage(level, @"Error: a timer");
 }
 
 static void closeTheAppAfterAnError(RCTLogLevel level)
@@ -1045,6 +1051,158 @@ TEST(fatalErrorIsLoggedOnceAfterManyRestarts)
     CHECK(function == RCTGetLogFunction(), @"One more log function at each restart");
     failInJavaScript(RCTLogLevelFatal);
     CHECK(lines == 1, @"%d lines", lines);
+}
+
+#pragma mark - Fatal error that leaves an empty screen
+
+// The messages of React Native 0.77 to 0.89 for an error while the bundle loads, and for one in a component.
+static NSString *const LoadError = @"[runtime not ready]: Error: thrown at the top";
+static NSString *const RenderError = @"Error: thrown in a component\n\nThis error is located at:\n    at App";
+
+static const NSTimeInterval MoreThanTheWaitAfterALoadError = 3.3;
+static const NSTimeInterval MoreThanTheWaitAfterARenderError = 1.3;
+
+static NSDictionary *nextReport(void);
+
+// Launch 1 runs "first", which reported ready. Launch 2 is the first start of "second".
+static void startSecondUpdateInLaunch2(UIApplicationState state)
+{
+    if (launchNumber() == 0) {
+        install(@"first", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        confirm();
+        install(@"second", CodePushInstallModeOnNextRestart);
+        launchAgain(state);
+    }
+    [CodePush bundleURL]; // The content that every test starts with is gone.
+}
+
+static void checkThatItStaysInThisStart(void)
+{
+    CHECK(reloads == 0, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"second"], @"Runs %@", runningBundle());
+    CHECK(![CodePush isFailedHash:@"second"], @"The update is on the failed list");
+}
+
+static void checkThatTheVersionBeforeComes(NSString *message, NSTimeInterval wait, BOOL hasHandler)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    if (hasHandler) {
+        RCTSetFatalHandler(^(NSError *error) {});
+    }
+    failWithMessage(RCTLogLevelFatal, message);
+    failWithMessage(RCTLogLevelFatal, message); // React Native can log the same error twice.
+    CHECK(reloads == 0, @"Did not wait for the end of the app");
+    pass(wait);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"first"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"second"], @"The broken update is not on the failed list");
+    NSDictionary *report = nextReport();
+    CHECK([report[@"status"] isEqualToString:@"DeploymentFailed"], @"Report: %@", report);
+    CHECK(!nextReport(), @"There is a second report");
+}
+
+TEST(errorWhileTheBundleLoadsShowsTheVersionBefore) { checkThatTheVersionBeforeComes(LoadError, MoreThanTheWaitAfterALoadError, NO); }
+TEST(errorInAComponentShowsTheVersionBefore) { checkThatTheVersionBeforeComes(RenderError, MoreThanTheWaitAfterARenderError, NO); }
+TEST(handledErrorWhileTheBundleLoadsShowsTheVersionBefore) { checkThatTheVersionBeforeComes(LoadError, MoreThanTheWaitAfterALoadError, YES); }
+TEST(handledErrorInAComponentShowsTheVersionBefore) { checkThatTheVersionBeforeComes(RenderError, MoreThanTheWaitAfterARenderError, YES); }
+
+// For example in a timer. The app can go on, and its first screen can come later.
+TEST(errorThatDoesNotEmptyTheScreenDoesNotReload)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    failInJavaScript(RCTLogLevelFatal);
+    pass(MoreThanTheWaitAfterALoadError);
+    checkThatItStaysInThisStart();
+    confirm();
+    CHECK(!pendingUpdate(), @"The update is not confirmed");
+}
+
+// In versions after React Native 0.77 the JavaScript runs on, so a bundle that registered its app first can show it.
+TEST(contentAfterAnErrorWhileTheBundleLoadsKeepsTheUpdate)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    failWithMessage(RCTLogLevelFatal, LoadError);
+    pass(2);
+    showContent();
+    pass(1.3);
+    checkThatItStaysInThisStart();
+}
+
+TEST(reportAfterAFatalErrorKeepsTheUpdate)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    failWithMessage(RCTLogLevelFatal, RenderError);
+    confirm();
+    pass(MoreThanTheWaitAfterARenderError);
+    checkThatItStaysInThisStart();
+}
+
+TEST(errorInAComponentAfterTheFirstScreenDoesNotReload)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    showContent();
+    failWithMessage(RCTLogLevelFatal, RenderError);
+    pass(MoreThanTheWaitAfterARenderError);
+    checkThatItStaysInThisStart();
+}
+
+// An app with scenes has no screen there, so an empty one proves nothing.
+TEST(errorWhileTheBundleLoadsInTheBackgroundDoesNotReload)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateBackground);
+    failWithMessage(RCTLogLevelFatal, LoadError);
+    pass(MoreThanTheWaitAfterALoadError);
+    checkThatItStaysInThisStart();
+}
+
+TEST(errorOfTheVersionOfTheStoreDoesNotReload)
+{
+    [CodePush bundleURL];
+    install(@"waiting", CodePushInstallModeOnNextRestart);
+    failWithMessage(RCTLogLevelFatal, RenderError);
+    pass(MoreThanTheWaitAfterARenderError);
+    CHECK(reloads == 0, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"waiting"], @"Runs %@", runningBundle());
+}
+
+// The reload of someone else starts over, for example that of the fatal handler of the app.
+TEST(waitAfterAFatalErrorEndsWithAReload)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    failWithMessage(RCTLogLevelFatal, LoadError);
+    pass(0.5);
+    install(@"third", CodePushInstallModeImmediate);
+    restart(NO); // Waits for the first screen.
+    showContent();
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    [CodePush bundleURL];
+    pass(MoreThanTheWaitAfterALoadError);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"third"], @"Runs %@", runningBundle());
+}
+
+TEST(appReloadsOnlyOnceAfterFatalErrors)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    failWithMessage(RCTLogLevelFatal, RenderError);
+    pass(MoreThanTheWaitAfterARenderError);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    failWithMessage(RCTLogLevelFatal, RenderError); // The version before is broken too.
+    pass(MoreThanTheWaitAfterARenderError);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+
+    showContent();
+    install(@"third", CodePushInstallModeImmediate);
+    restart(NO);
+    CHECK(reloads == 2, @"%d restarts", reloads);
+    [CodePush bundleURL];
+    failWithMessage(RCTLogLevelFatal, RenderError);
+    pass(MoreThanTheWaitAfterARenderError);
+    CHECK(reloads == 2, @"%d restarts", reloads);
 }
 
 #pragma mark - Download of an update that is on the disk
