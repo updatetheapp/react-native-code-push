@@ -256,6 +256,7 @@ public class NotifyReadyTest {
 
     private void installUpdate() throws IOException {
         write("CodePush/codepush.json", "{\"currentPackage\":\"new\"}");
+        write("CodePush/new/index.android.bundle", "bundle");
         write("CodePush/new/app.json", "{\"packageHash\":\"new\",\"appVersion\":\"1.0.0\",\"binaryModifiedTime\":\"1\"}");
         settings.savePendingUpdate("new", false);
     }
