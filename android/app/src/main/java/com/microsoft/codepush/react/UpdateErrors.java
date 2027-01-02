@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 
 import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.common.JavascriptException;
+import com.facebook.react.defaults.DefaultReactHostDelegate;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -74,7 +75,7 @@ class UpdateErrors {
     // before a handler for uncaught errors runs. No public API comes before that, so our step goes in front of the
     // private handler of the default delegate. The modules are created before the bundle loads. The delegate itself
     // stays in its place, because the restart into an update sets the bundle loader on it. An Expo app has another
-    // delegate without this handler: nothing changes there, and the report has only the reason.
+    // delegate, and an app can write its own: nothing changes there, and the report has only the reason.
     void observeLoading(ReactApplicationContext reactContext, SettingsManager settingsManager) {
         if (!mIsOn) {
             return;
@@ -87,14 +88,19 @@ class UpdateErrors {
             // The second names are the ones of older versions of React Native.
             Object host = CodePushNativeModule.findField(reactContext.getClass(), "reactHost", "mReactHost").get(reactContext);
             Object delegate = CodePushNativeModule.findField(host.getClass(), "reactHostDelegate", "mReactHostDelegate").get(host);
-            Field handlerField = CodePushNativeModule.findField(delegate.getClass(), "exceptionHandler", "exceptionHandler");
+            // The field of another delegate can take something else than an error.
+            if (!(delegate instanceof DefaultReactHostDelegate)) {
+                CodePushUtils.log("An error while the bundle loads cannot be saved with " + delegate.getClass().getName() + ".");
+                return;
+            }
+            Field handlerField = CodePushNativeModule.findField(DefaultReactHostDelegate.class, "exceptionHandler", "exceptionHandler");
             Object handlerBefore = handlerField.get(delegate);
             // React Native creates the modules again for each restart.
             if (handlerBefore != null && !(handlerBefore instanceof LoadingObserver)) {
                 handlerField.set(delegate, new LoadingObserver(this, settingsManager, (Function1<?, ?>) handlerBefore));
             }
         } catch (Throwable e) {
-            CodePushUtils.log("An error while the bundle loads cannot be saved with this version of React Native or Expo. " + e);
+            CodePushUtils.log("An error while the bundle loads cannot be saved with this version of React Native. " + e);
         }
     }
 

@@ -10,6 +10,8 @@ import static org.junit.Assert.fail;
 
 import android.content.Context;
 
+import com.facebook.react.ReactPackage;
+import com.facebook.react.ReactPackageTurboModuleManagerDelegate;
 import com.facebook.react.bridge.JSBundleLoader;
 import com.facebook.react.bridge.JavaOnlyMap;
 import com.facebook.react.bridge.ReactApplicationContext;
@@ -18,6 +20,8 @@ import com.facebook.react.defaults.DefaultReactHostDelegate;
 import com.facebook.react.fabric.ComponentFactory;
 import com.facebook.react.internal.featureflags.ReactNativeFeatureFlags;
 import com.facebook.react.internal.featureflags.ReactNativeFeatureFlagsLocalAccessor;
+import com.facebook.react.runtime.BindingsInstaller;
+import com.facebook.react.runtime.JSRuntimeFactory;
 import com.facebook.react.runtime.ReactHostDelegate;
 import com.facebook.react.runtime.ReactHostImpl;
 
@@ -188,6 +192,38 @@ public class LoadErrorTest {
 
         assertEquals(Collections.singletonList("handleInstanceException"), calls);
         assertNull(stored());
+    }
+
+    // An app can write its own. Its field can have the same name and take something else.
+    @Test
+    public void aDelegateOfTheAppIsNotTouched() throws Exception {
+        OwnDelegate own = new OwnDelegate();
+        delegate = own;
+        startUpdate("broken");
+
+        reactContext.handleException(new JavascriptException("Error: x"));
+
+        assertEquals(Collections.singletonList("Error: x"), own.messages);
+        assertNull(stored());
+    }
+
+    private static class OwnDelegate implements ReactHostDelegate {
+        final List<String> messages = new ArrayList<>();
+        private final Function1<String, Unit> exceptionHandler = message -> {
+            messages.add(message);
+            return Unit.INSTANCE;
+        };
+
+        public void handleInstanceException(Exception error) {
+            exceptionHandler.invoke(error.getMessage());
+        }
+
+        public String getJsMainModulePath() { return "index"; }
+        public BindingsInstaller getBindingsInstaller() { return null; }
+        public List<ReactPackage> getReactPackages() { return null; }
+        public JSRuntimeFactory getJsRuntimeFactory() { return null; }
+        public JSBundleLoader getJsBundleLoader() { return null; }
+        public ReactPackageTurboModuleManagerDelegate.Builder getTurboModuleManagerDelegateBuilder() { return null; }
     }
 
     // The old architecture, or a context without a host.
