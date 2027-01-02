@@ -22,6 +22,60 @@ NSString *const RCTContentDidAppearNotification = @"RCTContentDidAppearNotificat
 @implementation RCTBridge
 @end
 
+@implementation RCTModuleRegistry
+- (id)moduleForName:(const char *)name { return strcmp(name, "Networking") ? nil : self.networking; }
+@end
+
+// One session for all requests of a handler, as in React Native.
+@implementation RCTHTTPRequestHandler {
+    NSURLSession *_session;
+    NSMapTable *_delegates;
+}
+- (id)sendRequest:(NSURLRequest *)request withDelegate:(id<RCTURLRequestDelegate>)delegate
+{
+    @synchronized (self) {
+        if (!_session && !_delegates) {
+            NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.defaultSessionConfiguration;
+            configuration.protocolClasses = @[]; // Not the FakeServer.
+            NSOperationQueue *queue = [NSOperationQueue new];
+            queue.maxConcurrentOperationCount = 1;
+            _session = [NSURLSession sessionWithConfiguration:configuration delegate:self delegateQueue:queue];
+            _delegates = [NSMapTable strongToStrongObjectsMapTable];
+        }
+        NSURLSessionDataTask *task = [_session dataTaskWithRequest:request];
+        [_delegates setObject:delegate forKey:task];
+        [task resume];
+        return task;
+    }
+}
+- (void)invalidate
+{
+    @synchronized (self) {
+        [_session invalidateAndCancel];
+        _session = nil;
+    }
+}
+- (id<RCTURLRequestDelegate>)delegateOf:(NSURLSessionTask *)task
+{
+    @synchronized (self) { return [_delegates objectForKey:task]; }
+}
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveResponse:(NSURLResponse *)response completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler
+{
+    [[self delegateOf:task] URLRequest:task didReceiveResponse:response];
+    completionHandler(NSURLSessionResponseAllow);
+}
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data
+{
+    [[self delegateOf:task] URLRequest:task didReceiveData:data];
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error
+{
+    id<RCTURLRequestDelegate> delegate = [self delegateOf:task];
+    @synchronized (self) { [_delegates removeObjectForKey:task]; }
+    [delegate URLRequest:task didCompleteWithError:error];
+}
+@end
+
 @implementation RCTFrameUpdate
 @end
 

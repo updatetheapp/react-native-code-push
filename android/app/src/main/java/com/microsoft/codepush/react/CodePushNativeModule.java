@@ -18,6 +18,7 @@ import com.facebook.react.bridge.Promise;
 import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.bridge.ReactContextBaseJavaModule;
 import com.facebook.react.bridge.ReactMethod;
+import com.facebook.react.bridge.ReadableArray;
 import com.facebook.react.bridge.ReadableMap;
 import com.facebook.react.bridge.WritableMap;
 import com.facebook.react.common.LifecycleState;
@@ -68,6 +69,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
     private CodePushUpdateManager mUpdateManager;
 
     private volatile boolean mIsInvalidated = false;
+    // Null until an update check needs it.
+    private volatile SecondTry mSecondTry = null;
 
     private  boolean _allowed = true;
     private  boolean _restartInProgress = false;
@@ -122,6 +125,7 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         mIsInvalidated = true;
         getReactApplicationContext().removeLifecycleEventListener(mLifecycleEventListener);
         mAppSuspendHandler.removeCallbacks(mLoadBundleOnSuspend);
+        cancelSecondTries();
         super.invalidate();
     }
 
@@ -813,6 +817,27 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
     public void clearUpdates() {
         CodePushUtils.log("Clearing updates.");
         mCodePush.clearUpdates();
+    }
+
+    @ReactMethod
+    public void sendSecondTry(int id, String url, ReadableArray headers, Promise promise) {
+        if (mSecondTry == null) {
+            mSecondTry = new SecondTry(getReactApplicationContext());
+        }
+        mSecondTry.send(id, url, headers, promise);
+    }
+
+    @ReactMethod
+    public void cancelSecondTry(int id) {
+        if (mSecondTry != null) {
+            mSecondTry.cancel(id);
+        }
+    }
+
+    private void cancelSecondTries() {
+        if (mSecondTry != null) {
+            mSecondTry.cancelAll();
+        }
     }
 
     @ReactMethod

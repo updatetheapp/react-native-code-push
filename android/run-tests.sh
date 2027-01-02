@@ -3,8 +3,10 @@
 # temporary folder. No phone and no emulator is needed.
 #
 # Needs: Node, Java 17, the Android SDK (ANDROID_HOME) and a network connection.
+#
+# REACT_NATIVE_VERSION=<version> runs them with another version of React Native.
 set -euo pipefail
-version=0.89.1
+version="${REACT_NATIVE_VERSION:-0.89.1}"
 library="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -18,6 +20,11 @@ cd app
 npm install --no-audit --no-fund
 # A link to this folder, not a copy, so that the tests run on the files as they are.
 npm install --no-audit --no-fund "react-native-code-push@file:$library"
+
+# The second try of an update check uses this method on iOS, which is not public. Without it the second try uses fetch.
+# The Java tests look for what it uses on Android.
+grep -qF -e '- (id<RCTURLRequestHandler>)handlerForRequest:(NSURLRequest *)request' node_modules/react-native/Libraries/Network/RCTNetworking.mm ||
+  { echo "React Native $version has no handlerForRequest: in RCTNetworking.mm"; exit 1; }
 
 cat >> android/settings.gradle <<'GRADLE'
 
