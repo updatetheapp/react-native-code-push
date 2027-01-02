@@ -15,6 +15,8 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - With `updateDialog`, the dialog was lost when Android closed the activity, for example after a change of the font size. From then on the app got no update until its process ended. Now the next activity shows the dialog again. ([#88])
 - An update that the phone refuses, for example because of its signature, was logged as "previously rolled back" and not reported. Now the log says why an update failed, and the next start reports a refused one to the server as a failed update, in the same form as a rollback. So the number of failed installs of a release can go up. New: `getFailedUpdate(packageHash)` tells the reason, and `clearFailedUpdate(packageHash)` lets an update come again that was not refused for its signature. ([#71])
 - An update could miss files when the system froze the app for more than one hour while it unpacked, and another process of the app started in that time. It could also block a good update, and so could `clearUpdates()` during a download. Now this is a failed download, and the next check tries again. ([#79])
+- `clearUpdates()` in the moment in which a download ends could leave half of the update, and the app could install it. Now one of the two waits for the other.
+- An update with only the changed files was downloaded again at each check when its `hotcodepush.json` had JSON of the wrong type, for example a list instead of an object, or a number in the list of deleted files. Now it counts as a failed update and is downloaded once, as on iOS. Without the field `deletedFiles` it is installed. A file that is no JSON stays a failed download, and the next check tries again.
 - After a reload without this library, an update that still waited for a restart was reported as installed. Now only the update that runs is reported. ([#44])
 - A good update was blocked when the server sent only the changed files and the installed version changed during the download, for example after a rollback. The files were put on top of the wrong version. Now this is a failed download, and the next check tries again. ([#98])
 
@@ -27,6 +29,24 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - After a fatal JavaScript error with an empty screen, the broken update could start once more when the user closed the app. Now the next start goes back. This is for apps without their own fatal handler, see [below](#works-differently-now). ([#60], [#72])
 - In an app without scenes, a broken update that started only in the background was not rolled back until the user opened the app. ([#47])
 - A restart in the moment in which the answer to an update check arrives could crash the app. This is fixed for apps that use the `fetch` of React Native. An app with its own `fetch`, also the one that Expo 58 installs, still sends the check through that one. ([#51])
+
+### Fixed on Android and iOS
+
+- An update check without an answer is tried again after 15 seconds, and fails after 30. Before, it had one try of 60 seconds, and `sync()` answered `SYNC_IN_PROGRESS` for that time. The first try stays open, so a slow server can still answer. When one try gets 408, 429 or a status from 500 on, the check waits for the other one. The second try does not help yet when the dead connection uses HTTP/2, or when a phone cannot reach the first address of the server. Reports keep one try and 60 seconds. ([#61])
+- Android 17, app with target API level 37, update server in the local network: without the permission the check waited 60 seconds, and the error did not say why. Now it fails after 15 seconds, and the error names `ACCESS_LOCAL_NETWORK` as a possible reason. An address that starts with `10.`, or is in `100.64.0.0/10`, can also be in a VPN, which does not need the permission. Such a check keeps its second try, and the hint comes after 30 seconds. This works for an IP address and for a name that ends with `.local`. For any other name the error is the ordinary one. ([#66])
+- A start without a network logged "An unknown error occurred". Now one line says that the update server was not reached and that the app goes on with the version it has. `sync()` still gives `UNKNOWN_ERROR` and fails as before. ([#70])
+- An update was deleted at the next start when the server answered with a version range, such as `1.x`, and not with the version of the app. With `IMMEDIATE` the app could download it again and again. Now the update is saved with the version of the app, and its `appVersion` shows that one. Microsoft's server always answered with the version. The library trusts the server here: if your own server offers an update for `2.0.0` to an app 1.0, without `update_app_version`, the update now stays. ([#89])
+- With `ON_APP_RESUME`, the check when the app comes back did not call `codePushOnBinaryVersionMismatch`, and its listener stayed when the component was gone. ([#96])
+- The report of a new store version now goes to the deployment key given to `sync()`. Before, it went to the key in the configuration of the app, or nowhere when there was none. On an older native part it goes to the key of the app when there is one, as before. If a new store build has another key in its configuration, its first report now names the old key as the deployment before, so the old deployment no longer counts this phone. ([#96])
+- The typings have `ignoreFailedUpdates` and `updateAppVersion`. TypeScript then refuses a `@ts-expect-error` above `ignoreFailedUpdates`, and an own declaration of `updateAppVersion` as a required field. Remove them. ([#96])
+
+### New on Android, off by default
+
+- **`CodePushReportErrors`**: the phone keeps the first fatal JavaScript error of an update that ends before it reports ready. Set the string resource `CodePushReportErrors` to `true`, next to `CodePushDeploymentKey`. The error goes only to your update server, in the failure report that the library sends anyway, as `failure: { reason, name, message, stack }`. It has at most 500 characters of the message and 20 lines of the stack. Without the option nothing is saved or sent. The message can hold data of the user if your app writes such data into its errors. If you turn it on, name crash data in your privacy policy, and "Crash logs" in the data safety form of Google Play. A handler of your app that is set later must call the one before it, as crash reporters do. Otherwise the report has only the reason. The same is true for an error while the bundle loads, for example a syntax error, on the New Architecture in an Expo app or with your own `ReactHostDelegate`.
+
+### New in the native part on Android
+
+- `setLibraryValue` and `getLibraryValue`, a small store for the JavaScript of this library. So a later version can save something without a new build for Google Play. Your app does not need it. Now the library keeps one value there: the deployment key that got the report of the store version. It is for one process of the app.
 
 ### Native libraries
 
@@ -255,7 +275,10 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#57]: https://github.com/updatetheapp/react-native-code-push/issues/57
 [#59]: https://github.com/updatetheapp/react-native-code-push/issues/59
 [#60]: https://github.com/updatetheapp/react-native-code-push/issues/60
+[#61]: https://github.com/updatetheapp/react-native-code-push/issues/61
 [#65]: https://github.com/updatetheapp/react-native-code-push/issues/65
+[#66]: https://github.com/updatetheapp/react-native-code-push/issues/66
+[#70]: https://github.com/updatetheapp/react-native-code-push/issues/70
 [#71]: https://github.com/updatetheapp/react-native-code-push/issues/71
 [#72]: https://github.com/updatetheapp/react-native-code-push/issues/72
 [#79]: https://github.com/updatetheapp/react-native-code-push/issues/79
@@ -264,4 +287,6 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#86]: https://github.com/updatetheapp/react-native-code-push/issues/86
 [#87]: https://github.com/updatetheapp/react-native-code-push/issues/87
 [#88]: https://github.com/updatetheapp/react-native-code-push/issues/88
+[#89]: https://github.com/updatetheapp/react-native-code-push/issues/89
+[#96]: https://github.com/updatetheapp/react-native-code-push/issues/96
 [#98]: https://github.com/updatetheapp/react-native-code-push/issues/98

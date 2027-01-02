@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import com.facebook.react.bridge.Arguments;
+import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.bridge.ReadableMap;
 import com.facebook.react.bridge.WritableMap;
 
@@ -20,6 +21,7 @@ public class CodePushTelemetryManager {
     private final String DEPLOYMENT_FAILED_STATUS = "DeploymentFailed";
     private final String DEPLOYMENT_KEY_KEY = "deploymentKey";
     private final String DEPLOYMENT_SUCCEEDED_STATUS = "DeploymentSucceeded";
+    private final String FAILURE_KEY = "failure";
     private final String LABEL_KEY = "label";
     private final String LAST_DEPLOYMENT_REPORT_KEY = "CODE_PUSH_LAST_DEPLOYMENT_REPORT";
     private final String PACKAGE_KEY = "package";
@@ -38,9 +40,13 @@ public class CodePushTelemetryManager {
 
     // JavaScript has the reports of these rollbacks, and did not say yet if they were sent.
     private final Set<String> mRollbacksInReport = new HashSet<>();
+    private final SettingsManager mSettingsManager;
+    private final UpdateErrors mUpdateErrors;
 
     public CodePushTelemetryManager(Context applicationContext) {
         mSettings = applicationContext.getSharedPreferences(CodePushConstants.CODE_PUSH_PREFERENCES, 0);
+        mSettingsManager = new SettingsManager(applicationContext);
+        mUpdateErrors = new UpdateErrors(applicationContext);
     }
 
     public WritableMap getBinaryUpdateReport(String appVersion) {
@@ -86,9 +92,53 @@ public class CodePushTelemetryManager {
 
     public WritableMap getRollbackReport(WritableMap lastFailedPackage) {
         WritableMap reportMap =  Arguments.createMap();
+        String packageHash = CodePushUtils.tryGetString(lastFailedPackage, CodePushConstants.PACKAGE_HASH_KEY);
         reportMap.putMap(PACKAGE_KEY, lastFailedPackage);
         reportMap.putString(STATUS_KEY, DEPLOYMENT_FAILED_STATUS);
+        if (mUpdateErrors.isOn() && packageHash != null) {
+            addFailure(reportMap, packageHash);
+        }
         return reportMap;
+    }
+
+    private void addFailure(WritableMap reportMap, String packageHash) {
+        JSONObject error = mUpdateErrors.get(packageHash);
+        JSONObject failedPackage = mSettingsManager.getFailedUpdate(packageHash);
+        // JavaScript can take the update off the list before the report.
+        String reason = failedPackage == null ? null : failedPackage.optString(CodePushConstants.FAILED_REASON_KEY, null);
+        if (reason == null && error == null) {
+            return;
+        }
+
+        WritableMap failure = Arguments.createMap();
+        failure.putString("reason", reason == null ? CodePushConstants.FAILED_REASON_CRASHED : reason);
+        if (error != null) {
+            for (String key : new String[]{UpdateErrors.NAME_KEY, UpdateErrors.MESSAGE_KEY, UpdateErrors.STACK_KEY}) {
+                if (error.has(key)) {
+                    failure.putString(key, error.optString(key));
+                }
+            }
+        }
+        reportMap.putMap(FAILURE_KEY, failure);
+    }
+
+    void observeErrors() {
+        mUpdateErrors.observe(mSettingsManager);
+    }
+
+    void observeLoadingErrors(ReactApplicationContext reactContext) {
+        mUpdateErrors.observeLoading(reactContext, mSettingsManager);
+    }
+
+    boolean hasError(String packageHash) {
+        return mUpdateErrors.get(packageHash) != null;
+    }
+
+    // An error belongs to the update that is installed and not ready, or to a report that the server does not have yet.
+    void removeOldErrors() {
+        JSONObject pendingUpdate = mSettingsManager.getPendingUpdate();
+        String pendingHash = pendingUpdate == null ? null : pendingUpdate.optString(CodePushConstants.PENDING_UPDATE_HASH_KEY);
+        mUpdateErrors.keepOnly(hash -> hash.equals(pendingHash) || isUnreportedRollback(hash));
     }
 
     // Kept until JavaScript says that the report was sent, also when the process ends before.
@@ -217,6 +267,7 @@ public class CodePushTelemetryManager {
                 saveUnreportedRollbacks(getUnreportedRollbacksWithout(packageHash));
                 mRollbacksInReport.remove(packageHash);
             }
+            removeOldErrors();
             return;
         }
         
@@ -242,6 +293,8 @@ public class CodePushTelemetryManager {
 
         setLastRollbackReportFailed(false);
         JSONObject statusReportJSON = CodePushUtils.convertReadableToJsonObject(statusReport);
+        // Nothing would remove the text of the error there when the option is gone.
+        statusReportJSON.remove(FAILURE_KEY);
         mSettings.edit().putString(RETRY_DEPLOYMENT_REPORT_KEY, statusReportJSON.toString()).commit();
     }
 

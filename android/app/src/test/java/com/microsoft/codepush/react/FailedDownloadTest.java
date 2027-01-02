@@ -265,6 +265,52 @@ public class FailedDownloadTest {
         app.install("three", CodePushInstallMode.ON_NEXT_RESTART, 0);
     }
 
+    // A fault of the server or of the release. The same manifest would come again with each check.
+    @Test
+    public void aManifestWithAWrongTypeIsAFailedUpdate() throws IOException {
+        int number = 0;
+        for (String manifest : new String[]{"[]", "[{\"deletedFiles\":[]}]", "{\"deletedFiles\":{}}", "{\"deletedFiles\":\"image.png\"}",
+                "{\"deletedFiles\":null}", "{\"deletedFiles\":[1]}", "{\"deletedFiles\":[null]}", "{\"deletedFiles\":[[]]}"}) {
+            String hash = "wrong type " + number++;
+            answer = ok(zip(BUNDLE, "new", "hotcodepush.json", manifest));
+
+            Throwable error = download(hash).error;
+
+            assertTrue(manifest + error, error instanceof CodePushInvalidUpdateException);
+            assertEquals("not_a_package", app.settings.getFailedUpdate(hash).optString("failedReason"));
+            assertFalse(new File(files.getRoot(), "CodePush/" + hash).exists());
+            assertNoLeftovers();
+        }
+        assertTheRollbackRuns("old one");
+    }
+
+    @Test
+    public void aManifestThatIsNoJsonIsNotAFailedUpdate() throws IOException {
+        for (String manifest : new String[]{"", "{\"deletedFiles\":[\"image", "[", "<html></html>"}) {
+            answer = ok(zip(BUNDLE, "new", "hotcodepush.json", manifest));
+
+            Throwable error = download("three").error;
+
+            assertNotNull(manifest, error);
+            assertFalse(manifest + error, error instanceof CodePushInvalidUpdateException);
+            assertFalse(app.settings.isFailedHash("three"));
+            assertNoLeftovers();
+        }
+    }
+
+    // iOS takes it too. The hash of a diff is always checked, so a file that should be gone is found.
+    @Test
+    public void aManifestWithoutDeletedFilesDeletesNothing() throws Exception {
+        app.write("CodePush/two/image.png", "image");
+        String hash = hashOf("new", "image");
+        answer = ok(zip(BUNDLE, "new", "hotcodepush.json", "{}"));
+
+        assertNull(download(hash).error);
+
+        assertEquals("new", read(hash + "/" + BUNDLE));
+        assertEquals("image", read(hash + "/image.png"));
+    }
+
     @Test
     public void aFailedDownloadLeavesNothing() throws IOException {
         answer = ok(zip("other.txt", "other"));
