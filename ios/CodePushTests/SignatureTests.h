@@ -533,3 +533,39 @@ TEST(manifestThatCannotBeReadIsNotAFailedUpdate)
         }
     }
 }
+
+#pragma mark - Update with only the changed files
+
+// The changed files fit to "second", which starts the download and goes away before the files are there.
+TEST(changedFilesThatArriveAfterARollbackDoNotBlockTheUpdate)
+{
+    begin(NO);
+    install(@"second", CodePushInstallModeOnNextRestart);
+    [CodePush registerStartOfPendingUpdate];
+    Files *changedFiles = diff(update(@"new"), @"{\"deletedFiles\":[\"app.jsbundle\"]}");
+    NSString *hash = hashOf(update(@"new"));
+    serverChunks = @[zip(changedFiles)];
+
+    HeldDownload *held = [HeldDownload of:hash path:@"/held"];
+    [CodePush rollbackPackage];
+    NSDictionary *before = disk();
+    [held end:@selector(finish)];
+    CHECK(held.error, @"The changed files were put on top of another version");
+    CHECK(![CodePush isFailedHash:hash], @"The good update is on the failed list");
+    NSMutableDictionary *after = [disk() mutableCopy];
+    [after removeObjectsForKeys:before.allKeys];
+    CHECK(after.count == 0, @"Left on the disk: %@", after.allKeys);
+
+    NSError *error = download(hash, NO);
+    CHECK([CodePush isFailedHash:hash] && error, @"Changed files that do not fit must still be refused");
+}
+
+TEST(changedFilesThatArriveWithoutARestartAreAccepted)
+{
+    begin(NO);
+    install(@"second", CodePushInstallModeOnNextRestart);
+    serverChunks = @[zip(diff(update(@"new"), @"{\"deletedFiles\":[\"app.jsbundle\"]}"))];
+    HeldDownload *held = [HeldDownload of:hashOf(update(@"new")) path:@"/held"];
+    [held end:@selector(finish)];
+    CHECK(!held.error, @"%@", held.error);
+}

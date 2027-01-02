@@ -121,6 +121,9 @@ static NSString *const UnzippedFolderName = @"unzipped";
         reportFailure(err);
     };
 
+    // The server sends the files that changed since this version.
+    NSString *hashAtStart = [self getCurrentPackageHash:nil];
+
     // An update with this hash can already be there, also as the one to go back to. It stays until the new one
     // is complete and checked.
     NSString *newUpdateFolderPath = [downloadFolderPath stringByAppendingPathComponent:NewUpdateFolderName];
@@ -228,6 +231,20 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                                 }
                                                             }
                                                             
+                                                            // After the copy, because a rollback can also come during it.
+                                                            NSString *hashNow = [self getCurrentPackageHash:&error];
+                                                            if (error) {
+                                                                failCallback(error);
+                                                                return;
+                                                            }
+                                                            if (hashNow != hashAtStart && ![hashNow isEqualToString:hashAtStart]) {
+                                                                // Not a CodePush error, because the update is good and can install later.
+                                                                failCallback([NSError errorWithDomain:NSCocoaErrorDomain
+                                                                                                 code:NSFileReadUnknownError
+                                                                                             userInfo:@{ NSLocalizedDescriptionKey: @"The installed version changed during the download, so the changed files do not fit to it." }]);
+                                                                return;
+                                                            }
+
                                                             // Delete files mentioned in the manifest.
                                                             NSString *manifestContent = [NSString stringWithContentsOfFile:diffManifestFilePath
                                                                                                                   encoding:NSUTF8StringEncoding

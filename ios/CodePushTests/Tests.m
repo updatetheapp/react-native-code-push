@@ -1,6 +1,7 @@
 #import "CodePush.h"
 #import <CommonCrypto/CommonCrypto.h>
 #import <crt_externs.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 #import "SSZipArchive.h"
 
@@ -19,6 +20,15 @@
 - (void)getUpdateMetadata:(CodePushUpdateState)state resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)downloadUpdate:(NSDictionary *)package notifyProgress:(BOOL)notifyProgress resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)installUpdate:(NSDictionary *)package installMode:(CodePushInstallMode)mode minimumBackgroundDuration:(int)duration resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+@end
+
+@interface CodePush (TestsOfPrivateClassMethods)
++ (BOOL)registerStartOfPendingUpdate;
++ (void)rollbackPackage;
+@end
+
+@interface CodePushPackage (Tests)
++ (BOOL)createDownloadFolder:(NSString *)path error:(NSError **)error;
 @end
 
 @interface CodePushDownloadHandler (Tests) <NSURLConnectionDataDelegate>
@@ -1398,6 +1408,26 @@ TEST(cleanupKeepsADownloadOfThisLaunch)
     [CodePushPackage performSelector:NSSelectorFromString(@"removeUnfinishedDownloads")];
     [download end:@selector(finish)];
     checkIsComplete(hash, download.error);
+}
+
+// The folder of all downloads goes away with the last one, in the moment in which the next one makes its folder there.
+TEST(downloadFolderIsThereWhenAnotherOneGoesAway)
+{
+    SEL newPath = NSSelectorFromString(@"getNewDownloadFolderPath"), removeFolder = NSSelectorFromString(@"removeDownloadFolder:");
+    [NSFileManager.defaultManager createDirectoryAtPath:file(@"") withIntermediateDirectories:YES attributes:nil error:nil];
+    __block int failed = 0;
+    dispatch_apply(4, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
+        for (int n = 0; n < 2000; n++) {
+            @autoreleasepool {
+                NSString *path = ((id (*)(id, SEL))objc_msgSend)(CodePushPackage.class, newPath);
+                if (![CodePushPackage createDownloadFolder:path error:nil] || ![NSFileManager.defaultManager fileExistsAtPath:path]) {
+                    @synchronized (tests) { failed++; }
+                }
+                ((void (*)(id, SEL, id))objc_msgSend)(CodePushPackage.class, removeFolder, path);
+            }
+        }
+    });
+    CHECK(failed == 0, @"%d folders were not there", failed);
 }
 
 #pragma mark - Restart

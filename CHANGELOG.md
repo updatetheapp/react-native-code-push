@@ -20,6 +20,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - After another fatal JavaScript error before the update reported ready, the broken update could start once more when the user closed the app. Now the next start goes back. This is for apps without their own fatal handler, see [below](#works-differently-now). ([#60], [#72])
 - In an app without scenes, a broken update that started only in the background was not rolled back until the user opened the app. ([#47])
 - A restart in the moment in which the answer to an update check arrives could crash the app. This is fixed for apps that use the `fetch` of React Native. An app with its own `fetch`, also the one that Expo 58 installs, still sends the check through that one. ([#51])
+- A good update could be blocked for ever when the library went back to the version before during the download, and the server had sent only the changed files. Now the download fails, and the next check loads the update. ([#77])
 
 ### Works differently now
 
@@ -241,3 +242,4 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#60]: https://github.com/updatetheapp/react-native-code-push/issues/60
 [#65]: https://github.com/updatetheapp/react-native-code-push/issues/65
 [#72]: https://github.com/updatetheapp/react-native-code-push/issues/72
+[#77]: https://github.com/updatetheapp/react-native-code-push/issues/77
