@@ -48,7 +48,7 @@ class CodePushBundlePatch {
     static final String NO_MATCH = "no_match";
     // The process ended during the try.
     static final String INTERRUPTED = "interrupted";
-    // No answer, an error of the server, or no whole zip.
+    // No answer, an error of the server, no whole zip, or no free space for it.
     static final String DOWNLOAD_FAILED = "download_failed";
     // The patch or its manifest cannot be used.
     static final String PATCH_REFUSED = "patch_refused";
@@ -57,7 +57,7 @@ class CodePushBundlePatch {
     static final String TOO_SLOW = "too_slow";
     // The bundle was right, but not the rest of the update, for example its signature.
     static final String UPDATE_FAILED = "update_failed";
-    // Anything else, for example no free space.
+    // Anything else, for example no free space for the new bundle.
     static final String FAILED = "failed";
 
     // Longer, and the full update is the better way.
