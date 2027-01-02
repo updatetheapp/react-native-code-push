@@ -24,6 +24,21 @@ export interface DownloadProgress {
 
 export interface LocalPackage extends Package {
     /**
+     * What came of the patch for the JavaScript bundle. Only right after the download, and only when the server sent patches.
+     * "applied" means that the patch was used. With every other value the full update was downloaded:
+     *
+     * - "no_match": no patch was for a bundle on this phone.
+     * - "interrupted": the app ended during an earlier try of this update.
+     * - "download_failed": the patch did not arrive.
+     * - "patch_refused": the patch cannot be used.
+     * - "hash_wrong": the patch gave another bundle than that of the update.
+     * - "too_slow": the try took longer than five minutes.
+     * - "update_failed": the bundle was right, but not the rest of the update, for example its signature.
+     * - "failed": anything else, for example no free space.
+     */
+    bundlePatchResult?: "applied" | "no_match" | "interrupted" | "download_failed" | "patch_refused" | "hash_wrong" | "too_slow" | "update_failed" | "failed";
+
+    /**
      * Installs the update by saving it to the location on disk where the runtime expects to find the latest version of the app.
      *
      * @param installMode Indicates when you would like the update changes to take affect for the end-user.

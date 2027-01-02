@@ -1,7 +1,7 @@
 // The patches in the answer of the update check. The answers go through the real request adapter and the real SDK.
 const assert = require("node:assert");
 const { test } = require("node:test");
-const { load } = require("./load-codepush");
+const { load, loadCodePush } = require("./load-codepush");
 
 const CONFIG = { serverUrl: "https://updates.test/", appVersion: "1.2.3", deploymentKey: "app-key", clientUniqueId: "phone-1" };
 const UPDATE_INFO = { is_available: true, label: "v8", package_hash: "hash8", download_url: "https://files.test/8" };
@@ -113,4 +113,58 @@ test("a report with a body goes through with all its arguments", () => {
   assert.deepStrictEqual(calls[0].slice(0, 4), [true, 2, "https://updates.test/", "{}"]);
   assert.strictEqual(calls[0].length, 5);
   assert.deepStrictEqual(answers, [[null, { statusCode: 200, body: "" }]]);
+});
+
+// ---- the whole library
+
+// Gives the update, what the native part got for the download, what the app got, and the requests.
+async function checkAndDownload(answer, native) {
+  const handedOver = [];
+  const requests = [];
+  const codePush = loadCodePush({
+    getConfiguration: async () => CONFIG,
+    getUpdateMetadata: async () => null,
+    isFailedUpdate: async () => false,
+    downloadUpdate: async (update) => {
+      handedOver.push(update);
+      return { packageHash: update.packageHash, ...(update.bundlePatches && { bundlePatchResult: "applied" }) };
+    },
+    ...native
+  }, null, {
+    fetch: async (url, { method, headers, body }) => {
+      requests.push({ url, method, headers, body });
+      return { status: 200, text: async () => answer };
+    }
+  });
+  const update = await codePush.checkForUpdate();
+  const downloaded = await update.download();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  return { update, handedOver, downloaded, requests };
+}
+
+test("the native part gets the patches with the update, and the app gets the result", async () => {
+  const { handedOver, downloaded } = await checkAndDownload(answerWith([PATCH]), { codePushBundlePatchVersion: 1 });
+  assert.strictEqual(JSON.stringify(handedOver[0].bundlePatches), PASSED_ON);
+  assert.strictEqual(handedOver[0].downloadUrl, UPDATE_INFO.download_url);
+  assert.strictEqual(downloaded.bundlePatchResult, "applied");
+});
+
+const without = {
+  "the native part is older": [answerWith([PATCH]), {}],
+  "the server sends no patches": [WITHOUT, { codePushBundlePatchVersion: 1 }]
+};
+for (const [name, [answer, native]] of Object.entries(without)) {
+  test(`nothing of the patches is there when ${name}`, async () => {
+    const { update, handedOver, downloaded } = await checkAndDownload(answer, native);
+    assert.ok(!("bundlePatches" in update));
+    assert.ok(!("bundlePatches" in handedOver[0]));
+    assert.ok(!("bundlePatchResult" in downloaded));
+  });
+}
+
+test("the server gets the same requests with and without patches", async () => {
+  const before = await checkAndDownload(WITHOUT, {});
+  const after = await checkAndDownload(answerWith([PATCH]), { codePushBundlePatchVersion: 1 });
+  assert.strictEqual(before.requests.length, 2);
+  assert.strictEqual(JSON.stringify(after.requests), JSON.stringify(before.requests));
 });
