@@ -279,6 +279,34 @@ TEST(signedUpdateIsAccepted)
     checkAccepted(@"full", zip(sign(update(@"new"), ourKey())), hashOf(update(@"new")));
 }
 
+static NSData *signedBefore(NSString *name)
+{
+    return [NSData dataWithContentsOfFile:[NSProcessInfo.processInfo.environment[@"CODEPUSH_SIGNED_BEFORE"] stringByAppendingPathComponent:name]];
+}
+
+static NSString *signedBeforeText(NSString *name)
+{
+    return [[NSString alloc] initWithData:signedBefore(name) encoding:NSUTF8StringEncoding];
+}
+
+// Keys, signatures and zip files from before a library was updated. The private keys do not exist any more.
+static void checkSignedBefore(NSString *bits)
+{
+    begin(YES);
+    publicKey = signedBeforeText([NSString stringWithFormat:@"key-%@.pem", bits]);
+    checkAccepted(bits, signedBefore([NSString stringWithFormat:@"ios-%@.zip", bits]), signedBeforeText([NSString stringWithFormat:@"ios-%@.hash", bits]));
+}
+
+TEST(updateThatWasSignedBeforeIsAccepted) { checkSignedBefore(@"2048"); }
+TEST(updateThatWasSignedBeforeWithALongKeyIsAccepted) { checkSignedBefore(@"4096"); }
+
+TEST(updateThatWasSignedBeforeIsRefusedWithAnotherKey)
+{
+    begin(YES);
+    publicKey = signedBeforeText(@"key-4096.pem");
+    checkRefused(@"another key", signedBefore(@"ios-2048.zip"), signedBeforeText(@"ios-2048.hash"));
+}
+
 TEST(signedDiffIsAccepted)
 {
     begin(YES);

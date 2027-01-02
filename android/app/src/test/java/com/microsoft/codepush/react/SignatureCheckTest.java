@@ -111,6 +111,28 @@ public class SignatureCheckTest {
         assertEquals("new", read(hash + "/CodePush/" + BUNDLE));
     }
 
+    /** Keys, signatures and zip files from before a library was updated. The private keys do not exist any more. */
+    @Test
+    public void anUpdateThatWasSignedBeforeIsAccepted() throws Exception {
+        for (String bits : Arrays.asList("2048", "4096")) {
+            String hash = new String(resource("android-" + bits + ".hash"));
+            String key = new String(resource("key-" + bits + ".pem"));
+
+            download(resource("android-" + bits + ".zip"), hash, key);
+
+            assertEquals(bits, "new", read(hash + "/CodePush/" + BUNDLE));
+            assertEquals(bits, "/CodePush/" + BUNDLE, manager.getPackage(hash).getString("bundlePath"));
+        }
+    }
+
+    @Test
+    public void anUpdateThatWasSignedBeforeIsRefusedWithAnotherKey() throws Exception {
+        String hash = new String(resource("android-2048.hash"));
+
+        assertThrows(CodePushInvalidUpdateException.class,
+                () -> download(resource("android-2048.zip"), hash, new String(resource("key-4096.pem"))));
+    }
+
     @Test
     public void aSignedDiffIsAccepted() throws Exception {
         Map<String, String> result = update("new");
@@ -496,6 +518,12 @@ public class SignatureCheckTest {
             } else {
                 content.put(file.getPath(), new String(Files.readAllBytes(file.toPath())));
             }
+        }
+    }
+
+    private static byte[] resource(String name) throws IOException {
+        try (InputStream stream = SignatureCheckTest.class.getResourceAsStream("/signed-before-9.1.0/" + name)) {
+            return stream.readAllBytes();
         }
     }
 
