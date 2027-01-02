@@ -25,6 +25,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - An update that the phone refuses, for example because of its signature, was logged as "previously rolled back" and not reported. Now the log says why an update failed, and the next start reports a refused one to the server as a failed update, in the same form as a rollback. So the number of failed installs of a release can go up. New: `getFailedUpdate(packageHash)` tells the reason, and `clearFailedUpdate(packageHash)` lets an update come again that was not refused for its signature. ([#71])
 - An update could miss files when the system froze the app for more than one hour while it unpacked, and another process of the app started in that time. It could also block a good update, and so could `clearUpdates()` during a download. Now this is a failed download, and the next check tries again. ([#79])
 - After a reload without this library, an update that still waited for a restart was reported as installed. Now only the update that runs is reported. ([#44])
+- A good update was blocked when the server sent only the changed files and the installed version changed during the download, for example after a rollback. The files were put on top of the wrong version. Now this is a failed download, and the next check tries again. ([#98])
 
 ### Fixed on iOS
 
@@ -305,3 +306,4 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#88]: https://github.com/updatetheapp/react-native-code-push/issues/88
 [#89]: https://github.com/updatetheapp/react-native-code-push/issues/89
 [#96]: https://github.com/updatetheapp/react-native-code-push/issues/96
+[#98]: https://github.com/updatetheapp/react-native-code-push/issues/98
