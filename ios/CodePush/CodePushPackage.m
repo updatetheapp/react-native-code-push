@@ -430,7 +430,7 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                                     CPLog(@"The update contents succeeded the data integrity check.");
                                                                 }
                                                             } else {
-                                                                NSString *folderHash = [CodePushUpdateUtils computeHashForFolder:newUpdateFolderPath error:nil];
+                                                                NSString *folderHash = [CodePushUpdateUtils computeHashForFolder:newUpdateFolderPath expectedHash:newUpdateHash error:nil];
                                                                 BOOL isHashRight = [folderHash isEqualToString:newUpdateHash];
                                                                 error = [self errorForFullUpdateWithRightHash:isHashRight];
                                                                 if (error) {

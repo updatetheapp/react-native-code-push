@@ -125,7 +125,10 @@ NSString * const IgnoreCodePushMetadata = @".codepushrelease";
                                      error:(NSError **)error
 {
     //sort manifest strings to make sure, that they are completely equal with manifest strings has been generated in cli!
-    NSArray *sortedManifest = [manifest sortedArrayUsingSelector:@selector(compare:)];
+    // The CLI sorts by character code.
+    NSArray *sortedManifest = [manifest sortedArrayUsingComparator:^NSComparisonResult(NSString *first, NSString *second) {
+        return [first compare:second options:NSLiteralSearch];
+    }];
     NSData *manifestData = [NSJSONSerialization dataWithJSONObject:sortedManifest
                                                            options:kNilOptions
                                                              error:error];
@@ -310,7 +313,7 @@ NSString * const IgnoreCodePushMetadata = @".codepushrelease";
 {
     CPLog(@"Verifying hash for folder path: %@", finalUpdateFolder);
     
-    NSString *actualHash = [self computeHashForFolder:finalUpdateFolder error:error];
+    NSString *actualHash = [self computeHashForFolder:finalUpdateFolder expectedHash:expectedHash error:error];
     if (!actualHash) {
         return NO;
     }
@@ -320,14 +323,30 @@ NSString * const IgnoreCodePushMetadata = @".codepushrelease";
     return [actualHash isEqualToString:expectedHash];
 }
 
+/*
+ * iOS writes a letter with an accent, or a Korean one, as several characters. The CLI mostly used the short form. So
+ * if the names of the disk give another hash than the expected one, the short form counts too. The content of each
+ * file is in both hashes.
+ */
 + (NSString *)computeHashForFolder:(NSString *)folderPath
+                      expectedHash:(NSString *)expectedHash
                              error:(NSError **)error
 {
     NSMutableArray *manifest = [NSMutableArray array];
     if (![self addContentsOfFolderToManifest:folderPath pathPrefix:@"" manifest:manifest error:error]) {
         return nil;
     }
-    return [self computeFinalHashFromManifest:manifest error:error];
+    NSString *hash = [self computeFinalHashFromManifest:manifest error:error];
+    if (!hash || [hash isEqualToString:expectedHash]) {
+        return hash;
+    }
+
+    NSMutableArray *composedManifest = [NSMutableArray arrayWithCapacity:manifest.count];
+    for (NSString *entry in manifest) {
+        [composedManifest addObject:entry.precomposedStringWithCanonicalMapping];
+    }
+    NSString *composedHash = [self computeFinalHashFromManifest:composedManifest error:nil];
+    return [composedHash isEqualToString:expectedHash] ? composedHash : hash;
 }
 
 // remove BEGIN / END tags and line breaks from public key string

@@ -231,6 +231,7 @@ extern NSString *const CodePushRefusalCrashed;        // Not refused before its 
 
 // The hash that the CLI and the server compute for a release with more than one file.
 + (NSString *)computeHashForFolder:(NSString *)folderPath
+                      expectedHash:(NSString *)expectedHash
                              error:(NSError **)error;
 
 + (NSString *)computeHashForData:(NSData *)inputData;

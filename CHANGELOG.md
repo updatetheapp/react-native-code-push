@@ -28,6 +28,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - In an app with two React Native hosts, a good update was rolled back when the second host started before the update reported ready. An old `RCTBridge` that is left in the AppDelegate counts as a host too, and the log now names it. ([#46])
 - The app crashed at every start when the bundle of an installed update was missing. Now the version before runs, or the bundle of the store, and the phone can load the update again. While the phone is locked, nothing is deleted. ([#84])
 - The files of the running update could be deleted: the server went back to it before a waiting update had started, and then the next update was installed. ([#86])
+- An update with a file name such as `é.png` or `중요.png` was refused when the phone got only the changed files, or when the app has a public key. ([#85])
 
 ### Works differently now
 
@@ -253,3 +254,4 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#77]: https://github.com/updatetheapp/react-native-code-push/issues/77
 [#84]: https://github.com/updatetheapp/react-native-code-push/issues/84
 [#86]: https://github.com/updatetheapp/react-native-code-push/issues/86
+[#85]: https://github.com/updatetheapp/react-native-code-push/issues/85
