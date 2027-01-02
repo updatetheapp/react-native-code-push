@@ -42,6 +42,9 @@ typedef void (^RCTPromiseRejectBlock)(NSString *code, NSString *message, NSError
 
 UIApplication *RCTSharedApplication(void);
 void RCTFatal(NSError *error);
+extern NSString *const RCTFatalExceptionName;
+extern NSString *const RCTJSStackTraceKey;
+NSString *RCTFormatError(NSString *message, NSArray<NSDictionary<NSString *, id> *> *stackTrace, NSUInteger maxMessageLength);
 typedef void (^RCTFatalHandler)(NSError *error);
 void RCTSetFatalHandler(RCTFatalHandler fatalHandler);
 RCTFatalHandler RCTGetFatalHandler(void);

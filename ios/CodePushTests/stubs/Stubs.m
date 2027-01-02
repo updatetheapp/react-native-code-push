@@ -62,8 +62,29 @@ RCTFatalHandler RCTGetFatalHandler(void)
     return currentFatalHandler;
 }
 
+NSString *const RCTFatalExceptionName = @"RCTFatalException";
+NSString *const RCTJSStackTraceKey = @"RCTJSStackTraceKey";
+
+NSString *RCTFormatError(NSString *message, NSArray<NSDictionary<NSString *, id> *> *stackTrace, NSUInteger maxMessageLength)
+{
+    if (maxMessageLength > 0 && message.length > maxMessageLength) {
+        message = [[message substringToIndex:maxMessageLength] stringByAppendingString:@"..."];
+    }
+    return [NSString stringWithFormat:@"%@, stack:\n%@", message, [stackTrace valueForKey:@"methodName"]];
+}
+
+// Like React Native: first the log, and only then the question for the handler.
 void RCTFatal(NSError *error)
 {
-    NSLog(@"RCTFatal: %@", error);
-    abort();
+    currentLogFunction(RCTLogLevelFatal, RCTLogSourceNative, nil, nil, error.localizedDescription);
+    RCTFatalHandler handler = currentFatalHandler;
+    if (handler) {
+        handler(error);
+        return;
+    }
+    NSMutableDictionary *userInfo = [error.userInfo mutableCopy];
+    userInfo[@"RCTUntruncatedMessageKey"] = RCTFormatError(error.localizedDescription, error.userInfo[RCTJSStackTraceKey], -1);
+    @throw [[NSException alloc] initWithName:[NSString stringWithFormat:@"%@: %@", RCTFatalExceptionName, error.localizedDescription]
+                                      reason:RCTFormatError(error.localizedDescription, error.userInfo[RCTJSStackTraceKey], 175)
+                                    userInfo:userInfo];
 }

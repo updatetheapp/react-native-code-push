@@ -103,6 +103,13 @@ static NSString * const PublicKeyKey = @"publicKey";
     return [value respondsToSelector:@selector(boolValue)] && [value boolValue];
 }
 
+// Off by default, because the message of an error can hold data of the user.
+- (BOOL)reportsErrors
+{
+    id value = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CodePushReportErrors"];
+    return [value respondsToSelector:@selector(boolValue)] && [value boolValue];
+}
+
 - (void)setAppVersion:(NSString *)appVersion
 {
     [_configDictionary setValue:appVersion forKey:AppVersionConfigKey];

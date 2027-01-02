@@ -120,6 +120,7 @@ static BOOL appHandledFatalError = NO;
 
 // What React Native writes into the message of a fatal error that ends the screen. It writes the first one when the
 // bundle did not run to its end, and the second one when React took the components away.
+static NSString *const JavaScriptErrorMark = @"Unhandled JS Exception: ";
 static NSString *const LoadErrorMark = @"[runtime not ready]: ";
 static NSString *const ComponentErrorMark = @"This error is located at:";
 
@@ -264,6 +265,7 @@ static NSString *const LatestRollbackCountKey = @"count";
         [self repairPendingUpdate];
         [CodePushPackage removeUnfinishedDownloads];
         [self removeFilesOfFailedUpdates];
+        [self removeErrorsOfOtherUpdates];
     }
 
     NSString *logMessageFormat = @"Loading JS bundle from %@";
@@ -798,8 +800,54 @@ static NSString *const LatestRollbackCountKey = @"count";
         appHandledFatalError = appHandledFatalError || isHandled;
         [self loadingUpdateHadFatalError:isHandled];
         [self leaveUpdateIfErrorEndsTheScreen:message];
+        if ([message hasPrefix:JavaScriptErrorMark]) {
+            [self saveErrorOfLoadingUpdate];
+        }
     });
     functionWithObserver = RCTGetLogFunction();
+}
+
+/*
+ * For the option CodePushReportErrors. The log has no stack, only the error object has it. React Native gives that to
+ * the fatal handler right after it logged the error, and it asks for the handler only then. So for this one call there
+ * is a handler of our own. It puts the handler from before back, and then that one gets the error. Without one it does
+ * what React Native does. So it does not matter when the app or a crash reporter sets its handler.
+ */
++ (void)saveErrorOfLoadingUpdate
+{
+    NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+    if (![CodePushConfig current].reportsErrors || isRunningBinaryVersion || ![pendingUpdate[PendingUpdateIsLoadingKey] boolValue]) {
+        return;
+    }
+
+    RCTFatalHandler handlerBefore = RCTGetFatalHandler();
+    RCTSetFatalHandler(^(NSError *error) {
+        RCTSetFatalHandler(handlerBefore);
+        @try {
+            [CodePushTelemetryManager saveError:error ofUpdate:pendingUpdate[PendingUpdateHashKey]];
+        } @catch (NSException *exception) {
+            CPLog(@"The error of the update could not be saved: %@", exception);
+        }
+
+        if (handlerBefore) {
+            handlerBefore(error);
+            return;
+        }
+#ifndef DEBUG
+        // The same as in RCTFatal.
+        NSMutableDictionary *userInfo = [error.userInfo mutableCopy];
+        userInfo[@"RCTUntruncatedMessageKey"] = RCTFormatError(error.localizedDescription, [self stackOfError:error], -1);
+        @throw [[NSException alloc] initWithName:[NSString stringWithFormat:@"%@: %@", RCTFatalExceptionName, error.localizedDescription]
+                                          reason:RCTFormatError(error.localizedDescription, [self stackOfError:error], 175)
+                                        userInfo:userInfo];
+#endif
+    });
+}
+
++ (NSArray *)stackOfError:(NSError *)error
+{
+    NSArray *stack = error.userInfo[RCTJSStackTraceKey];
+    return [stack isKindOfClass:[NSArray class]] ? stack : nil;
 }
 
 + (void)loadingUpdateHadFatalError:(BOOL)isHandled
@@ -989,6 +1037,11 @@ static NSString *const LatestRollbackCountKey = @"count";
     return nil;
 }
 
++ (NSString *)failureReasonOfUpdate:(NSString *)packageHash
+{
+    return [self failedUpdateWithHash:packageHash][FailureReasonKey];
+}
+
 /*
  * This method checks to see whether a specific package hash
  * represents a downloaded and installed update, that hasn't
@@ -1135,6 +1188,14 @@ static NSString *const LatestRollbackCountKey = @"count";
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
     [preferences removeObjectForKey:PendingUpdateKey];
     [preferences synchronize];
+    [CodePushTelemetryManager removeErrorsOfUpdatesExcept:nil];
+}
+
+// An error belongs to the update that is installed, or to a report that is not sent yet.
++ (void)removeErrorsOfOtherUpdates
+{
+    NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+    [CodePushTelemetryManager removeErrorsOfUpdatesExcept:pendingUpdate[PendingUpdateHashKey]];
 }
 
 + (void)restorePendingUpdate:(NSDictionary *)pendingUpdate
@@ -1486,6 +1547,7 @@ RCT_EXPORT_METHOD(installUpdate:(NSDictionary*)updatePackage
         [self savePendingUpdate:updatePackage[PackageHashKey]
                       isLoading:NO
                        replaces:nil];
+        [[self class] removeErrorsOfOtherUpdates];
 
         _installMode = installMode;
         if (_installMode == CodePushInstallModeOnNextResume || _installMode == CodePushInstallModeOnNextSuspend) {
@@ -1753,6 +1815,7 @@ RCT_EXPORT_METHOD(getNewStatusReport:(RCTPromiseResolveBlock)resolve
 RCT_EXPORT_METHOD(recordStatusReported:(NSDictionary *)statusReport)
 {
     [CodePushTelemetryManager recordStatusReported:statusReport];
+    [self.class removeErrorsOfOtherUpdates];
 }
 
 RCT_EXPORT_METHOD(saveStatusReportForRetry:(NSDictionary *)statusReport)

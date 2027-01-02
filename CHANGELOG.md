@@ -32,6 +32,10 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - A web page, for example the login page of a Wi-Fi network, was installed as an update, or it blocked the update in an app with a public key. Now it is an error of the connection, like every answer other than status 200, and the next check tries again. ([#87])
 - The iOS code no longer uses the calls that React Native has announced to remove (`RCTBridge.bundleURL` and `RCTRootView.h`). It has not been built with React Native 0.90. ([#63])
 
+### New on iOS, off by default
+
+- **`CodePushReportErrors`**: the phone keeps the first fatal JavaScript error of an update that ends before it reports ready. Set it to `true` in `Info.plist`, next to `CodePushDeploymentKey`. The error goes only to your update server, in the failure report that the library sends anyway, as `failure: { reason, name, message, stack }`. It has at most 500 characters of the message and 20 lines of the stack. Without the option nothing is saved or sent. The message can hold data of the user if your app writes such data into its errors. If you turn it on, name crash data in your privacy policy, in the privacy details of the App Store and in the privacy manifest of your app (`NSPrivacyCollectedDataTypeCrashData`, linked to the device, for app functionality).
+
 ### Works differently now
 
 - Android 11 and newer: an update that hangs without a crash starts four times before the rollback, when the user closes it each time. It can be five times, when Android does not clearly say why one of them ended. Before, it started twice. Android 10 and older do not say why an app ended, so nothing changes there: one retry. ([#60])

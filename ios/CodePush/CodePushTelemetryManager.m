@@ -1,3 +1,8 @@
+#if __has_include(<React/RCTAssert.h>)
+#import <React/RCTAssert.h>
+#else // back compatibility for RN version < 0.40
+#import "RCTAssert.h"
+#endif
 #import "CodePush.h"
 
 static NSString *const AppVersionKey = @"appVersion";
@@ -24,6 +29,19 @@ static NSString *const LastRollbackReportFailedKey = @"CODE_PUSH_LAST_ROLLBACK_R
 // The hashes of the rollbacks whose report JS sends at the moment. It is not saved: if the app ends
 // before the server answers, the next launch sends the report again.
 static NSMutableSet<NSString *> *rollbackReportsOnTheWay;
+
+// The first fatal JavaScript error of each update that did not report ready, by package hash. Only with the option
+// CodePushReportErrors. The names of the fields are the same on Android, and they go to the server.
+static NSString *const UpdateErrorsKey = @"CODE_PUSH_UPDATE_ERRORS";
+static NSString *const FailureKey = @"failure";
+static NSString *const FailureReasonKey = @"reason";
+static NSString *const ErrorNameKey = @"name";
+static NSString *const ErrorMessageKey = @"message";
+static NSString *const ErrorStackKey = @"stack";
+static NSString *const ErrorTimeKey = @"time";
+static const NSUInteger MaxErrorMessageLength = 500;
+static const NSUInteger MaxErrorStackLength = 4000;
+static const NSUInteger MaxErrorStackFrames = 20;
 
 @implementation CodePushTelemetryManager
 
@@ -70,10 +88,22 @@ static NSMutableSet<NSString *> *rollbackReportsOnTheWay;
 
 + (NSDictionary *)getRollbackReport:(NSDictionary *)lastFailedPackage
 {
-    return @{
+    NSMutableDictionary *report = [@{
               PackageKey: lastFailedPackage,
               StatusKey: DeploymentFailed
-            };
+            } mutableCopy];
+    if ([CodePushConfig current].reportsErrors) {
+        NSString *packageHash = lastFailedPackage[PackageHashKey];
+        NSDictionary *error = packageHash ? [self savedErrors][packageHash] : nil;
+        // An update that ended without a JavaScript error has only the reason.
+        NSMutableDictionary *failure = [NSMutableDictionary dictionary];
+        failure[FailureReasonKey] = [CodePush failureReasonOfUpdate:packageHash] ?: (error ? CodePushFailureCrashed : nil);
+        for (NSString *key in @[ErrorNameKey, ErrorMessageKey, ErrorStackKey]) {
+            failure[key] = error[key];
+        }
+        report[FailureKey] = failure.count > 0 ? failure : nil;
+    }
+    return report;
 }
 
 + (void)saveRollbackReport:(NSDictionary *)failedPackage
@@ -210,6 +240,101 @@ static NSMutableSet<NSString *> *rollbackReportsOnTheWay;
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
     [preferences setValue:statusReport forKey:RetryDeploymentReportKey];
     [preferences synchronize];
+}
+
+#pragma mark - Errors of updates
+
++ (NSDictionary<NSString *, NSDictionary *> *)savedErrors
+{
+    return [[NSUserDefaults standardUserDefaults] dictionaryForKey:UpdateErrorsKey] ?: @{};
+}
+
++ (void)saveError:(NSError *)error ofUpdate:(NSString *)packageHash
+{
+    @synchronized (self) {
+        if (!packageHash || [self savedErrors][packageHash]) {
+            return;
+        }
+
+        // For example "Unhandled JS Exception: [runtime not ready]: TypeError: x is not a function".
+        NSString *message = error.localizedDescription;
+        for (NSString *prefix in @[@"Unhandled JS Exception: ", @"[runtime not ready]: "]) {
+            if ([message hasPrefix:prefix]) {
+                message = [message substringFromIndex:prefix.length];
+            }
+        }
+        NSString *name = @"Error";
+        NSRange nameRange = [message rangeOfString:@"^[A-Z][A-Za-z0-9_$]*: " options:NSRegularExpressionSearch];
+        if (nameRange.location != NSNotFound) {
+            name = [message substringToIndex:nameRange.length - 2];
+            message = [message substringFromIndex:nameRange.length];
+        }
+
+        NSMutableDictionary *errors = [[self savedErrors] mutableCopy];
+        errors[packageHash] = @{
+            ErrorNameKey: [self cut:name toLength:MaxErrorMessageLength],
+            ErrorMessageKey: [self cut:[self withoutFolders:message] toLength:MaxErrorMessageLength],
+            ErrorStackKey: [self cut:[self textOfStack:error.userInfo[RCTJSStackTraceKey]] toLength:MaxErrorStackLength],
+            ErrorTimeKey: @((long long)([[NSDate date] timeIntervalSince1970] * 1000)) };
+        [self saveErrors:errors];
+    }
+}
+
+/*
+ * The error stays until the server has it. This removes those of all other updates, except the given one.
+ */
++ (void)removeErrorsOfUpdatesExcept:(NSString *)packageHash
+{
+    @synchronized (self) {
+        NSDictionary *errors = [self savedErrors];
+        NSMutableDictionary *errorsToKeep = [NSMutableDictionary dictionary];
+        for (NSString *hash in [CodePushConfig current].reportsErrors ? errors : nil) {
+            if ([hash isEqualToString:packageHash] || [self hasSavedRollbackReport:hash]) {
+                errorsToKeep[hash] = errors[hash];
+            }
+        }
+        if (errorsToKeep.count != errors.count) {
+            [self saveErrors:errorsToKeep];
+        }
+    }
+}
+
++ (void)saveErrors:(NSDictionary *)errors
+{
+    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+    [preferences setObject:errors.count > 0 ? errors : nil forKey:UpdateErrorsKey];
+    [preferences synchronize];
+}
+
++ (NSString *)textOfStack:(NSArray<NSDictionary *> *)stack
+{
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    if ([stack isKindOfClass:[NSArray class]]) {
+        for (NSDictionary *frame in stack) {
+            if (lines.count == MaxErrorStackFrames) {
+                break;
+            }
+            NSString *file = [frame[@"file"] isKindOfClass:[NSString class]] ? [frame[@"file"] lastPathComponent] : @"";
+            [lines addObject:[NSString stringWithFormat:@"%@@%@:%@:%@", frame[@"methodName"] ?: @"", file, frame[@"lineNumber"] ?: @"", frame[@"column"] ?: @""]];
+        }
+    }
+    return [lines componentsJoinedByString:@"\n"];
+}
+
+// React Native writes the path of the bundle into some messages. It has an id of this installation.
++ (NSString *)withoutFolders:(NSString *)text
+{
+    return [text stringByReplacingOccurrencesOfString:@"(file://)?/[^\\n():]*/(?=[^/\\n():]*bundle)"
+                                           withString:@""
+                                              options:NSRegularExpressionSearch
+                                                range:NSMakeRange(0, text.length)];
+}
+
++ (NSString *)cut:(NSString *)text
+         toLength:(NSUInteger)length
+{
+    // Not in the middle of a character.
+    return text.length <= length ? text : [text substringToIndex:[text rangeOfComposedCharacterSequenceAtIndex:length].location];
 }
 
 #pragma mark - private methods
