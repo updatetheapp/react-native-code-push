@@ -11,11 +11,13 @@ tests="$(cd "$(dirname "$0")" && pwd)"
 sources="${CODEPUSH_SOURCES:-$tests/../CodePush}"
 # In the temporary folder of the user. Only the folder of this run is removed at the end.
 work="$(mktemp -d)"
+# Updates that were signed before 9.1.0. The Java tests use the same folder.
+export CODEPUSH_SIGNED_BEFORE="$tests/../../android/app/src/test/resources/signed-before-9.1.0"
 trap 'rm -rf "$work"' EXIT
 id="codepush.tests.$$"
 
 mkdir -p "$work/include" "$work/objects"
-find "$sources/JWT" "$sources/Base64" "$sources/SSZipArchive" -name '*.h' -exec cp {} "$work/include/" \;
+find "$sources" -mindepth 2 -name '*.h' -exec cp {} "$work/include/" \;
 
 export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" tests sources work
 compile() {

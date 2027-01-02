@@ -127,7 +127,7 @@ for (const isOld of [false, true]) {
     });
     const codePush = load("CodePush.js", {
       "react-native": { NativeModules: { CodePush: native }, AppState: {}, Platform: { OS: "android" } },
-      "code-push/script/acquisition-sdk": { AcquisitionManager },
+      "./code-push-sdk/acquisition-sdk": { AcquisitionManager },
       "hoist-non-react-statics": (component) => component,
       "./AlertAdapter": {}
     }, { console: { log: (line) => lines.push(line) } });
