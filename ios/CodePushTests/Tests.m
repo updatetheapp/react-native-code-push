@@ -967,22 +967,29 @@ TEST(handledErrorOfTheVersionBeforeDoesNotBlockTheNewUpdate)
     checkThatItStays(@"second");
 }
 
-// As often as in 9.1.0-beta.2.
-TEST(updateWithOnlyAHandledErrorIsRolledBackAfterTwoStarts)
+// As often as in 9.1.0-beta.2. Starts in the background come first, for example for push messages.
+static void checkTwoStartsOnTheScreenAfter(int backgroundStarts)
 {
     if (launchNumber() == 0) {
         install(@"broken", CodePushInstallModeOnNextRestart);
-        launchAgain(UIApplicationStateInactive);
+    }
+    if (launchNumber() <= backgroundStarts) {
+        launchAgain(launchNumber() < backgroundStarts ? UIApplicationStateBackground : UIApplicationStateInactive);
     }
     if (launchNumber() < 8 && [runningBundle() isEqualToString:@"broken"]) {
         openApp();
         failInAnAppThatGoesOn();
         closeTheApp();
     }
-    CHECK(launchNumber() == 3, @"The update ran in %d launches", launchNumber() - 1);
+    int starts = launchNumber() - 1 - backgroundStarts;
+    CHECK(starts == 2, @"The update ran in %d launches on the screen", starts);
     CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
     CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
 }
+
+TEST(updateWithOnlyAHandledErrorIsRolledBackAfterTwoStarts) { checkTwoStartsOnTheScreenAfter(0); }
+TEST(updateWithOnlyAHandledErrorHasTwoStartsAfterOneInTheBackground) { checkTwoStartsOnTheScreenAfter(1); }
+TEST(updateWithOnlyAHandledErrorHasTwoStartsAfterTwoInTheBackground) { checkTwoStartsOnTheScreenAfter(2); }
 
 // A start in the background never has a first screen.
 TEST(handledErrorsInTheBackgroundDoNotLowerTheLimit)

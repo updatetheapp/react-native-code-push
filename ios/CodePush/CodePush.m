@@ -67,6 +67,7 @@ static NSString *const PendingUpdateIsLoadingKey = @"isLoading";
 static NSString *const PendingUpdateIsInterruptedKey = @"isInterrupted";
 static NSString *const PendingUpdateHasFatalErrorKey = @"hasFatalError";
 static NSString *const PendingUpdateHadOnlyErrorKey = @"hadOnlyError";
+static NSString *const PendingUpdateHadOnlyErrorBeforeKey = @"hadOnlyErrorBefore";
 static NSString *const PendingUpdateStartsKey = @"starts";
 static NSString *const PendingUpdateConfirmedBeforeLoadingKey = @"confirmedBeforeLoading";
 static NSString *const PendingUpdateReplacesKey = @"replaces";
@@ -76,7 +77,8 @@ static NSString *const PendingUpdateReplacesKey = @"replaces";
 // lower, because iOS can end an app in the background several times before the user opens it.
 static const NSInteger MaxStartsWithoutReport = 5;
 
-// For an update that had a fatal error and no first screen when the user left the app, see observeFatalErrors.
+// For an update that had a fatal error and no first screen when the user left the app, two starts in a row, see
+// observeFatalErrors. Starts in the background before them do not lower this.
 static const NSInteger MaxStartsWithOnlyAnError = 2;
 
 // These keys are used to inspect/augment the metadata
@@ -603,7 +605,8 @@ static NSString *const LatestRollbackCountKey = @"count";
 + (BOOL)canStartPendingUpdate
 {
     NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
-    NSInteger maxStarts = [pendingUpdate[PendingUpdateHadOnlyErrorKey] boolValue] ? MaxStartsWithOnlyAnError : MaxStartsWithoutReport;
+    BOOL hadOnlyErrors = [pendingUpdate[PendingUpdateHadOnlyErrorKey] boolValue] && [pendingUpdate[PendingUpdateHadOnlyErrorBeforeKey] boolValue];
+    NSInteger maxStarts = hadOnlyErrors ? MaxStartsWithOnlyAnError : MaxStartsWithoutReport;
     return pendingUpdate &&
         (![pendingUpdate[PendingUpdateIsLoadingKey] boolValue] ||
          ([pendingUpdate[PendingUpdateIsInterruptedKey] boolValue] &&
@@ -636,6 +639,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     }
 
     [self observeFatalErrors];
+    pendingUpdate[PendingUpdateHadOnlyErrorBeforeKey] = pendingUpdate[PendingUpdateHadOnlyErrorKey];
     [pendingUpdate removeObjectForKey:PendingUpdateHadOnlyErrorKey];
     pendingUpdate[PendingUpdateStartsKey] = @([pendingUpdate[PendingUpdateStartsKey] integerValue] + 1);
     // In the background iOS can end the app at any time, and no notification comes before it. So this start counts

@@ -16,12 +16,12 @@ Not released yet. Changes since 9.1.0-beta.2.
 ### Works differently now
 
 - iOS: an update that hangs at its start, without an error, starts up to five times before the rollback. Before, it was two times. An update that crashes on the screen still goes back at the next start. ([#60])
-- iOS, app with its own fatal handler (`RCTSetFatalHandler`, some crash reporters set one): such an app can go on after a fatal JavaScript error, so the error alone does not block an update. If the user leaves the app before the update has shown its first screen, the update starts up to two times, as before. If the first screen was there, it starts up to five times. Before, it was two times. ([#60], [#72])
+- iOS, app with its own fatal handler (`RCTSetFatalHandler`, some crash reporters set one): such an app can go on after a fatal JavaScript error, so the error alone does not block an update. If the user leaves the app after such an error and before the first screen, two starts in a row, the next start goes back, as before. If the first screen was there, it starts up to five times. Before, it was two times. ([#60], [#72])
 - iOS, app without scenes: a start in the background counts for the same limit. So a good update is rolled back too when iOS ends the app in five such starts before the update reports ready. ([#47])
 
 ### Known limit
 
-- iOS: a broken update can leave an empty screen until the user closes the app. The next start shows the version before. In an app with its own fatal handler it can take one start more. ([#72])
+- iOS: a broken update can leave an empty screen until the user closes the app. After a fatal error the next start shows the version before, in an app with its own fatal handler the one after that. An update that hangs without an error can take five starts. ([#72])
 
 ## 9.1.0-beta.2
 
