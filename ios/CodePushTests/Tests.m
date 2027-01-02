@@ -2061,6 +2061,19 @@ TEST(firstRunOfAnUpdateIsReportedBeforeAnOldRollback)
     CHECK([failedHash(nextReport()) isEqualToString:@"broken"], @"The rollback is not reported");
 }
 
+TEST(waitingUpdateIsNotReportedAsInstalled)
+{
+    if (launchNumber() == 0) {
+        install(@"first", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    confirm();
+    install(@"second", CodePushInstallModeOnNextRestart);
+    NSDictionary *report = nextReport();
+    CHECK([report[@"status"] isEqualToString:@"DeploymentSucceeded"], @"Report: %@", report);
+    CHECK([report[@"package"][@"packageHash"] isEqualToString:@"first"], @"Report: %@", report);
+}
+
 TEST(everyRollbackIsReported)
 {
     rollBackInLaunch2(@"first");

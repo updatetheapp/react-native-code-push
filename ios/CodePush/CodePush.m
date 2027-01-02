@@ -1651,7 +1651,9 @@ RCT_EXPORT_METHOD(getNewStatusReport:(RCTPromiseResolveBlock)resolve
 {
     if (_isFirstRunAfterUpdate) {
         NSError *error;
-        NSDictionary *currentPackage = [CodePushPackage getCurrentPackage:&error];
+        // The installed package can be one that still waits for the restart. Then the one before it runs.
+        NSDictionary *currentPackage = [CodePush isPendingUpdate:nil] ? [CodePushPackage getPreviousPackage:&error]
+                                                                      : [CodePushPackage getCurrentPackage:&error];
         return !error && currentPackage ? [CodePushTelemetryManager getUpdateReport:currentPackage] : nil;
     }
     if (isRunningBinaryVersion) {
