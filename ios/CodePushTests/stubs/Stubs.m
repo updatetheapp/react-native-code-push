@@ -52,6 +52,18 @@ void RCTAddLogFunction(RCTLogFunction logFunction)
     };
 }
 
+static RCTFatalHandler currentFatalHandler;
+
+void RCTSetFatalHandler(RCTFatalHandler fatalHandler)
+{
+    currentFatalHandler = fatalHandler;
+}
+
+RCTFatalHandler RCTGetFatalHandler(void)
+{
+    return currentFatalHandler;
+}
+
 void RCTFatal(NSError *error)
 {
     NSLog(@"RCTFatal: %@", error);

@@ -66,6 +66,7 @@ static NSString *const PendingUpdateHashKey = @"hash";
 static NSString *const PendingUpdateIsLoadingKey = @"isLoading";
 static NSString *const PendingUpdateIsInterruptedKey = @"isInterrupted";
 static NSString *const PendingUpdateHasFatalErrorKey = @"hasFatalError";
+static NSString *const PendingUpdateHadOnlyErrorKey = @"hadOnlyError";
 static NSString *const PendingUpdateStartsKey = @"starts";
 static NSString *const PendingUpdateConfirmedBeforeLoadingKey = @"confirmedBeforeLoading";
 static NSString *const PendingUpdateReplacesKey = @"replaces";
@@ -74,6 +75,9 @@ static NSString *const PendingUpdateReplacesKey = @"replaces";
 // broken, so the update starts again. But an update that hangs looks the same, so there is a limit. It is not
 // lower, because iOS can end an app in the background several times before the user opens it.
 static const NSInteger MaxStartsWithoutReport = 5;
+
+// For an update that had a fatal error and no first screen when the user left the app, see observeFatalErrors.
+static const NSInteger MaxStartsWithOnlyAnError = 2;
 
 // These keys are used to inspect/augment the metadata
 // that is associated with an update's package.
@@ -96,6 +100,9 @@ static BOOL pendingUpdateStartIsRegistered = NO;
 
 // Whether React Native has shown content since the bundle was chosen the last time.
 static BOOL contentDidAppear = NO;
+
+// Whether the fatal handler of the app got an error since then.
+static BOOL appHandledFatalError = NO;
 
 // So long a restart waits for the first content.
 static const NSTimeInterval MaxWaitForFirstScreen = 5;
@@ -217,6 +224,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     [self ensureBinaryBundleExists];
 
     contentDidAppear = NO;
+    appHandledFatalError = NO;
     BOOL isFirstBundleOfLaunch = isAppLaunch;
     isAppLaunch = NO;
     if (isFirstBundleOfLaunch) {
@@ -595,11 +603,12 @@ static NSString *const LatestRollbackCountKey = @"count";
 + (BOOL)canStartPendingUpdate
 {
     NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+    NSInteger maxStarts = [pendingUpdate[PendingUpdateHadOnlyErrorKey] boolValue] ? MaxStartsWithOnlyAnError : MaxStartsWithoutReport;
     return pendingUpdate &&
         (![pendingUpdate[PendingUpdateIsLoadingKey] boolValue] ||
          ([pendingUpdate[PendingUpdateIsInterruptedKey] boolValue] &&
           ![pendingUpdate[PendingUpdateHasFatalErrorKey] boolValue] &&
-          [pendingUpdate[PendingUpdateStartsKey] integerValue] < MaxStartsWithoutReport));
+          [pendingUpdate[PendingUpdateStartsKey] integerValue] < maxStarts));
 }
 
 /*
@@ -627,6 +636,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     }
 
     [self observeFatalErrors];
+    [pendingUpdate removeObjectForKey:PendingUpdateHadOnlyErrorKey];
     pendingUpdate[PendingUpdateStartsKey] = @([pendingUpdate[PendingUpdateStartsKey] integerValue] + 1);
     // In the background iOS can end the app at any time, and no notification comes before it. So this start counts
     // as interrupted until the app is on the screen.
@@ -645,6 +655,9 @@ static NSString *const LatestRollbackCountKey = @"count";
  * React Native logs a fatal error before it calls the error handler. So the handler of the app or of a crash
  * reporter is not touched. In the New Architecture the app can stay open after the error, with an empty screen.
  * Then the user closes it, and without this that would look like an end without a reason.
+ *
+ * An app with its own fatal handler can go on after the error, so there the error does not prove that the update
+ * is broken. It only lowers the limit of starts, and only if the user left the app before the first screen.
  */
 + (void)observeFatalErrors
 {
@@ -655,7 +668,12 @@ static NSString *const LatestRollbackCountKey = @"count";
     }
 
     RCTAddLogFunction(^(RCTLogLevel level, RCTLogSource source, NSString *fileName, NSNumber *lineNumber, NSString *message) {
-        if (level == RCTLogLevelFatal) {
+        if (level != RCTLogLevelFatal) {
+            return;
+        }
+        if (RCTGetFatalHandler()) {
+            appHandledFatalError = YES;
+        } else {
             [self loadingUpdateHadFatalError];
         }
     });
@@ -699,6 +717,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     }
 
     pendingUpdate[PendingUpdateIsInterruptedKey] = @(isInterrupted);
+    pendingUpdate[PendingUpdateHadOnlyErrorKey] = @(isInterrupted && appHandledFatalError && !contentDidAppear);
     [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
     [preferences synchronize];
 }

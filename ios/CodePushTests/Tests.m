@@ -889,6 +889,115 @@ TEST(fatalErrorOfTheVersionBeforeDoesNotCount)
     CHECK(pendingUpdate() && !pendingUpdate()[@"hasFatalError"], @"Pending: %@", pendingUpdate());
 }
 
+#pragma mark - Fatal error in an app with its own fatal handler
+
+// Some crash reporters only send the error, and the app goes on.
+static void failInAnAppThatGoesOn(void)
+{
+    RCTSetFatalHandler(^(NSError *error) {});
+    failInJavaScript(RCTLogLevelFatal);
+}
+
+static void closeTheApp(void)
+{
+    leaveScreen();
+    enterBackground();
+    launchAgain(UIApplicationStateInactive);
+}
+
+static void checkThatItStays(NSString *hash)
+{
+    CHECK([runningBundle() isEqualToString:hash], @"Launch %d runs %@", launchNumber(), runningBundle());
+    CHECK(![CodePush isFailedHash:hash], @"The good update is on the failed list");
+}
+
+TEST(handledErrorBeforeALateFirstScreenDoesNotBlockTheUpdate)
+{
+    if (launchNumber() == 0) {
+        install(@"good", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateInactive);
+    }
+    openApp();
+    [CodePush bundleURL]; // The content that every test starts with is gone.
+    failInAnAppThatGoesOn();
+    pass(1.3);
+    CHECK(reloads == 0, @"%d restarts", reloads);
+    checkThatItStays(@"good");
+    showContent();
+    confirm();
+    CHECK(!pendingUpdate(), @"The update is not confirmed");
+}
+
+// The error comes before the first screen or after it.
+TEST(handledErrorsDoNotBlockAnUpdateWithAFirstScreen)
+{
+    if (launchNumber() == 0) {
+        install(@"good", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateInactive);
+    }
+    checkThatItStays(@"good");
+    if (launchNumber() < 5) {
+        openApp();
+        if (launchNumber() % 2) {
+            showContent();
+        }
+        failInAnAppThatGoesOn();
+        showContent();
+        closeTheApp();
+    }
+}
+
+TEST(handledErrorOfTheVersionBeforeDoesNotBlockTheNewUpdate)
+{
+    if (launchNumber() == 0) {
+        install(@"first", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        confirm();
+        install(@"second", CodePushInstallModeImmediate);
+        restart(NO);
+        CHECK(reloads == 1, @"%d restarts", reloads);
+        failInAnAppThatGoesOn(); // The old bundle, while it is taken down.
+        pass(1.3);
+        CHECK(reloads == 1, @"%d restarts", reloads);
+        showContent();
+        closeTheApp();
+    }
+    checkThatItStays(@"second");
+}
+
+// As often as in 9.1.0-beta.2.
+TEST(updateWithOnlyAHandledErrorIsRolledBackAfterTwoStarts)
+{
+    if (launchNumber() == 0) {
+        install(@"broken", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateInactive);
+    }
+    if (launchNumber() < 8 && [runningBundle() isEqualToString:@"broken"]) {
+        openApp();
+        failInAnAppThatGoesOn();
+        closeTheApp();
+    }
+    CHECK(launchNumber() == 3, @"The update ran in %d launches", launchNumber() - 1);
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
+}
+
+// A start in the background never has a first screen.
+TEST(handledErrorsInTheBackgroundDoNotLowerTheLimit)
+{
+    if (launchNumber() == 0) {
+        install(@"good", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateBackground);
+    }
+    checkThatItStays(@"good");
+    if (launchNumber() < 5) {
+        failInAnAppThatGoesOn();
+        launchAgain(UIApplicationStateBackground);
+    }
+}
+
 TEST(fatalErrorIsLoggedOnceAfterManyRestarts)
 {
     __block int lines = 0;
@@ -897,8 +1006,11 @@ TEST(fatalErrorIsLoggedOnceAfterManyRestarts)
     restart(NO);
     RCTLogFunction function = RCTGetLogFunction();
     confirm();
+    showContent(); // The second restart waits for it.
+    settle();
     install(@"newer", CodePushInstallModeOnNextRestart);
     restart(NO);
+    CHECK(reloads == 2, @"%d restarts", reloads);
     CHECK(function == RCTGetLogFunction(), @"One more log function at each restart");
     failInJavaScript(RCTLogLevelFatal);
     CHECK(lines == 1, @"%d lines", lines);

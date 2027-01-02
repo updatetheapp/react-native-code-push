@@ -43,6 +43,9 @@ typedef void (^RCTPromiseRejectBlock)(NSString *code, NSString *message, NSError
 extern NSString *const RCTContentDidAppearNotification;
 UIApplication *RCTSharedApplication(void);
 void RCTFatal(NSError *error);
+typedef void (^RCTFatalHandler)(NSError *error);
+void RCTSetFatalHandler(RCTFatalHandler fatalHandler);
+RCTFatalHandler RCTGetFatalHandler(void);
 
 typedef NS_ENUM(NSInteger, RCTLogLevel) { RCTLogLevelError = 3, RCTLogLevelFatal = 4 };
 typedef NS_ENUM(NSInteger, RCTLogSource) { RCTLogSourceNative = 1 };
