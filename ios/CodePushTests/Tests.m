@@ -14,7 +14,8 @@
 - (void)saveStatusReportForRetry:(NSDictionary *)statusReport;
 - (void)setLatestRollbackInfo:(NSString *)packageHash resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
 - (void)isFailedUpdate:(NSString *)packageHash resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
-- (void)getUpdateRefusalReason:(NSString *)packageHash resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
+- (void)getFailedUpdate:(NSString *)packageHash resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
+- (void)clearFailedUpdate:(NSString *)packageHash resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
 - (void)allow:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)disallow:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)clearPendingRestart:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
@@ -28,7 +29,7 @@
 @interface CodePush (TestsOfPrivateClassMethods)
 + (BOOL)registerStartOfPendingUpdate;
 + (void)rollbackPackage;
-+ (void)saveFailedUpdate:(NSDictionary *)failedPackage;
++ (void)saveFailedUpdate:(NSDictionary *)failedPackage failureReason:(NSString *)failureReason;
 @end
 
 @interface CodePushPackage (Tests)

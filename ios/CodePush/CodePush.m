@@ -67,6 +67,7 @@ static NSString *const PendingUpdateHashKey = @"hash";
 static NSString *const PendingUpdateIsLoadingKey = @"isLoading";
 static NSString *const PendingUpdateIsInterruptedKey = @"isInterrupted";
 static NSString *const PendingUpdateHasFatalErrorKey = @"hasFatalError";
+static NSString *const PendingUpdateHadAnyErrorKey = @"hadAnyError"; // Says only why, and decides nothing.
 static NSString *const PendingUpdateHadOnlyErrorKey = @"hadOnlyError";
 static NSString *const PendingUpdateHadOnlyErrorBeforeKey = @"hadOnlyErrorBefore";
 static NSString *const PendingUpdateStartsKey = @"starts";
@@ -88,7 +89,10 @@ static NSString *const AppVersionKey = @"appVersion";
 static NSString *const BinaryBundleDateKey = @"binaryDate";
 static NSString *const PackageHashKey = @"packageHash";
 static NSString *const PackageIsPendingKey = @"isPending";
-static NSString *const RefusalReasonKey = @"refusalReason";
+// The library adds these to the metadata of a failed update.
+static NSString *const FailureReasonKey = @"failureReason";
+static NSString *const FailureTimeKey = @"failureTime";
+static NSString *const FailureCountKey = @"failureCount";
 
 #pragma mark - Static variables
 
@@ -755,6 +759,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     [self observeFatalErrors];
     pendingUpdate[PendingUpdateHadOnlyErrorBeforeKey] = pendingUpdate[PendingUpdateHadOnlyErrorKey];
     [pendingUpdate removeObjectForKey:PendingUpdateHadOnlyErrorKey];
+    [pendingUpdate removeObjectForKey:PendingUpdateHadAnyErrorKey];
     pendingUpdate[PendingUpdateStartsKey] = @([pendingUpdate[PendingUpdateStartsKey] integerValue] + 1);
     // In the background iOS can end the app at any time, and no notification comes before it. So this start counts
     // as interrupted until the app is on the screen.
@@ -789,17 +794,15 @@ static NSString *const LatestRollbackCountKey = @"count";
         if (level != RCTLogLevelFatal) {
             return;
         }
-        if (RCTGetFatalHandler()) {
-            appHandledFatalError = YES;
-        } else {
-            [self loadingUpdateHadFatalError];
-        }
+        BOOL isHandled = RCTGetFatalHandler() != nil;
+        appHandledFatalError = appHandledFatalError || isHandled;
+        [self loadingUpdateHadFatalError:isHandled];
         [self leaveUpdateIfErrorEndsTheScreen:message];
     });
     functionWithObserver = RCTGetLogFunction();
 }
 
-+ (void)loadingUpdateHadFatalError
++ (void)loadingUpdateHadFatalError:(BOOL)isHandled
 {
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
     NSMutableDictionary *pendingUpdate = [[preferences objectForKey:PendingUpdateKey] mutableCopy];
@@ -807,7 +810,10 @@ static NSString *const LatestRollbackCountKey = @"count";
         return;
     }
 
-    pendingUpdate[PendingUpdateHasFatalErrorKey] = @YES;
+    pendingUpdate[PendingUpdateHadAnyErrorKey] = @YES;
+    if (!isHandled) {
+        pendingUpdate[PendingUpdateHasFatalErrorKey] = @YES;
+    }
     [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
     [preferences synchronize];
 }
@@ -983,12 +989,6 @@ static NSString *const LatestRollbackCountKey = @"count";
     return nil;
 }
 
-// Versions of the library before 9.1.0 wrote no reason.
-+ (NSString *)refusalReasonOfFailedUpdate:(NSDictionary *)failedUpdate
-{
-    return failedUpdate[RefusalReasonKey] ?: CodePushRefusalCrashed;
-}
-
 /*
  * This method checks to see whether a specific package hash
  * represents a downloaded and installed update, that hasn't
@@ -1053,7 +1053,9 @@ static NSString *const LatestRollbackCountKey = @"count";
         }
     } else {
         // Write the current package's metadata to the "failed list"
-        [self saveFailedUpdate:failedPackage];
+        NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+        BOOL hadError = [pendingUpdate[PendingUpdateHadAnyErrorKey] boolValue] || [pendingUpdate[PendingUpdateHasFatalErrorKey] boolValue];
+        [self saveFailedUpdate:failedPackage failureReason:hadError ? CodePushFailureCrashed : CodePushFailureNoStart];
         [self setLatestRollbackInfo:failedPackage[PackageHashKey]];
         [CodePushTelemetryManager saveRollbackReport:failedPackage];
     }
@@ -1066,18 +1068,11 @@ static NSString *const LatestRollbackCountKey = @"count";
 /*
  * When an update failed to apply, this method can be called
  * to store its hash so that it can be ignored on future
- * attempts to check the server for an update.
+ * attempts to check the server for an update. The reason is that of the last
+ * time. An entry of an earlier version has none, and counts as one failure.
  */
 + (void)saveFailedUpdate:(NSDictionary *)failedPackage
-{
-    [self saveFailedUpdate:failedPackage refusalReason:CodePushRefusalCrashed];
-}
-
-/*
- * An update can be refused and, after a second try, crash. The last end counts.
- */
-+ (void)saveFailedUpdate:(NSDictionary *)failedPackage
-           refusalReason:(NSString *)refusalReason
+           failureReason:(NSString *)failureReason
 {
     NSString *packageHash = failedPackage[PackageHashKey];
     if (![packageHash isKindOfClass:[NSString class]]) {
@@ -1093,7 +1088,9 @@ static NSString *const LatestRollbackCountKey = @"count";
     }
 
     NSMutableDictionary *entry = [[CodePushPackage removeNullFields:failedPackage] mutableCopy];
-    entry[RefusalReasonKey] = refusalReason;
+    entry[FailureReasonKey] = failureReason;
+    entry[FailureTimeKey] = @((long long)([[NSDate date] timeIntervalSince1970] * 1000));
+    entry[FailureCountKey] = @((oldEntry ? MAX([oldEntry[FailureCountKey] integerValue], 1) : 0) + 1);
     [failedUpdates addObject:entry];
     [preferences setObject:failedUpdates forKey:FailedUpdatesKey];
     [preferences synchronize];
@@ -1319,7 +1316,7 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
         // The download failed
         failCallback:^(NSError *err) {
             if ([CodePushErrorUtils isCodePushError:err]) {
-                [CodePush saveFailedUpdate:mutableUpdatePackage refusalReason:[CodePushErrorUtils refusalReasonOfError:err]];
+                [CodePush saveFailedUpdate:mutableUpdatePackage failureReason:[CodePushErrorUtils failureReasonOfError:err]];
             }
             reject([NSString stringWithFormat: @"%lu", (long)err.code], err.localizedDescription, err);
         }];
@@ -1541,26 +1538,55 @@ RCT_EXPORT_METHOD(isFailedUpdate:(NSString *)packageHash
     if (failedUpdate) {
         // JavaScript only says that the update was rolled back before, and that is not true for a refused one.
         NSDictionary *explanations = @{
-            CodePushRefusalNoSignature: @"it was refused, because it has no signature and this app has a public key",
-            CodePushRefusalWrongSignature: @"it was refused, because its signature does not fit the public key of this app",
-            CodePushRefusalWrongHash: @"it was refused, because its content is not the one that the server named or cannot be used",
-            CodePushRefusalCrashed: @"it was rolled back, because it ended before it reported ready" };
-        NSString *refusalReason = [[self class] refusalReasonOfFailedUpdate:failedUpdate];
-        CPLog(@"The update %@ failed before: %@.", failedUpdate[@"label"] ?: packageHash, explanations[refusalReason] ?: refusalReason);
+            CodePushFailureNoSignature: @"it was refused, because it has no signature and this app has a public key",
+            CodePushFailureWrongSignature: @"it was refused, because its signature does not fit the public key of this app",
+            CodePushFailureWrongHash: @"it was refused, because its content is not the one that the server named",
+            CodePushFailureNotAPackage: @"it was refused, because its content cannot be used",
+            CodePushFailureCrashed: @"it was rolled back after a fatal JavaScript error",
+            CodePushFailureNoStart: @"it was rolled back, because it ended before it reported ready" };
+        NSString *explanation = explanations[failedUpdate[FailureReasonKey] ?: @""];
+        CPLog(@"The update %@ failed before: %@.", failedUpdate[@"label"] ?: packageHash, explanation ?: @"an earlier version of the library did not save why");
     }
     resolve(@(failedUpdate != nil));
 }
 
 /*
- * Why an update is on the list of failed updates, see CodePushRefusal... in CodePush.h. It is null for an update that
- * is not on the list. JavaScript of an earlier version does not call this.
+ * Why and when an update failed the last time, and how often. It is null for an update that is not on the list of
+ * failed updates. The reason and the time are null if an earlier version of the library wrote the entry. JavaScript must
+ * check that this method and the next one exist, because it can run on an older native part.
  */
-RCT_EXPORT_METHOD(getUpdateRefusalReason:(NSString *)packageHash
-                                 resolve:(RCTPromiseResolveBlock)resolve
-                                  reject:(RCTPromiseRejectBlock)reject)
+RCT_EXPORT_METHOD(getFailedUpdate:(NSString *)packageHash
+                          resolve:(RCTPromiseResolveBlock)resolve
+                           reject:(RCTPromiseRejectBlock)reject)
 {
     NSDictionary *failedUpdate = [[self class] failedUpdateWithHash:packageHash];
-    resolve(failedUpdate ? [[self class] refusalReasonOfFailedUpdate:failedUpdate] : nil);
+    resolve(!failedUpdate ? nil : @{
+        @"reason": failedUpdate[FailureReasonKey] ?: [NSNull null],
+        @"time": failedUpdate[FailureTimeKey] ?: [NSNull null],
+        @"count": failedUpdate[FailureCountKey] ?: @1 });
+}
+
+/*
+ * Takes an update off the list of failed updates, so that it can be installed again. The answer is NO if it is not on
+ * the list, and for an update that was refused because of its signature: that one stays on the list.
+ */
+RCT_EXPORT_METHOD(clearFailedUpdate:(NSString *)packageHash
+                            resolve:(RCTPromiseResolveBlock)resolve
+                             reject:(RCTPromiseRejectBlock)reject)
+{
+    NSDictionary *failedUpdate = [[self class] failedUpdateWithHash:packageHash];
+    NSArray *reasonsThatStay = @[CodePushFailureNoSignature, CodePushFailureWrongSignature];
+    if (!failedUpdate || [reasonsThatStay containsObject:failedUpdate[FailureReasonKey] ?: @""]) {
+        resolve(@NO);
+        return;
+    }
+
+    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+    NSMutableArray *failedUpdates = [[preferences arrayForKey:FailedUpdatesKey] mutableCopy];
+    [failedUpdates removeObject:failedUpdate];
+    [preferences setObject:failedUpdates forKey:FailedUpdatesKey];
+    [preferences synchronize];
+    resolve(@YES);
 }
 
 RCT_EXPORT_METHOD(setLatestRollbackInfo:(NSString *)packageHash

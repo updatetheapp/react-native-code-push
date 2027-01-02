@@ -1,33 +1,35 @@
 #import "CodePush.h"
 
-NSString *const CodePushRefusalNoSignature = @"signature_missing";
-NSString *const CodePushRefusalWrongSignature = @"signature_wrong";
-NSString *const CodePushRefusalWrongHash = @"hash_wrong";
-NSString *const CodePushRefusalCrashed = @"crashed";
+NSString *const CodePushFailureNoSignature = @"signature_missing";
+NSString *const CodePushFailureWrongSignature = @"signature_wrong";
+NSString *const CodePushFailureWrongHash = @"hash_wrong";
+NSString *const CodePushFailureNotAPackage = @"not_a_package";
+NSString *const CodePushFailureCrashed = @"crashed";
+NSString *const CodePushFailureNoStart = @"no_start";
 
 @implementation CodePushErrorUtils
 
 static NSString *const CodePushErrorDomain = @"CodePushError";
 static const int CodePushErrorCode = -1;
-static NSString *const RefusalReasonKey = @"CodePushRefusalReason";
+static NSString *const FailureReasonKey = @"CodePushFailureReason";
 
 + (NSError *)errorWithMessage:(NSString *)errorMessage
 {
-    return [self errorWithMessage:errorMessage refusalReason:CodePushRefusalWrongHash];
+    return [self errorWithMessage:errorMessage failureReason:CodePushFailureNotAPackage];
 }
 
 + (NSError *)errorWithMessage:(NSString *)errorMessage
-                refusalReason:(NSString *)refusalReason
+                failureReason:(NSString *)failureReason
 {
     return [NSError errorWithDomain:CodePushErrorDomain
                                code:CodePushErrorCode
                            userInfo:@{ NSLocalizedDescriptionKey: NSLocalizedString(errorMessage, nil),
-                                       RefusalReasonKey: refusalReason }];
+                                       FailureReasonKey: failureReason }];
 }
 
-+ (NSString *)refusalReasonOfError:(NSError *)error
++ (NSString *)failureReasonOfError:(NSError *)error
 {
-    return error.userInfo[RefusalReasonKey];
+    return error.userInfo[FailureReasonKey];
 }
 
 + (BOOL)isCodePushError:(NSError *)err

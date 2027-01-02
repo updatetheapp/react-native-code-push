@@ -133,18 +133,20 @@ failCallback:(void (^)(NSError *err))failCallback;
 /*
  * Why an update is on the list of failed updates. Android uses the same values. They are saved on the phone and JavaScript can read them, so they must not change.
  */
-extern NSString *const CodePushRefusalNoSignature;    // The app has a public key, and the update is not signed.
-extern NSString *const CodePushRefusalWrongSignature; // The signature does not fit the key, or does not cover the bundle.
-extern NSString *const CodePushRefusalWrongHash;      // The content is not the one that the server named, or cannot be used.
-extern NSString *const CodePushRefusalCrashed;        // Not refused before its start, but rolled back after it.
+extern NSString *const CodePushFailureNoSignature;    // The app has a public key, and the update is not signed.
+extern NSString *const CodePushFailureWrongSignature; // The signature does not fit the key, or does not cover the bundle.
+extern NSString *const CodePushFailureWrongHash;      // The content is not the one that the server named.
+extern NSString *const CodePushFailureNotAPackage;    // The content cannot be used, for example there is no bundle in it.
+extern NSString *const CodePushFailureCrashed;       // It started, had a fatal JavaScript error and was rolled back.
+extern NSString *const CodePushFailureNoStart;       // It started and ended without a report and without such an error.
 
 @interface CodePushErrorUtils : NSObject
 
 + (NSError *)errorWithMessage:(NSString *)errorMessage;
 + (NSError *)errorWithMessage:(NSString *)errorMessage
-                refusalReason:(NSString *)refusalReason;
+                failureReason:(NSString *)failureReason;
 + (BOOL)isCodePushError:(NSError *)error;
-+ (NSString *)refusalReasonOfError:(NSError *)error;
++ (NSString *)failureReasonOfError:(NSError *)error;
 
 @end
 

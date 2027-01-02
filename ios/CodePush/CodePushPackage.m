@@ -99,7 +99,7 @@ static NSString *const UnzippedFolderName = @"unzipped";
         if (![CodePushUpdateUtils isContentHash:newUpdateHash]) {
             NSString *message = [NSString stringWithFormat:@"The update was refused. Public key was provided but \"%@\" is not the hash of a signed update.", newUpdateHash];
             CPLog(@"%@", message);
-            return failCallback([CodePushErrorUtils errorWithMessage:message refusalReason:CodePushRefusalWrongHash]);
+            return failCallback([CodePushErrorUtils errorWithMessage:message failureReason:CodePushFailureWrongHash]);
         }
     }
 
@@ -369,7 +369,7 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                                                                      error:&error]) {
                                                                     CPLog(@"The update contents failed the data integrity check.");
                                                                     if (!error) {
-                                                                        error = [CodePushErrorUtils errorWithMessage:@"The update contents failed the data integrity check." refusalReason:CodePushRefusalWrongHash];
+                                                                        error = [CodePushErrorUtils errorWithMessage:@"The update contents failed the data integrity check." failureReason:CodePushFailureWrongHash];
                                                                     }
                                                                     
                                                                     failCallback(error);
@@ -384,12 +384,12 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                                 if (!isSignatureValid) {
                                                                     // Always a CodePush error, so that the update counts as failed and is not downloaded again.
                                                                     CPLog(@"The update contents failed code signing check.");
-                                                                    failCallback([CodePushErrorUtils errorWithMessage:@"The update contents failed code signing check." refusalReason:CodePushRefusalWrongSignature]);
+                                                                    failCallback([CodePushErrorUtils errorWithMessage:@"The update contents failed code signing check." failureReason:CodePushFailureWrongSignature]);
                                                                     return;
                                                                 } else if (![CodePushUpdateUtils isBundleSigned:relativeBundlePath]) {
                                                                     NSString *message = [NSString stringWithFormat:@"The update was refused. The JS bundle \"%@\" is not covered by the signature.", relativeBundlePath];
                                                                     CPLog(@"%@", message);
-                                                                    failCallback([CodePushErrorUtils errorWithMessage:message refusalReason:CodePushRefusalWrongSignature]);
+                                                                    failCallback([CodePushErrorUtils errorWithMessage:message failureReason:CodePushFailureWrongSignature]);
                                                                     return;
                                                                 } else {
                                                                     CPLog(@"The update contents succeeded the code signing check.");
@@ -400,7 +400,7 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                                          "Possible reasons, why that might happen: \n" \
                                                                          "1. You've been released CodePush bundle update using version of CodePush CLI that is not support code signing.\n" \
                                                                          "2. You've been released CodePush bundle update without providing --privateKeyPath option."
-                                                                                   refusalReason:CodePushRefusalNoSignature];
+                                                                                   failureReason:CodePushFailureNoSignature];
                                                                 failCallback(error);
                                                                 return;
                                                             }
@@ -421,7 +421,7 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                                                                      error:&error]) {
                                                                     CPLog(@"The update contents failed the data integrity check.");
                                                                     if (!error) {
-                                                                        error = [CodePushErrorUtils errorWithMessage:@"The update contents failed the data integrity check." refusalReason:CodePushRefusalWrongHash];
+                                                                        error = [CodePushErrorUtils errorWithMessage:@"The update contents failed the data integrity check." failureReason:CodePushFailureWrongHash];
                                                                     }
                                                                     
                                                                     failCallback(error);
@@ -443,7 +443,7 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                         [[NSFileManager defaultManager] removeItemAtPath:downloadFilePath error:nil];
                                                         NSString *message = @"The update was refused. Public key was provided but the update is not a zip file, so it has no signature to verify.";
                                                         CPLog(@"%@", message);
-                                                        failCallback([CodePushErrorUtils errorWithMessage:message refusalReason:CodePushRefusalNoSignature]);
+                                                        failCallback([CodePushErrorUtils errorWithMessage:message failureReason:CodePushFailureNoSignature]);
                                                         return;
                                                     } else {
                                                         [[NSFileManager defaultManager] createDirectoryAtPath:newUpdateFolderPath
@@ -502,7 +502,7 @@ static NSString *const UnzippedFolderName = @"unzipped";
     }
     if ([CodePushConfig current].verifiesUpdateHash) {
         CPLog(@"The update contents failed the data integrity check.");
-        return [CodePushErrorUtils errorWithMessage:@"The update contents failed the data integrity check." refusalReason:CodePushRefusalWrongHash];
+        return [CodePushErrorUtils errorWithMessage:@"The update contents failed the data integrity check." failureReason:CodePushFailureWrongHash];
     }
     CPLog(@"The hash of the update does not match its content. The update is installed, because CodePushVerifyUpdateHash is off.");
     return nil;
