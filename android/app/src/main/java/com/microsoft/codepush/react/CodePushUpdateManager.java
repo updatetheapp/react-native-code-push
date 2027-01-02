@@ -253,8 +253,13 @@ public class CodePushUpdateManager {
     // and another process of the app can download too.
     private File createWorkingFolder() throws IOException {
         File folder = new File(getUnzippedFolderPath(), UUID.randomUUID().toString());
+            boolean isFolderRemoved = !new File(workingFolder, IN_USE_FILE_NAME).exists();
         // Before the folder is there, so that the cleanup never removes it.
         sWorkingFolders.add(folder.getPath());
+            if (isFolderRemoved && e instanceof CodePushInvalidUpdateException) {
+                // The check found missing files. That says nothing about the update, so it must not be blocked.
+                throw new IOException("The files of the download were removed in the middle", e);
+            }
         // Another download that ends can delete the empty folder above in between.
         for (int i = 0; i < 10; i++) {
             if (folder.mkdirs()) {
@@ -633,3 +638,10 @@ public class CodePushUpdateManager {
         FileUtils.deleteDirectoryAtPath(getCodePushPath());
     }
 }
+        // A download can still run. Its marker goes first, so that it never takes a missing file for a wrong update.
+        File[] workingFolders = new File(getUnzippedFolderPath()).listFiles();
+        if (workingFolders != null) {
+            for (File workingFolder : workingFolders) {
+                new File(workingFolder, IN_USE_FILE_NAME).delete();
+            }
+        }
