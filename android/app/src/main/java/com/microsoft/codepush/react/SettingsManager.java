@@ -15,6 +15,7 @@ public class SettingsManager {
     private static final Object sPendingUpdateLock = new Object();
 
     private static final int MAX_UNKNOWN_STARTS = 3;
+    private static final int MAX_ENDS_FROM_OUTSIDE = 3;
 
     private SharedPreferences mSettings;
 
@@ -292,38 +293,48 @@ public class SettingsManager {
         }
     }
 
-    // Returns true if the last start of the update ended without a crash: once per update after a start
-    // with a screen, always after a start without one, for example by a push message.
-    // hasCrashed is null when Android does not know how the process ended, always below version 11. Then a start
-    // without a screen can also be a crash, so only a few of them are tried again.
-    public boolean retryInterruptedUpdate(Boolean hasCrashed) {
+    // Returns true if the last start of the update ended without a crash and the update may start again. After a
+    // start with a screen it may do so
+    // - MAX_ENDS_FROM_OUTSIDE times when the user or the system ended the app. The limit is for an update that
+    //   hangs: the user closes it each time.
+    // - once when the cause is not clear.
+    // After a start without a screen, for example by a push message, it always may. Only when Android does not know
+    // how the process ended, always below version 11, such a start can also be a crash, so it has a limit too.
+    boolean retryInterruptedUpdate(ProcessExit.Cause cause) {
         synchronized (sPendingUpdateLock) {
             JSONObject pendingUpdate = getPendingUpdate();
-            if (pendingUpdate == null) {
+            if (pendingUpdate == null || cause == ProcessExit.Cause.CRASH) {
                 return false;
             }
 
-            if (hasCrashed == null
-                    && pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY)
-                    && !pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_HAD_SCREEN_KEY)
-                    && !pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_INTERRUPTED_KEY)) {
-                return retryUnknownStart(pendingUpdate);
+            boolean isCauseKnown = cause != ProcessExit.Cause.UNKNOWN;
+            boolean isInterrupted = pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_INTERRUPTED_KEY);
+            boolean hadScreen = pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_HAD_SCREEN_KEY);
+            if (!isCauseKnown && !isInterrupted) {
+                return !hadScreen
+                        && pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY)
+                        && retryUnknownStart(pendingUpdate);
             }
 
-            boolean isInterrupted = hasCrashed == null
-                    ? pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_INTERRUPTED_KEY)
-                    : !hasCrashed;
-            boolean hadScreen = hasCrashed == null
-                    || pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_HAD_SCREEN_KEY);
+            boolean isFromOutside = cause == ProcessExit.Cause.ENDED_FROM_OUTSIDE;
+            int endsFromOutside = pendingUpdate.optInt(CodePushConstants.PENDING_UPDATE_ENDS_FROM_OUTSIDE_KEY);
             boolean isRetried = pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_RETRIED_KEY);
-            if (!isInterrupted || (hadScreen && isRetried)) {
-                return false;
+            if (hadScreen || !isCauseKnown) {
+                if (isFromOutside ? endsFromOutside >= MAX_ENDS_FROM_OUTSIDE : isRetried) {
+                    return false;
+                }
+                if (isFromOutside) {
+                    endsFromOutside++;
+                } else {
+                    isRetried = true;
+                }
             }
 
             try {
                 pendingUpdate.put(CodePushConstants.PENDING_UPDATE_IS_INTERRUPTED_KEY, false);
                 pendingUpdate.put(CodePushConstants.PENDING_UPDATE_HAD_SCREEN_KEY, false);
-                pendingUpdate.put(CodePushConstants.PENDING_UPDATE_IS_RETRIED_KEY, isRetried || hadScreen);
+                pendingUpdate.put(CodePushConstants.PENDING_UPDATE_IS_RETRIED_KEY, isRetried);
+                pendingUpdate.put(CodePushConstants.PENDING_UPDATE_ENDS_FROM_OUTSIDE_KEY, endsFromOutside);
                 pendingUpdate.put(CodePushConstants.PENDING_UPDATE_PROCESS_ID_KEY, Process.myPid());
                 mSettings.edit().putString(CodePushConstants.PENDING_UPDATE_KEY, pendingUpdate.toString()).commit();
                 return true;

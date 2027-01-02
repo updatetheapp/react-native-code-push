@@ -7,6 +7,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.util.Arrays;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
@@ -155,6 +156,25 @@ public class FileUtils {
                     throw new IOException("The end of the zip is missing: " + entry.getName());
                 }
             }
+        }
+    }
+
+    // In an app for Android 14 and newer, Android throws a ZipException for such a name. Its text is the only
+    // difference to the one for a damaged zip, so look at the names. Android calls createZipEntry before its check.
+    static void checkZipHasNoRefusedName(File file) {
+        try (ZipInputStream zipStream = new ZipInputStream(new BufferedInputStream(new FileInputStream(file))) {
+            @Override
+            protected ZipEntry createZipEntry(String name) {
+                if (name.startsWith("/") || Arrays.asList(name.split("/")).contains("..")) {
+                    throw new CodePushInvalidUpdateException("The update was refused. Android does not accept the path " + name);
+                }
+                return super.createZipEntry(name);
+            }
+        }) {
+            while (zipStream.getNextEntry() != null) ;
+        } catch (IOException e) {
+            // The zip is damaged. The caller has the exception for it.
+            CodePushUtils.log(e);
         }
     }
 

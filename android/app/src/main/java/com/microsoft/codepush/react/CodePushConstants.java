@@ -23,6 +23,7 @@ public class CodePushConstants {
     public static final String PENDING_UPDATE_IS_LOADING_KEY = "isLoading";
     public static final String PENDING_UPDATE_IS_INTERRUPTED_KEY = "isInterrupted";
     public static final String PENDING_UPDATE_IS_RETRIED_KEY = "isRetried";
+    public static final String PENDING_UPDATE_ENDS_FROM_OUTSIDE_KEY = "endsFromOutside";
     public static final String PENDING_UPDATE_HAD_SCREEN_KEY = "hadScreen";
     public static final String PENDING_UPDATE_PROCESS_ID_KEY = "processId";
     public static final String PENDING_UPDATE_UNKNOWN_STARTS_KEY = "unknownStarts";
