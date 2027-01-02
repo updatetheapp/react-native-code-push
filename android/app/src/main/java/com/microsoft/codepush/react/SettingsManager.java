@@ -8,6 +8,8 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.nio.charset.Charset;
+
 public class SettingsManager {
 
     // For the pending update: the activity events and the JavaScript change it on different threads, and an
@@ -225,10 +227,13 @@ public class SettingsManager {
         }
     }
 
-    // Null takes the key out. Returns false when nothing was saved.
+    // Null takes the key out. Returns false when nothing was saved. Only for one process of the app: each one keeps its
+    // own copy of all preferences and writes all of them, so two that write at the same time can overwrite each other.
     boolean setLibraryValue(String key, String value) {
         if (key == null || key.isEmpty() || key.length() > MAX_LIBRARY_KEY_LENGTH
-                || (value != null && value.length() > MAX_LIBRARY_VALUE_LENGTH)) {
+                || (value != null && value.length() > MAX_LIBRARY_VALUE_LENGTH)
+                // Half of a character would be another one after the next start.
+                || !Charset.forName("UTF-8").newEncoder().canEncode(key + "\n" + (value == null ? "" : value))) {
             return false;
         }
 

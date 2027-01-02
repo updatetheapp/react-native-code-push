@@ -69,6 +69,16 @@ public class LibraryValuesTest {
         assertNull(get(""));
     }
 
+    // The file of the preferences cannot keep it, so the next start would read another text.
+    @Test
+    public void halfOfACharacterIsRefused() {
+        for (String half : new String[]{"\uD83D", "a\uDE00", "\uDE00\uD83D"}) {
+            assertEquals(false, set("a", half));
+            assertEquals(false, set(half, "1"));
+        }
+        assertNull(get("a"));
+    }
+
     @Test
     public void thereAreAtMost50Keys() {
         for (int i = 0; i < 50; i++) {
