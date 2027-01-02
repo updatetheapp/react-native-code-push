@@ -38,6 +38,7 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
@@ -477,6 +478,45 @@ public class BundlePatchDownloadTest {
 
             assertFalse(new File(codePush(), hash).exists());
             assertNoLeftovers();
+        }
+    }
+
+    // What JavaScript gets. The same as on iOS.
+    @Test
+    public void theProgressStartsAgainOnceAfterAFailedPatch() throws Exception {
+        byte[] noise = new byte[900_000];
+        new Random(1).nextBytes(noise);
+        for (boolean isPatchLarger : new boolean[]{true, false}) {
+            startFresh(false);
+            Map<String, byte[]> full = bytes(content);
+            Map<String, byte[]> patch = patchFiles(content);
+            // Makes the hash of the patch wrong. The full update is accepted, because its check is not strict here.
+            patch.put("CodePush/noise", isPatchLarger ? noise : Arrays.copyOf(noise, 300_000));
+            full.put("CodePush/noise", isPatchLarger ? new byte[0] : noise);
+            byte[] fullZip = zip(full);
+            patchAnswer = ok(zip(patch));
+            fullAnswer = ok(fullZip);
+            List<long[]> events = new ArrayList<>();
+            DownloadProgressEventDispatcher dispatcher = new DownloadProgressEventDispatcher(progress ->
+                    events.add(new long[]{(long) progress.createWritableMap().getInt("totalBytes"), progress.getReceivedBytes()}));
+
+            app.manager.downloadPackage(CodePushUtils.convertReadableToJsonObject(update(patches("installed"))), NAME, dispatcher::dispatch, null);
+
+            assertRequests("/patch", "/full");
+            int starts = 1;
+            int completed = 0;
+            long[] last = events.get(0);
+            for (long[] event : events.subList(1, events.size())) {
+                boolean isNewTotal = event[0] != last[0];
+                assertTrue(isNewTotal || event[1] > last[1]);
+                starts += isNewTotal ? 1 : 0;
+                completed += event[0] == event[1] ? 1 : 0;
+                last = event;
+            }
+            assertEquals(2, starts);
+            assertEquals(1, completed);
+            assertEquals(fullZip.length, last[0]);
+            assertEquals(fullZip.length, last[1]);
         }
     }
 

@@ -576,7 +576,7 @@ public class CodePushUpdateManager {
 
                 receivedBytes += numBytesRead;
                 bout.write(data, 0, numBytesRead);
-                DownloadProgress progress = new DownloadProgress(totalBytes, receivedBytes);
+                DownloadProgress progress = new DownloadProgress(totalBytes, receivedBytes, patch != null);
                 if (patch != null && progress.isCompleted()) {
                     heldBackProgress = progress;
                 } else {

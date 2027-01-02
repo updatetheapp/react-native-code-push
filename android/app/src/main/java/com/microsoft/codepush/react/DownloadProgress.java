@@ -6,10 +6,12 @@ import com.facebook.react.bridge.WritableMap;
 class DownloadProgress {
     private long mTotalBytes;
     private long mReceivedBytes;
+    private boolean mIsOfPatch;
 
-    public DownloadProgress (long totalBytes, long receivedBytes){
+    public DownloadProgress(long totalBytes, long receivedBytes, boolean isOfPatch) {
         mTotalBytes = totalBytes;
         mReceivedBytes = receivedBytes;
+        mIsOfPatch = isOfPatch;
     }
 
     public WritableMap createWritableMap() {
@@ -26,6 +28,10 @@ class DownloadProgress {
 
     public long getReceivedBytes() {
         return mReceivedBytes;
+    }
+
+    public boolean isOfPatch() {
+        return mIsOfPatch;
     }
 
     public boolean isCompleted() {
