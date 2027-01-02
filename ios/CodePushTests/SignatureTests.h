@@ -638,17 +638,18 @@ TEST(updateIsNotInstalledWhenItsFilesAreRemovedDuringTheUnzip)
     }
     Files *content = with(update(@"new"), images);
     NSString *hash = hashOf(content);
-    for (int i = 0; i < 16; i++) {
-        BOOL hasKey = i & 1, isClear = i & 2;
+    for (int i = 0; i < 24; i++) {
+        BOOL hasKey = i & 1, isClear = i / 2 % 3 == 1, isOneFolder = i / 2 % 3 == 2;
         begin(hasKey);
         serverChunks = @[zip(hasKey ? sign(content, ourKey()) : content)];
-        duringTheUnzip(2 + i / 4, ^{
+        duringTheUnzip(2 + i / 6, ^{
             if (isClear) {
                 [CodePush clearUpdates];
                 return;
             }
             for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:file(@"new-update") error:nil]) {
-                [NSFileManager.defaultManager removeItemAtPath:file([@"new-update" stringByAppendingPathComponent:name]) error:nil];
+                NSString *folder = [@"new-update" stringByAppendingPathComponent:name];
+                [NSFileManager.defaultManager removeItemAtPath:file(isOneFolder ? [folder stringByAppendingPathComponent:@"unzipped"] : folder) error:nil];
             }
         }, ^{
             NSError *error = download(hash, NO);

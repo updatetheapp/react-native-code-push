@@ -1,5 +1,6 @@
 #import "CodePush.h"
 #import <fcntl.h>
+#import <sys/stat.h>
 #import <sys/stdio.h>
 #if __has_include(<SSZipArchive/SSZipArchive.h>)
 #import <SSZipArchive/SSZipArchive.h>
@@ -181,6 +182,8 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                     if (isZip) {
                                                         NSError *nonFailingError = nil;
                                                         CodePushLinkGuard *linkGuard = publicKey != nil ? [CodePushLinkGuard new] : nil;
+                                                        mkdir(unzippedFolderPath.fileSystemRepresentation, 0755);
+                                                        ino_t folderAtStart = [self numberOfFolder:unzippedFolderPath];
                                                         BOOL isUnzipped = [SSZipArchive unzipFileAtPath:downloadFilePath
                                                                                           toDestination:unzippedFolderPath
                                                                                                delegate:linkGuard];
@@ -201,6 +204,12 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                             failCallback([NSError errorWithDomain:NSCocoaErrorDomain
                                                                                              code:NSFileWriteUnknownError
                                                                                          userInfo:@{ NSLocalizedDescriptionKey: @"Unable to unzip the update." }]);
+                                                            return;
+                                                        }
+                                                        
+                                                        if (!folderAtStart || [self numberOfFolder:unzippedFolderPath] != folderAtStart) {
+                                                            // The unzip made the folder again, without the files from before.
+                                                            failCallback([self errorOfRemovedDownload]);
                                                             return;
                                                         }
                                                         
@@ -747,6 +756,13 @@ static NSString *const UnzippedFolderName = @"unzipped";
 + (BOOL)isDownloadFolderInUse:(NSString *)path
 {
     return [[NSFileManager defaultManager] fileExistsAtPath:[path stringByAppendingPathComponent:InUseFileName]];
+}
+
+// A folder that is removed and made again has another number. 0 if there is no folder.
++ (ino_t)numberOfFolder:(NSString *)path
+{
+    struct stat info;
+    return stat(path.fileSystemRepresentation, &info) == 0 ? info.st_ino : 0;
 }
 
 // Not a CodePush error, because the update is good and can install later.
