@@ -6,8 +6,6 @@ NSString *const UIApplicationDidEnterBackgroundNotification = @"UIApplicationDid
 NSString *const UIApplicationWillEnterForegroundNotification = @"UIApplicationWillEnterForegroundNotification";
 NSString *const UISceneWillEnterForegroundNotification = @"UISceneWillEnterForegroundNotification";
 
-NSString *const RCTContentDidAppearNotification = @"RCTContentDidAppearNotification";
-
 @implementation UIApplication
 @end
 

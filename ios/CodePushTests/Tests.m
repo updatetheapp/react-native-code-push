@@ -51,6 +51,8 @@ static const RCTPromiseRejectBlock ignoreError = ^(NSString *code, NSString *mes
 
 #pragma mark - React Native
 
+static NSString *const RCTContentDidAppearNotification = @"RCTContentDidAppearNotification";
+
 @implementation RCTEventEmitter
 @synthesize bundleManager = _bundleManager;
 - (void)invalidate {}
@@ -2710,6 +2712,19 @@ TEST(bundleWithALessThanSignIsAnUpdate)
     serverChunks = @[[@" a<b" dataUsingEncoding:NSUTF8StringEncoding]];
     NSError *error = download(@"hash", NO);
     CHECK(!error, @"%@", error);
+}
+
+#pragma mark - A bundle from Metro
+
+TEST(restartKeepsTheBundleOfMetro)
+{
+    NSURL *metro = [NSURL URLWithString:@"http://localhost:8081/index.bundle?platform=ios"];
+    install(@"update", CodePushInstallModeOnNextRestart);
+    RCTBundleManager *manager = module.bundleManager;
+    manager.bundleURL = metro;
+    restart(NO);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK([manager.bundleURL isEqual:metro], @"Loads %@", manager.bundleURL);
 }
 
 #pragma mark - Program

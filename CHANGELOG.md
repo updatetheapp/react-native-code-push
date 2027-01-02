@@ -30,6 +30,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - The files of the running update could be deleted: the server went back to it before a waiting update had started, and then the next update was installed. ([#86])
 - An update with a file name such as `é.png` or `중요.png` was refused when the phone got only the changed files, or when the app has a public key. ([#85])
 - A web page, for example the login page of a Wi-Fi network, was installed as an update, or it blocked the update in an app with a public key. Now it is an error of the connection, like every answer other than status 200, and the next check tries again. ([#87])
+- The iOS code no longer uses the calls that React Native has announced to remove (`RCTBridge.bundleURL` and `RCTRootView.h`). It has not been built with React Native 0.90. ([#63])
 
 ### Works differently now
 
@@ -249,11 +250,12 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#57]: https://github.com/updatetheapp/react-native-code-push/issues/57
 [#59]: https://github.com/updatetheapp/react-native-code-push/issues/59
 [#60]: https://github.com/updatetheapp/react-native-code-push/issues/60
+[#63]: https://github.com/updatetheapp/react-native-code-push/issues/63
 [#65]: https://github.com/updatetheapp/react-native-code-push/issues/65
 [#71]: https://github.com/updatetheapp/react-native-code-push/issues/71
 [#72]: https://github.com/updatetheapp/react-native-code-push/issues/72
 [#77]: https://github.com/updatetheapp/react-native-code-push/issues/77
 [#84]: https://github.com/updatetheapp/react-native-code-push/issues/84
-[#86]: https://github.com/updatetheapp/react-native-code-push/issues/86
 [#85]: https://github.com/updatetheapp/react-native-code-push/issues/85
+[#86]: https://github.com/updatetheapp/react-native-code-push/issues/86
 [#87]: https://github.com/updatetheapp/react-native-code-push/issues/87

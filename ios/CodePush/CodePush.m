@@ -4,7 +4,6 @@
 #import <React/RCTConvert.h>
 #import <React/RCTEventDispatcher.h>
 #import <React/RCTLog.h>
-#import <React/RCTRootView.h>
 #import <React/RCTUtils.h>
 #import <React/RCTReloadCommand.h>
 #else // back compatibility for RN version < 0.40
@@ -13,7 +12,6 @@
 #import "RCTConvert.h"
 #import "RCTEventDispatcher.h"
 #import "RCTLog.h"
-#import "RCTRootView.h"
 #import "RCTUtils.h"
 #endif
 
@@ -45,6 +43,9 @@
 RCT_EXPORT_MODULE()
 
 #pragma mark - Private constants
+
+// By name, because React Native declares it in RCTRootView.h, and that one goes away with the Old Architecture.
+static NSString *const ContentDidAppearNotification = @"RCTContentDidAppearNotification";
 
 // These constants represent emitted events
 static NSString *const DownloadProgressEvent = @"CodePushDownloadProgress";
@@ -155,7 +156,7 @@ static NSString *const LatestRollbackCountKey = @"count";
         // Not in init: JS can ask for the module when the content is already there.
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(contentDidAppear)
-                                                     name:RCTContentDidAppearNotification
+                                                     name:ContentDidAppearNotification
                                                    object:nil];
 
         // By name, and not the reload command itself, because this only has to know that there was one.
@@ -431,7 +432,7 @@ static NSString *const LatestRollbackCountKey = @"count";
 - (void)clearDebugUpdates
 {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if ([super.bridge.bundleURL.scheme hasPrefix:@"http"]) {
+        if ([self.bundleManager.bundleURL.scheme hasPrefix:@"http"]) {
             NSError *error;
             NSString *binaryAppVersion = [[CodePushConfig current] appVersion];
             NSDictionary *currentPackageMetadata = [CodePushPackage getCurrentPackage:&error];
@@ -541,7 +542,7 @@ static NSString *const LatestRollbackCountKey = @"count";
         NSNotificationCenter *notificationCenter = [NSNotificationCenter defaultCenter];
         [notificationCenter addObserver:self
                                selector:@selector(firstScreenDidStart)
-                                   name:RCTContentDidAppearNotification
+                                   name:ContentDidAppearNotification
                                  object:nil];
 
         // An update can be installed when the app is already in the background, so the time is needed before.
@@ -1021,7 +1022,7 @@ static NSString *const LatestRollbackCountKey = @"count";
         // is debugging and therefore, shouldn't be redirected to a local
         // file (since Chrome wouldn't support it). Otherwise, update
         // the current bundle URL to point at the latest update
-        if ([CodePush isUsingTestConfiguration] || ![super.bridge.bundleURL.scheme hasPrefix:@"http"]) {
+        if ([CodePush isUsingTestConfiguration] || ![self.bundleManager.bundleURL.scheme hasPrefix:@"http"]) {
             isAppLaunch = NO;
             [CodePush registerStartOfPendingUpdate];
 

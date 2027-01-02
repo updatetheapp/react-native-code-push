@@ -13,8 +13,8 @@ typedef void (^RCTPromiseRejectBlock)(NSString *code, NSString *message, NSError
 @property (nonatomic) NSURL *bundleURL;
 @end
 
+// React Native will remove the bundleURL of the bridge and RCTRootView.h. Without them here, the library cannot use them.
 @interface RCTBridge : NSObject
-@property (nonatomic) NSURL *bundleURL;
 @end
 
 @protocol RCTBridgeModule <NSObject>
@@ -40,7 +40,6 @@ typedef void (^RCTPromiseRejectBlock)(NSString *code, NSString *message, NSError
 - (void)sendEventWithName:(NSString *)name body:(id)body;
 @end
 
-extern NSString *const RCTContentDidAppearNotification;
 UIApplication *RCTSharedApplication(void);
 void RCTFatal(NSError *error);
 typedef void (^RCTFatalHandler)(NSError *error);
