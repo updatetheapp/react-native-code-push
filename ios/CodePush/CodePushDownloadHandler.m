@@ -43,6 +43,16 @@ failCallback:(void (^)(NSError *err))failCallback {
     [connection start];
 }
 
+// The query can have a key in it, and apps send the text of an error to their crash reporter.
+- (NSString *)addressWithoutQuery:(NSString *)address {
+    NSURLComponents *components = [NSURLComponents componentsWithString:address ?: @""];
+    components.query = nil;
+    components.fragment = nil;
+    components.user = nil;
+    components.password = nil;
+    return components.string ?: @"an address that is not valid";
+}
+
 /*
  * The server or the network failed, not the update. This must not be a CodePush error, because
  * those put the update on the list of failed updates, and it would never be downloaded again.
@@ -76,7 +86,7 @@ failCallback:(void (^)(NSError *err))failCallback {
         if (statusCode != 200) {
             [self.outputFileStream close];
             [connection cancel];
-            self.failCallback([self transportErrorWithMessage:[NSString stringWithFormat: @"Received %ld response from %@", (long)statusCode, self.downloadUrl]]);
+            self.failCallback([self transportErrorWithMessage:[NSString stringWithFormat: @"Received %ld response from %@", (long)statusCode, [self addressWithoutQuery:self.downloadUrl]]]);
             return;
         }
     }
@@ -127,18 +137,23 @@ failCallback:(void (^)(NSError *err))failCallback {
 - (void)connection:(NSURLConnection*)connection didFailWithError:(NSError*)error
 {
     [self.outputFileStream close];
-    self.failCallback(error);
+    // React Native gives the userInfo to JavaScript, and the system writes the whole address into it, more than once.
+    NSString *address = error.userInfo[NSURLErrorFailingURLStringErrorKey] ?: self.downloadUrl;
+    self.failCallback([NSError errorWithDomain:error.domain
+                                          code:error.code
+                                      userInfo:@{ NSLocalizedDescriptionKey: error.localizedDescription,
+                                                  NSURLErrorFailingURLStringErrorKey: [self addressWithoutQuery:address] }]);
 }
 
 - (void)connectionDidFinishLoading:(NSURLConnection *)connection {
     [self.outputFileStream close];
     if (self.receivedContentLength < 1) {
-        self.failCallback([self transportErrorWithMessage:[NSString stringWithFormat:@"Received empty response from %@", self.downloadUrl]]);
+        self.failCallback([self transportErrorWithMessage:[NSString stringWithFormat:@"Received empty response from %@", [self addressWithoutQuery:self.downloadUrl]]]);
         return;
     }
 
     if (_isWebPage) {
-        self.failCallback([self transportErrorWithMessage:[NSString stringWithFormat:@"Received a web page and not an update from %@", self.downloadUrl]]);
+        self.failCallback([self transportErrorWithMessage:[NSString stringWithFormat:@"Received a web page and not an update from %@", [self addressWithoutQuery:self.downloadUrl]]]);
         return;
     }
 
