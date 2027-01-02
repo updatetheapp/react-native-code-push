@@ -30,7 +30,7 @@ public class CodePushUpdateManager {
     // Held while the record of the pending update and the current package do not fit together.
     static final Object sInstallLock = new Object();
 
-    // Held while the folder of an update is replaced, so that nobody reads it in between.
+    // Held while the folder of an update is replaced or all are deleted, so that nobody uses it in between.
     private static final Object sReplaceLock = new Object();
 
     // A running download writes all the time and breaks after one minute without data. So nobody uses a working
@@ -331,12 +331,12 @@ public class CodePushUpdateManager {
         File newFolder = new File(workingFolder, "update");
         File folder = new File(folderPath);
         File inUse = new File(workingFolder, IN_USE_FILE_NAME);
-        if (!inUse.exists()) {
-            throw new IOException("Another process removed the files of the download " + workingFolder);
-        }
-        // The next lines need the folder a moment longer.
-        inUse.setLastModified(System.currentTimeMillis());
         synchronized (sReplaceLock) {
+            if (!inUse.exists()) {
+                throw new IOException("Another process or clearUpdates() removed the files of the download " + workingFolder);
+            }
+            // The next lines need the folder a moment longer.
+            inUse.setLastModified(System.currentTimeMillis());
             // More than one try, because another process has another lock. Its update is complete too.
             for (int i = 0; i < 10; i++) {
                 File oldFolder = new File(workingFolder, "replaced" + i);
@@ -663,13 +663,16 @@ public class CodePushUpdateManager {
     }
 
     public void clearUpdates() {
-        // A download can still run. Its marker goes first, so that it never takes a missing file for a wrong update.
-        File[] workingFolders = new File(getUnzippedFolderPath()).listFiles();
-        if (workingFolders != null) {
-            for (File workingFolder : workingFolders) {
-                new File(workingFolder, IN_USE_FILE_NAME).delete();
+        // Not while a download moves its update, because half of it could then stay and be installed.
+        synchronized (sReplaceLock) {
+            // A download can still run. Its marker goes first, so that it never takes a missing file for a wrong update.
+            File[] workingFolders = new File(getUnzippedFolderPath()).listFiles();
+            if (workingFolders != null) {
+                for (File workingFolder : workingFolders) {
+                    new File(workingFolder, IN_USE_FILE_NAME).delete();
+                }
             }
+            FileUtils.deleteDirectoryAtPath(getCodePushPath());
         }
-        FileUtils.deleteDirectoryAtPath(getCodePushPath());
     }
 }

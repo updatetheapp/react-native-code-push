@@ -14,6 +14,9 @@ class FakePreferences {
     // Each value in the order of the writes. The process can end after each of them.
     final List<String> writes = new CopyOnWriteArrayList<>();
 
+    // Runs before each write. It can throw or take long, as a disk does.
+    Runnable beforeWrite = () -> { };
+
     SharedPreferences create() {
         SharedPreferences.Editor editor = editor();
         return (SharedPreferences) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{SharedPreferences.class},
@@ -30,6 +33,7 @@ class FakePreferences {
                 (proxy, method, args) -> {
                     switch (method.getName()) {
                         case "putString":
+                            beforeWrite.run();
                             stored.put((String) args[0], (String) args[1]);
                             writes.add((String) args[1]);
                             return proxy;

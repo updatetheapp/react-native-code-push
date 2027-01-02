@@ -15,6 +15,8 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - With `updateDialog`, the dialog was lost when Android closed the activity, for example after a change of the font size. From then on the app got no update until its process ended. Now the next activity shows the dialog again. ([#88])
 - An update that the phone refuses, for example because of its signature, was logged as "previously rolled back" and not reported. Now the log says why an update failed, and the next start reports a refused one to the server as a failed update, in the same form as a rollback. So the number of failed installs of a release can go up. New: `getFailedUpdate(packageHash)` tells the reason, and `clearFailedUpdate(packageHash)` lets an update come again that was not refused for its signature. ([#71])
 - An update could miss files when the system froze the app for more than one hour while it unpacked, and another process of the app started in that time. It could also block a good update, and so could `clearUpdates()` during a download. Now this is a failed download, and the next check tries again. ([#79])
+- `clearUpdates()` in the moment in which a download ends could leave half of the update, and the app could install it. Now one of the two waits for the other.
+- An update with only the changed files was downloaded again at each check when its `hotcodepush.json` had JSON of the wrong type, for example a list instead of an object, or a number in the list of deleted files. Now it counts as a failed update and is downloaded once, as on iOS. Without the field `deletedFiles` it is installed. A file that is no JSON stays a failed download, and the next check tries again.
 - After a reload without this library, an update that still waited for a restart was reported as installed. Now only the update that runs is reported. ([#44])
 
 ### Fixed on iOS
@@ -52,6 +54,14 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - With `ON_APP_RESUME`, the check when the app comes back did not call `codePushOnBinaryVersionMismatch`, and its listener stayed when the component was gone. ([#96])
 - The report of a new store version now goes to the deployment key given to `sync()`. Before, it went to the key in the configuration of the app, or nowhere when there was none. On an older native part it goes to the key of the app when there is one, as before. If a new store build has another key in its configuration, its first report now names the old key as the deployment before, so the old deployment no longer counts this phone. ([#96])
 - The typings have `ignoreFailedUpdates` and `updateAppVersion`. TypeScript then refuses a `@ts-expect-error` above `ignoreFailedUpdates`, and an own declaration of `updateAppVersion` as a required field. Remove them. ([#96])
+
+### New on Android, off by default
+
+- **`CodePushReportErrors`**: the phone keeps the first fatal JavaScript error of an update that ends before it reports ready. Set the string resource `CodePushReportErrors` to `true`, next to `CodePushDeploymentKey`. The error goes only to your update server, in the failure report that the library sends anyway, as `failure: { reason, name, message, stack }`. It has at most 500 characters of the message and 20 lines of the stack. Without the option nothing is saved or sent. The message can hold data of the user if your app writes such data into its errors. If you turn it on, name crash data in your privacy policy, and "Crash logs" in the data safety form of Google Play. A handler of your app that is set later must call the one before it, as crash reporters do. Otherwise the report has only the reason. The same is true for an error while the bundle loads, for example a syntax error, on the New Architecture in an Expo app or with your own `ReactHostDelegate`.
+
+### New in the native part on Android
+
+- `setLibraryValue` and `getLibraryValue`, a small store for the JavaScript of this library. So a later version can save something without a new build for Google Play. Your app does not need it. Now the library keeps one value there: the deployment key that got the report of the store version. It is for one process of the app.
 
 ### Native libraries
 

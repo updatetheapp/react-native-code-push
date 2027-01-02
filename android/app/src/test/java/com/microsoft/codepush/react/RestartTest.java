@@ -2,12 +2,14 @@ package com.microsoft.codepush.react;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.os.Handler;
 
 import com.facebook.react.ReactInstanceManager;
 import com.facebook.react.bridge.JSBundleLoader;
+import com.facebook.react.common.JavascriptException;
 import com.facebook.react.bridge.JSBundleLoaderDelegate;
 import com.facebook.react.uimanager.common.UIManagerType;
 
@@ -33,10 +35,12 @@ public class RestartTest {
     private final FakeReactHost host = new FakeReactHost();
     private ReactInstanceManager instanceManager = new ReactInstanceManager();
     private RunningApp app;
+    private final Thread.UncaughtExceptionHandler handlerOfTheTests = Thread.getDefaultUncaughtExceptionHandler();
 
     @Before
     public void installAnUpdate() throws IOException {
         Handler.posts.clear();
+        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> { });
         host.onReload = () -> restartedWith.add(bundleFile(((FakeReactHost.Delegate) host.reactHostDelegate).jsBundleLoader));
         instanceManager.onRecreate = () -> restartedWith.add(bundleFile(instanceManager.mBundleLoader));
 
@@ -52,6 +56,7 @@ public class RestartTest {
     public void stopTheApp() {
         CodePush.setReactInstanceHolder(null);
         app.stop();
+        Thread.setDefaultUncaughtExceptionHandler(handlerOfTheTests);
     }
 
     @Test
@@ -96,6 +101,85 @@ public class RestartTest {
         restart(false);
 
         assertEquals(1, view.removals);
+    }
+
+    // reload() only starts the work, and the JavaScript from before runs on until React Native creates the new modules.
+    // For the option CodePushReportErrors.
+    @Test
+    public void anErrorOfTheOldBundleIsNotSavedForTheUpdate() {
+        for (boolean isBridgeless : new boolean[]{true, false}) {
+            startWithReports();
+
+            restart(isBridgeless);
+            fail("old");
+            assertNull(savedErrors());
+
+            app.createModule();
+            fail("new");
+            assertTrue(savedErrors(), savedErrors().contains("\"message\":\"new\""));
+
+            app.codePush.clearUpdates();
+            app.context.fakePreferences.stored.remove("CODE_PUSH_UPDATE_ERRORS");
+        }
+    }
+
+    // The errors of a later start must still be saved.
+    @Test
+    public void aRestartThatFailedOrCreatedNothingDoesNotHideLaterErrors() {
+        startWithReports();
+        Runnable reload = host.onReload;
+        host.onReload = () -> {
+            throw new IllegalStateException("no reload");
+        };
+        restart(true);
+        fail("old");
+        assertNull(savedErrors());
+
+        // This time nothing creates the modules, until the next start.
+        host.onReload = reload;
+        restart(true);
+        fail("old too");
+        assertNull(savedErrors());
+
+        app.startAgain();
+        CodePush.getJSBundleFile();
+        fail("new");
+        assertTrue(savedErrors(), savedErrors().contains("\"message\":\"new\""));
+    }
+
+    // For example after a reload without this library. The modules then belong to the old bundle.
+    @Test
+    public void anErrorOfTheOldBundleIsNotSavedWhenItsModulesCameAfterTheInstall() {
+        startWithReports();
+        app.createModule();
+
+        restart(true);
+        fail("old");
+
+        assertNull(savedErrors());
+    }
+
+    private void startWithReports() {
+        app.context.strings.put("CodePushReportErrors", "true");
+        app.startAgain();
+        // That start was the first one of the update. Back to the bundle of the store build, with the update waiting.
+        app.codePush.clearUpdates();
+        try {
+            app.download("new");
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+        app.startAgain();
+        CodePush.getJSBundleFile();
+        app.install("new", CodePushInstallMode.ON_NEXT_RESTART, 0);
+    }
+
+    private static void fail(String message) {
+        Thread.getDefaultUncaughtExceptionHandler().uncaughtException(Thread.currentThread(), new JavascriptException("Error: " + message));
+    }
+
+    private String savedErrors() {
+        return app.context.fakePreferences.stored.get("CODE_PUSH_UPDATE_ERRORS");
     }
 
     private void restart(boolean isBridgeless) {
