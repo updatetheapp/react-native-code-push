@@ -54,6 +54,7 @@ static const RCTPromiseRejectBlock ignoreError = ^(NSString *code, NSString *mes
 
 @interface CodePushTelemetryManager (Tests)
 + (NSString *)withoutFolders:(NSString *)text;
++ (NSDictionary *)entryOfError:(NSError *)error;
 @end
 
 #pragma mark - React Native
@@ -3158,6 +3159,23 @@ TEST(pathsOfTheInstallationAreNotSaved)
     for (NSString *text in others) {
         NSString *result = [CodePushTelemetryManager withoutFolders:text];
         CHECK([result isEqualToString:others[text]], @"%@ became %@", text, result);
+    }
+}
+
+// The path of a simulator has the user name of the developer, and it is so long that many lines are short without it.
+TEST(pathAcrossTheCutIsNotSaved)
+{
+    NSString *identifier = @"8C0E6F0A-1111-2222-3333-444455556666";
+    NSString *line = [NSString stringWithFormat:@"\n    at M (/Users/developer/Library/Developer/CoreSimulator/Devices/%@/data/Containers/Data/Application/%@/Library/Application Support/CodePush/%@/CodePush/main.jsbundle:1:2)", identifier, identifier, OtherHash];
+    NSString *stack = [@"" stringByPaddingToLength:100 * line.length withString:line startingAtIndex:0];
+    // Each position of the cut in a line.
+    for (NSUInteger shift = 0; shift < line.length; shift++) {
+        NSString *message = [[@"" stringByPaddingToLength:shift withString:@"m" startingAtIndex:0] stringByAppendingString:stack];
+        NSString *saved = [CodePushTelemetryManager entryOfError:javaScriptError(message, NSNull.null)][@"message"];
+        if ([saved containsString:@"/Users"]) {
+            CHECK(NO, @"Shift %lu: %@", (unsigned long)shift, saved);
+            break;
+        }
     }
 }
 

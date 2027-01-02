@@ -42,7 +42,7 @@ static NSString *const ErrorMessageKey = @"message";
 static NSString *const ErrorStackKey = @"stack";
 static NSString *const ErrorTimeKey = @"time";
 static const NSUInteger MaxErrorMessageLength = 500;
-static const NSUInteger MaxSearchedLength = 4000;
+static const NSUInteger MaxSearchedLength = 20000;
 static const NSUInteger MaxErrorStackLength = 4000;
 static const NSUInteger MaxErrorStackFrames = 20;
 
