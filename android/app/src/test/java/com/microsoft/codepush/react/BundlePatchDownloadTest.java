@@ -20,6 +20,7 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -60,6 +61,9 @@ public class BundlePatchDownloadTest {
     // Between two bytes of the patch.
     private volatile int pauseMillis = 0;
     private final AtomicInteger slowBytes = new AtomicInteger();
+    private volatile int fullDelayMillis = 0;
+    // Runs when the server has the first request, before it answers.
+    private volatile Runnable duringTheDownload = null;
     private RunningApp app;
     private Map<String, String> content;
     private String hash;
@@ -115,6 +119,7 @@ public class BundlePatchDownloadTest {
         fullAnswer = ok(zip(bytes(content)));
         patchAnswer = ok(patchZip(content));
         pauseMillis = 0;
+        duringTheDownload = null;
         requests.clear();
     }
 
@@ -269,6 +274,134 @@ public class BundlePatchDownloadTest {
         patchAnswer = null;
 
         assertTheFullUpdateFollows("no answer", "download_failed");
+    }
+
+    private enum Try { NO_LIST, PATCH_BREAKS, PATCH_IS_GOOD }
+
+    @Test
+    public void anotherUpdateIsInstalledDuringTheTry() throws Exception {
+        assertABaseThatChangesBlocksNothing("install", this::installAnotherUpdate);
+    }
+
+    @Test
+    public void aRollbackDuringTheTry() throws Exception {
+        assertABaseThatChangesBlocksNothing("rollback", () -> app.manager.rollbackPackage(installed));
+    }
+
+    private void assertABaseThatChangesBlocksNothing(String name, Runnable change) throws Exception {
+        for (Try next : new Try[]{Try.NO_LIST, Try.PATCH_BREAKS}) {
+            String row = name + ", " + next;
+            assertOrdinaryError(row, downloadDuring(change, next, true));
+            assertRequests(next == Try.NO_LIST ? new String[]{"/full"} : new String[]{"/patch", "/full"});
+            assertNothingUnfinishedIsLeft(row);
+
+            // All files of the update are there, so the installed one does not matter.
+            assertNull(row, downloadDuring(change, next, false).error);
+            assertTrue(row, new File(codePush(), hash).exists());
+            assertNothingUnfinishedIsLeft(row);
+        }
+    }
+
+    // The full update would have the changed files for the old version too.
+    @Test
+    public void aPatchThatFindsAnotherInstalledVersionEndsTheDownload() throws Exception {
+        assertOrdinaryError("install", downloadDuring(this::installAnotherUpdate, Try.PATCH_IS_GOOD, true));
+
+        assertRequests("/patch");
+        assertNothingUnfinishedIsLeft("install");
+        // The next download of this update takes the full one.
+        assertEquals(hash + "\nupdate_failed", record());
+    }
+
+    @Test
+    public void clearUpdatesEndsTheWholeDownload() throws Exception {
+        for (boolean isDiff : new boolean[]{true, false}) {
+            for (Try next : Try.values()) {
+                String row = "clear, " + next + ", diff " + isDiff;
+                assertOrdinaryError(row, downloadDuring(() -> app.codePush.clearUpdates(), next, isDiff));
+                assertRequests(next == Try.NO_LIST ? "/full" : "/patch");
+                assertNothingIsLeft(row);
+            }
+        }
+    }
+
+    // The markers go first. A download that fails right then must not take the full update.
+    @Test
+    public void theFirstStepOfClearUpdatesEndsTheDownloadToo() throws Exception {
+        for (Try next : new Try[]{Try.PATCH_BREAKS, Try.PATCH_IS_GOOD}) {
+            assertOrdinaryError(next.name(), downloadDuring(() -> {
+                for (File workingFolder : new File(codePush(), "unzipped").listFiles()) {
+                    assertTrue(new File(workingFolder, "in-use").delete());
+                }
+            }, next, false));
+            assertRequests("/patch");
+            assertNothingUnfinishedIsLeft(next.name());
+        }
+    }
+
+    @Test
+    public void clearUpdatesWhileAPatchIsLookedForEndsTheDownload() throws Exception {
+        for (String base : new String[]{"binary", "other"}) {
+            startFresh(false);
+            app.manager.setBinaryBundle(() -> {
+                app.codePush.clearUpdates();
+                return new ByteArrayInputStream("binary".getBytes());
+            });
+            FakePromise promise = new FakePromise();
+            app.module.downloadUpdate(update(patches(base)), false, promise.create());
+
+            assertOrdinaryError(base, promise);
+            assertRequests();
+            assertNothingIsLeft(base);
+        }
+    }
+
+    private FakePromise downloadDuring(Runnable change, Try next, boolean isDiff) throws Exception {
+        startFresh(false);
+        if (isDiff) {
+            content.put("CodePush/old.png", "old");
+            hash = SignatureCheckTest.hashOf(content);
+            Map<String, byte[]> full = bytes(content);
+            Map<String, byte[]> patch = patchFiles(content);
+            for (Map<String, byte[]> diff : Arrays.asList(full, patch)) {
+                diff.remove("CodePush/old.png");
+                diff.put("hotcodepush.json", "{\"deletedFiles\":[]}".getBytes());
+            }
+            fullAnswer = ok(zip(full));
+            patchAnswer = ok(zip(patch));
+        }
+        if (next == Try.PATCH_BREAKS) {
+            patchAnswer = Arrays.copyOf(patchAnswer, patchAnswer.length - 20);
+        }
+        duringTheDownload = change;
+        FakePromise promise = new FakePromise();
+        app.module.downloadUpdate(update(next == Try.NO_LIST ? null : patches("installed")), false, promise.create());
+        return promise;
+    }
+
+    private void installAnotherUpdate() {
+        try {
+            app.download("three");
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+        app.install("three", CodePushInstallMode.ON_NEXT_RESTART, 0);
+    }
+
+    private void assertOrdinaryError(String row, FakePromise promise) {
+        assertNotNull(row, promise.error);
+        assertFalse(row + ": " + promise.error, promise.error instanceof CodePushInvalidUpdateException);
+        assertFalse(row, app.settings.isFailedHash(hash));
+        assertFalse(row, new File(codePush(), hash).exists());
+    }
+
+    private void assertNothingUnfinishedIsLeft(String row) {
+        assertFalse(row, new File(codePush(), "unzipped").exists());
+    }
+
+    private void assertNothingIsLeft(String row) {
+        String[] left = codePush().list();
+        assertTrue(row + ": " + Arrays.toString(left), left == null || left.length == 0);
     }
 
     @Test
@@ -540,6 +673,14 @@ public class BundlePatchDownloadTest {
             int length = open.getInputStream().read(request);
             String path = new String(request, 0, length).split(" ")[1];
             requests.add(path);
+            Runnable change = duringTheDownload;
+            if (change != null) {
+                duringTheDownload = null;
+                change.run();
+            }
+            if (path.equals("/full")) {
+                Thread.sleep(fullDelayMillis);
+            }
             byte[] answer = path.equals("/patch") ? patchAnswer : fullAnswer;
             if (answer == null) {
                 // Until the phone closes the connection.

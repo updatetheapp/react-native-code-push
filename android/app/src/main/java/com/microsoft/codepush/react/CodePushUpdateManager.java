@@ -261,21 +261,83 @@ public class CodePushUpdateManager {
 
         // Out of the package first, because that one is saved with the update.
         Object patches = updatePackage.remove(CodePushBundlePatch.PATCHES_KEY);
-        CodePushBundlePatch patch = patches == null ? null : findPatch(patches, newUpdateHash, expectedBundleFileName);
+
+        // A patch and the full update after it use the same folder, because clearUpdates ends the download by removing it.
+        File workingFolder = createWorkingFolder();
+        String patchResult;
+        try {
+            new File(workingFolder, IN_USE_FILE_NAME).createNewFile();
+            patchResult = downloadInWorkingFolder(updatePackage, expectedBundleFileName, progressCallback, stringPublicKey, workingFolder, patches);
+        } catch (IOException | RuntimeException | VirtualMachineError e) {
+            boolean isFolderRemoved = !isInUse(workingFolder);
+            // Nothing of an update that was not verified may stay on the disk.
+            deleteWorkingFolder(workingFolder);
+            if (isFolderRemoved && e instanceof CodePushInvalidUpdateException) {
+                // The check found missing files. That says nothing about the update, so it must not be blocked.
+                throw filesWereRemoved(e);
+            }
+            throw e;
+        }
+        deleteWorkingFolder(workingFolder);
+        return patchResult;
+    }
+
+    private String downloadInWorkingFolder(JSONObject updatePackage, String expectedBundleFileName,
+                                           DownloadProgressCallback progressCallback,
+                                           String stringPublicKey, File workingFolder, Object patches) throws IOException {
+        // The server sends the files that changed since this version, also when a failed patch comes before them.
+        String installedHash = null;
+        try {
+            installedHash = getCurrentPackageHash();
+        } catch (RuntimeException e) {
+            // Only changed files need the installed version, and for them it is read again.
+            CodePushUtils.log(e);
+        }
+
+        CodePushBundlePatch patch = null;
+        if (patches != null) {
+            patch = findPatch(patches, updatePackage.optString(CodePushConstants.PACKAGE_HASH_KEY), expectedBundleFileName);
+            if (!isInUse(workingFolder)) {
+                throw filesWereRemoved(null);
+            }
+        }
         if (patch != null && patch.url != null) {
             try {
-                downloadInWorkingFolder(updatePackage, expectedBundleFileName, progressCallback, stringPublicKey, patch);
+                patch.startTry(mMaxPatchMillis);
+                downloadAndCheckPackage(updatePackage, expectedBundleFileName, progressCallback, stringPublicKey, workingFolder, installedHash, patch);
                 patch.succeeded();
                 return patch.getResult();
             } catch (IOException | RuntimeException | VirtualMachineError e) {
+                if (!isInUse(workingFolder)) {
+                    throw filesWereRemoved(e);
+                }
                 // Also when the update was refused. Only the full update can say that the update itself is wrong.
                 patch.failed(e);
+                if (e instanceof InstalledVersionChangedException) {
+                    throw e;
+                }
                 // Of the patch. The full update can be a bundle without a folder.
                 updatePackage.remove(CodePushConstants.RELATIVE_BUNDLE_PATH_KEY);
+                emptyWorkingFolder(workingFolder);
             }
         }
-        downloadInWorkingFolder(updatePackage, expectedBundleFileName, progressCallback, stringPublicKey, null);
+        downloadAndCheckPackage(updatePackage, expectedBundleFileName, progressCallback, stringPublicKey, workingFolder, installedHash, null);
         return patch == null ? null : patch.getResult();
+    }
+
+    // Says nothing about the update, so it must not be blocked.
+    private static class InstalledVersionChangedException extends IOException {
+        InstalledVersionChangedException() {
+            super("The installed version changed during the download, so the changed files do not fit to it.");
+        }
+    }
+
+    private static IOException filesWereRemoved(Throwable cause) {
+        return new IOException("The files of the download were removed in the middle", cause);
+    }
+
+    private static boolean isInUse(File workingFolder) {
+        return new File(workingFolder, IN_USE_FILE_NAME).exists();
     }
 
     private CodePushBundlePatch findPatch(Object patches, String updateHash, String bundleFileName) {
@@ -288,30 +350,6 @@ public class CodePushUpdateManager {
         }
         return CodePushBundlePatch.find(patches, updateHash, getCodePushPath(),
                 currentBundle == null ? null : new File(currentBundle), mBinaryBundle);
-    }
-
-    // With a patch the update comes from the address of the patch.
-    private void downloadInWorkingFolder(JSONObject updatePackage, String expectedBundleFileName,
-                                         DownloadProgressCallback progressCallback,
-                                         String stringPublicKey, CodePushBundlePatch patch) throws IOException {
-        File workingFolder = createWorkingFolder();
-        try {
-            new File(workingFolder, IN_USE_FILE_NAME).createNewFile();
-            if (patch != null) {
-                patch.startTry(mMaxPatchMillis);
-            }
-            downloadAndCheckPackage(updatePackage, expectedBundleFileName, progressCallback, stringPublicKey, workingFolder, patch);
-        } catch (IOException | RuntimeException | VirtualMachineError e) {
-            boolean isFolderRemoved = !new File(workingFolder, IN_USE_FILE_NAME).exists();
-            // Nothing of an update that was not verified may stay on the disk.
-            deleteWorkingFolder(workingFolder);
-            if (isFolderRemoved && e instanceof CodePushInvalidUpdateException) {
-                // The check found missing files. That says nothing about the update, so it must not be blocked.
-                throw new IOException("The files of the download were removed in the middle", e);
-            }
-            throw e;
-        }
-        deleteWorkingFolder(workingFolder);
     }
 
     // Each download has its own folder. After a reload of the app an old download still runs next to the new one,
@@ -338,6 +376,24 @@ public class CodePushUpdateManager {
         sWorkingFolders.remove(folder.getPath());
         // Only works when no other download has a folder in it.
         new File(getUnzippedFolderPath()).delete();
+    }
+
+    // For the full update after a failed patch. The folder stays in use.
+    private static void emptyWorkingFolder(File folder) throws IOException {
+        File[] files = folder.listFiles();
+        if (files == null) {
+            throw new IOException("Unable to read the folder " + folder);
+        }
+        for (File file : files) {
+            if (file.getName().equals(IN_USE_FILE_NAME)) {
+                continue;
+            }
+            FileUtils.deleteFileOrFolderSilently(file);
+            if (file.exists()) {
+                // What stays would be taken for a part of the full update.
+                throw new IOException("Unable to delete " + file);
+            }
+        }
     }
 
     // For a download whose process ended. Another process of the app can run a download now, and a release build
@@ -380,7 +436,7 @@ public class CodePushUpdateManager {
         File newFolder = new File(workingFolder, "update");
         File folder = new File(folderPath);
         File inUse = new File(workingFolder, IN_USE_FILE_NAME);
-        if (!inUse.exists()) {
+        if (!isInUse(workingFolder)) {
             throw new IOException("Another process removed the files of the download " + workingFolder);
         }
         // The next lines need the folder a moment longer.
@@ -424,9 +480,8 @@ public class CodePushUpdateManager {
     private void downloadAndCheckPackage(JSONObject updatePackage, String expectedBundleFileName,
                                          DownloadProgressCallback progressCallback,
                                          String stringPublicKey, File workingFolder,
-                                         CodePushBundlePatch patch) throws IOException {
+                                         String installedHash, CodePushBundlePatch patch) throws IOException {
         String newUpdateHash = updatePackage.optString(CodePushConstants.PACKAGE_HASH_KEY);
-        String installedHash = getCurrentPackageHash();
         // The update is built here. It gets its own folder only when it is complete and checked.
         String newUpdateFolderPath = new File(workingFolder, "update").getPath();
         String newUpdateMetadataPath = CodePushUtils.appendPathComponent(newUpdateFolderPath, CodePushConstants.PACKAGE_FILE_NAME);
@@ -564,8 +619,7 @@ public class CodePushUpdateManager {
                 // After the copy, because a rollback can also come during it. It has the lock until all is written.
                 synchronized (sInstallLock) {
                     if (!Objects.equals(installedHash, getCurrentPackageHash())) {
-                        // Says nothing about the update, so it must not be blocked.
-                        throw new IOException("The installed version changed during the download, so the changed files do not fit to it.");
+                        throw new InstalledVersionChangedException();
                     }
                 }
                 File diffManifestFile = new File(diffManifestFilePath);
