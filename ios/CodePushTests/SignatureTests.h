@@ -598,6 +598,69 @@ TEST(noMetadataDuringTheCheck)
     }
 }
 
+static NSDictionary *failedUpdate(NSString *hash);
+
+TEST(updateWithAnEmptyBundleIsRefused)
+{
+    Files *content = with(update(@"new"), @{ Bundle: @"" });
+    begin(NO);
+    checkRefused(@"without a key", zip(content), hashOf(content));
+    CHECK([failedUpdate(hashOf(content))[@"reason"] isEqual:@"not_a_package"], @"%@", failedUpdate(hashOf(content)));
+    begin(YES);
+    checkRefused(@"with a key", zip(sign(content, ourKey())), hashOf(content));
+    CHECK([failedUpdate(hashOf(content))[@"reason"] isEqual:@"not_a_package"], @"%@", failedUpdate(hashOf(content)));
+}
+
+// Calls the block when the unzip makes its n-th folder.
+static void duringTheUnzip(int n, dispatch_block_t change, dispatch_block_t download)
+{
+    SEL selector = @selector(createDirectoryAtPath:withIntermediateDirectories:attributes:error:);
+    Method method = class_getInstanceMethod(NSFileManager.class, selector);
+    BOOL (*original)(id, SEL, NSString *, BOOL, id, NSError **) = (void *)method_getImplementation(method);
+    __block int folders = 0;
+    method_setImplementation(method, imp_implementationWithBlock(^BOOL(NSFileManager *self, NSString *path, BOOL intermediates, id attributes, NSError **error) {
+        if ([path containsString:@"/unzipped"] && ++folders == n) {
+            change();
+        }
+        return original(self, selector, path, intermediates, attributes, error);
+    }));
+    download();
+    method_setImplementation(method, (IMP)original);
+    CHECK(folders >= n, @"Only %d folders", folders);
+}
+
+// Native code of the app can call clearUpdates, or remove the files itself, at any time. The unzip makes the folder again and goes on.
+TEST(updateIsNotInstalledWhenItsFilesAreRemovedDuringTheUnzip)
+{
+    NSMutableDictionary *images = [NSMutableDictionary dictionary];
+    for (int i = 0; i < 8; i++) {
+        images[[NSString stringWithFormat:@"CodePush/assets/%d/%d.png", i, i]] = @"image";
+    }
+    Files *content = with(update(@"new"), images);
+    NSString *hash = hashOf(content);
+    for (int i = 0; i < 16; i++) {
+        BOOL hasKey = i & 1, isClear = i & 2;
+        begin(hasKey);
+        serverChunks = @[zip(hasKey ? sign(content, ourKey()) : content)];
+        duringTheUnzip(2 + i / 4, ^{
+            if (isClear) {
+                [CodePush clearUpdates];
+                return;
+            }
+            for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:file(@"new-update") error:nil]) {
+                [NSFileManager.defaultManager removeItemAtPath:file([@"new-update" stringByAppendingPathComponent:name]) error:nil];
+            }
+        }, ^{
+            NSError *error = download(hash, NO);
+            CHECK(error, @"%d: accepted", i);
+            CHECK(![CodePush isFailedHash:hash], @"%d: on the failed list", i);
+            CHECK(!exists(hash) && !exists(isClear ? @"" : @"new-update"), @"%d: files are left", i);
+        });
+        checkAccepted([NSString stringWithFormat:@"%d, the next try", i], serverChunks[0], hash);
+        call(^{ [CodePush clearUpdates]; });
+    }
+}
+
 // Mostly there is no free space, so the update can install later.
 TEST(updateThatCannotBeUnzippedIsNotAFailedUpdate)
 {
@@ -898,6 +961,16 @@ TEST(entryOfAnEarlierVersionHasNoReason)
     CHECK(!canClear(@"unknown") && !canClear(nil), @"An update that did not fail was cleared");
     [CodePush saveFailedUpdate:package(@"old") failureReason:@"crashed"];
     CHECK([failedUpdate(@"old")[@"count"] isEqual:@2], @"Answer: %@", failedUpdate(@"old"));
+}
+
+TEST(updateThatIsOnTheListTwiceCanBeCleared)
+{
+    begin(NO);
+    NSMutableDictionary *second = [package(@"old") mutableCopy];
+    second[@"label"] = @"v2";
+    [NSUserDefaults.standardUserDefaults setObject:@[@"onlyAHash", package(@"old"), package(@"other"), second] forKey:@"CODE_PUSH_FAILED_UPDATES"];
+    CHECK(canClear(@"old") && ![CodePush isFailedHash:@"old"], @"It is still blocked");
+    CHECK([CodePush isFailedHash:@"other"], @"Another update is off the list");
 }
 
 // An update can be loaded again, see rollbackRetryOptions in JavaScript. The last end counts.

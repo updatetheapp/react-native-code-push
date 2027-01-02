@@ -16,7 +16,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - When the library restarted the app during a download, the new start could load the update again at the same time, into the same files. The second download could then fail. Now each download has its own folder. ([#52])
 - With `ON_NEXT_SUSPEND` and a `minimumBackgroundDuration` of 0, a good update was blocked when the app ended in the background before the update reported ready. ([#59])
 - A good update that ended twice before it reported ready was blocked. Now it starts up to five times, as long as nothing proves that it is broken. ([#60])
-- New Architecture: an update that throws while its bundle loads or while React draws its first screen left an empty screen until the user closed the app. Now the version before appears in the same start, one to three seconds after the error. This is also true for apps with their own fatal handler. The handler and a crash reporter still get the error, once. ([#72])
+- New Architecture: an update that throws while its bundle loads or while React draws its first screen left an empty screen until the user closed the app. Now the version before appears in the same start, about three seconds after the error. If the app is in the background at that time, this happens after the user opens it. An update that shows something in any root view within the three seconds stays. This is also true for apps with their own fatal handler. The handler and a crash reporter still get the error, once. ([#72])
 - After another fatal JavaScript error before the update reported ready, the broken update could start once more when the user closed the app. Now the next start goes back. This is for apps without their own fatal handler, see [below](#works-differently-now). ([#60], [#72])
 - In an app without scenes, a broken update that started only in the background was not rolled back until the user opened the app. ([#47])
 - A restart in the moment in which the answer to an update check arrives could crash the app. This is fixed for apps that use the `fetch` of React Native. An app with its own `fetch`, also the one that Expo 58 installs, still sends the check through that one. ([#51])
@@ -30,6 +30,9 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - The files of the running update could be deleted: the server went back to it before a waiting update had started, and then the next update was installed. If that running update itself fails after the server went back to it, the bundle of the store runs, as before. ([#86])
 - An update with a file name such as `é.png` or `중요.png` was refused when the phone got only the changed files, or when the app has a public key. ([#85])
 - A web page, for example the login page of a Wi-Fi network, was installed as an update, or it blocked the update in an app with a public key. Now it is an error of the connection, like every answer other than status 200, and the next check tries again. ([#87])
+- An update whose zip has an empty bundle crashed at its first start. Now it is refused at the download, with the reason `not_a_package`. ([#71])
+- When native code of the app called `[CodePush clearUpdates]` during a download, a good signed update could be blocked, and without a public key an update could be installed with files missing. Now this download fails, and the next check loads the update.
+- The errors of a download no longer have the query of the address in them. It can contain a key, and an app can send the error to a crash reporter.
 - The iOS code no longer uses the calls that React Native has announced to remove (`RCTBridge.bundleURL` and `RCTRootView.h`). It has not been built with React Native 0.90. ([#63])
 
 ### Native libraries
@@ -51,7 +54,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 
 ### Known limit
 
-- iOS: some broken updates still leave an empty screen until the user closes the app: one that hangs without an error (it can take five starts), one that throws after its first screen was there, and one whose error the JavaScript code of the app catches. In the background nothing is loaded again either. ([#72])
+- iOS: some broken updates still leave an empty screen until the user closes the app: one that hangs without an error (it can take five starts), one that throws after its first screen was there, and one whose error the JavaScript code of the app catches. ([#72])
 
 ## 9.1.0-beta.2
 
