@@ -706,7 +706,6 @@ static NSString *const LatestRollbackCountKey = @"count";
 #ifdef DEBUG
     [self clearDebugUpdates];
 #endif
-    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
     NSDictionary *pendingUpdate = [CodePush pendingUpdate];
     // The bundle of the store also runs when the files of the update cannot be read now. Then the update does not start.
     if (pendingUpdate && !isRunningBinaryVersion) {
@@ -1087,7 +1086,6 @@ static NSString *const LatestRollbackCountKey = @"count";
  */
 + (BOOL)isPendingUpdate:(NSString*)packageHash
 {
-    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
     NSDictionary *pendingUpdate = [CodePush pendingUpdate];
 
     // If there is a pending update whose "state" isn't loading, then we consider it "pending".
