@@ -44,6 +44,111 @@ public class RollbackReportTest {
         app.stop();
     }
 
+    // No Android here that knows of a crash.
+    @Test
+    public void theFailedUpdateHasAReason() {
+        ReadableMap failure = getFailedUpdate("broken");
+
+        assertEquals("no_start", failure.getString("reason"));
+        assertEquals(1, failure.getInt("count"));
+        assertEquals(System.currentTimeMillis(), failure.getDouble("time"), 60000);
+        assertEquals("no_start", statusReport().getMap("package").getString("failedReason"));
+        assertNull(getFailedUpdate("another"));
+        assertNull(getFailedUpdate(null));
+    }
+
+    // It blocks the update as before.
+    @Test
+    public void anEntryOfAnOlderVersionHasNoReason() {
+        app.context.fakePreferences.create().edit()
+                .putString("CODE_PUSH_FAILED_UPDATES", "[{\"packageHash\":\"broken\"}]").commit();
+
+        assertTrue(app.settings.isFailedHash("broken"));
+        ReadableMap failure = getFailedUpdate("broken");
+        assertNull(failure.getString("reason"));
+        assertTrue(failure.isNull("time"));
+        assertEquals(1, failure.getInt("count"));
+    }
+
+    @Test
+    public void oneUpdateCanBeTakenOffTheList() throws IOException {
+        app.download("other");
+        app.settings.saveFailedUpdate(app.manager.getPackage("other"), "crashed");
+
+        assertEquals(true, clearFailedUpdate("broken"));
+        assertEquals(false, clearFailedUpdate("broken"));
+        assertEquals(false, clearFailedUpdate(null));
+
+        assertNull(getFailedUpdate("broken"));
+        assertEquals("crashed", getFailedUpdate("other").getString("reason"));
+    }
+
+    private ReadableMap getFailedUpdate(String hash) {
+        FakePromise promise = new FakePromise();
+        app.module.getFailedUpdate(hash, promise.create());
+        assertTrue(promise.isResolved);
+        return (ReadableMap) promise.value;
+    }
+
+    private Object clearFailedUpdate(String hash) {
+        FakePromise promise = new FakePromise();
+        app.module.clearFailedUpdate(hash, promise.create());
+        return promise.value;
+    }
+
+    // The app was reloaded without this library, so the old bundle runs again.
+    @Test
+    public void theOldBundleDoesNotReportTheUpdateThatWaits() throws IOException {
+        for (String hash : new String[]{"first", "second"}) {
+            app.download(hash);
+        }
+        app.install("first", CodePushInstallMode.ON_NEXT_RESTART, 0);
+        app.startAgain();
+        CodePush.getJSBundleFile();
+        app.module.notifyApplicationReady(new FakePromise().create());
+        ReadableMap report = statusReport();
+        assertEquals("first", report.getMap("package").getString("packageHash"));
+        app.module.recordStatusReported(report);
+        app.module.recordStatusReported(statusReport());
+        app.install("second", CodePushInstallMode.ON_NEXT_RESTART, 0);
+
+        assertNull(statusReport());
+        app.module.notifyApplicationReady(new FakePromise().create());
+        assertNull(statusReport());
+
+        app.startAgain();
+        CodePush.getJSBundleFile();
+        assertEquals("second", statusReport().getMap("package").getString("packageHash"));
+    }
+
+    // An app that calls install() itself can install the update again that runs.
+    @Test
+    public void anUpdateThatIsInstalledAgainInItsFirstRunIsReported() throws IOException {
+        for (String hash : new String[]{"first", "second"}) {
+            app.download(hash);
+            app.install(hash, CodePushInstallMode.ON_NEXT_RESTART, 0);
+            app.startAgain();
+            CodePush.getJSBundleFile();
+            app.module.notifyApplicationReady(new FakePromise().create());
+        }
+
+        app.install("second", CodePushInstallMode.ON_NEXT_RESTART, 0);
+
+        assertEquals("second", statusReport().getMap("package").getString("packageHash"));
+    }
+
+    @Test
+    public void theReportOfTheRunningUpdateIsNotLostWhenTheNextOneWaits() throws IOException {
+        app.download("first");
+        app.download("second");
+        app.install("first", CodePushInstallMode.ON_NEXT_RESTART, 0);
+        app.startAgain();
+        CodePush.getJSBundleFile();
+        app.install("second", CodePushInstallMode.ON_NEXT_RESTART, 0);
+
+        assertEquals("first", statusReport().getMap("package").getString("packageHash"));
+    }
+
     @Test
     public void theReportSurvivesTheEndOfTheProcess() {
         app.startAgain();

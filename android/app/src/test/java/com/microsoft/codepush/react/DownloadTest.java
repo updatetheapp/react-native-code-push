@@ -3,6 +3,7 @@ package com.microsoft.codepush.react;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -24,6 +25,7 @@ import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.URLConnection;
 import java.net.URLStreamHandler;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -105,6 +107,79 @@ public class DownloadTest {
         download();
         assertEquals("image", new String(Files.readAllBytes(
                 new File(manager.getPackageFolderPath("new"), "CodePush/image.png").toPath())));
+    }
+
+    // HttpURLConnection does not follow a redirect from http to https or back, and gives the page of the redirect.
+    @Test
+    public void aRedirectThatIsNotFollowedIsNotAnUpdate() {
+        answer("HTTP/1.1 302 Found\r\nLocation: https://localhost:1/\r\nContent-Length: 6\r\n\r\nbundle", true);
+
+        assertThrows(IOException.class, this::download);
+        assertFalse(new File(manager.getPackageFolderPath("new")).exists());
+    }
+
+    @Test
+    public void anAnswerWithoutTheWholeFileIsNotAnUpdate() {
+        answer("HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\n\r\nbundle", true);
+
+        assertThrows(IOException.class, this::download);
+    }
+
+    @Test
+    public void aWebPageIsNotAnUpdate() {
+        for (String page : new String[]{"<html>Login</html>", "\r\n\t <!DOCTYPE html>", "\uFEFF<html>", "\uFEFF \n<html>"}) {
+            answerWithoutALength(page.getBytes(StandardCharsets.UTF_8));
+
+            assertThrows(page, IOException.class, this::download);
+            assertFalse(page, new File(manager.getPackageFolderPath("new")).exists());
+        }
+    }
+
+    // With a public key everything that is not a zip is refused, and a refused update is blocked.
+    @Test
+    public void aWebPageDoesNotBlockASignedUpdate() throws Exception {
+        answerWithoutALength("<html>Login</html>".getBytes(StandardCharsets.UTF_8));
+
+        assertThrows(IOException.class, this::downloadSigned);
+    }
+
+    @Test
+    public void anEmptyAnswerDoesNotBlockASignedUpdate() {
+        answer("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", true);
+
+        assertThrows(IOException.class, this::downloadSigned);
+    }
+
+    private void downloadSigned() throws Exception {
+        JSONObject update = new JSONObject().put("packageHash", String.join("", Collections.nCopies(64, "a")))
+                .put("downloadUrl", "http://localhost:" + server.getLocalPort() + "/");
+        manager.downloadPackage(update, "index.android.bundle", progress -> { }, "key");
+    }
+
+    // Some file stores put an access token into the address, and apps send such errors to their error service.
+    @Test
+    public void anErrorDoesNotHaveTheParametersOfTheAddress() {
+        String address = "http://localhost:" + server.getLocalPort() + "/path/file.zip";
+        for (String response : new String[]{"404 Not Found\r\nContent-Length: 0\r\n\r\n", "503 Busy\r\nContent-Length: 0\r\n\r\n",
+                "206 Partial Content\r\nContent-Length: 6\r\n\r\nbundle", "200 OK\r\nContent-Length: 6\r\n\r\n<html>"}) {
+            answer("HTTP/1.1 " + response, true);
+
+            Exception error = assertThrows(IOException.class, () -> download(address + "?token=secret#secret"));
+
+            assertTrue(error.toString(), error.getMessage().contains(address));
+            assertFalse(error.toString(), error.getMessage().contains("secret"));
+        }
+        Exception error = assertThrows(CodePushMalformedDataException.class, () -> download("unknown://host/file?token=secret"));
+        assertFalse(error.toString(), error.getMessage().contains("secret"));
+    }
+
+    @Test
+    public void aBundleThatStartsWithWhiteSpaceIsAnUpdate() throws Exception {
+        answerWithoutALength("\uFEFF \n var a = 1 < 2".getBytes(StandardCharsets.UTF_8));
+
+        download();
+
+        assertTrue(new File(manager.getPackageFolderPath("new"), "index.android.bundle").exists());
     }
 
     @Test

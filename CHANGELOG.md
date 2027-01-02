@@ -9,6 +9,13 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - A failed download could remove the update to go back to. If the next update was then broken, the bundle of the store build ran. Each download now has its own folder, also when two run at the same time, for example after `restartApp()` during a download. The update replaces the old folder only when it is complete and checked. What a broken download leaves is removed at once. If the app ended during the download, it is removed at a start one hour or more after the last write. This is also true for an update that is refused. ([#52], [#57])
 - Android 11 and newer: a good update that the user or the system ended twice before it reported ready was rolled back and blocked. Such an end no longer counts against the update, up to three times. A crash or a frozen app (ANR) rolls back at the next start, as before. ([#60])
 - Android 14 and newer: an update with a file name that Android refuses, for example `../x`, was downloaded again at each check. Now it counts as a failed update and is downloaded once. ([#65])
+- The app crashed at each start when the JavaScript file of an installed update was missing or empty. When its whole folder was gone, the bundle of the store build ran, and not the update before. Now it goes back to the update before, or to the bundle of the store build when that one is not complete either. The update is not blocked, so the phone can download it again. If the file gets lost again, the update restarts the running app only once. ([#84])
+- An update was deleted while it ran, when the server had gone back to it and then released the next one. Images disappeared, and after a crash of the next update the bundle of the store build ran. ([#86])
+- A web page instead of the update, for example the login page of a Wi-Fi or a redirect from `https` to `http`, was installed as an update. The app crashed, and the good update was blocked. Now it is a failed download, and the next check tries again. This is also true for an app with a public key. Only an answer with status 200 is an update, and an empty one is not. A zip with an empty JavaScript file counts as a failed update and is downloaded once. The errors of a download name the address without its parameters, because some file stores put an access token there. ([#87])
+- With `updateDialog`, the dialog was lost when Android closed the activity, for example after a change of the font size. From then on the app got no update until its process ended. Now the next activity shows the dialog again. ([#88])
+- An update that the phone refuses, for example because of its signature, was logged as "previously rolled back" and not reported. Now the log says why an update failed, and the next start reports a refused one to the server as a failed update, in the same form as a rollback. So the number of failed installs of a release can go up. New: `getFailedUpdate(packageHash)` tells the reason, and `clearFailedUpdate(packageHash)` lets an update come again that was not refused for its signature. ([#71])
+- An update could miss files when the system froze the app for more than one hour while it unpacked, and another process of the app started in that time. It could also block a good update, and so could `clearUpdates()` during a download. Now this is a failed download, and the next check tries again. ([#79])
+- After a reload without this library, an update that still waited for a restart was reported as installed. Now only the update that runs is reported. ([#44])
 
 ### Fixed on iOS
 
@@ -248,5 +255,11 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#59]: https://github.com/updatetheapp/react-native-code-push/issues/59
 [#60]: https://github.com/updatetheapp/react-native-code-push/issues/60
 [#65]: https://github.com/updatetheapp/react-native-code-push/issues/65
+[#71]: https://github.com/updatetheapp/react-native-code-push/issues/71
 [#72]: https://github.com/updatetheapp/react-native-code-push/issues/72
+[#79]: https://github.com/updatetheapp/react-native-code-push/issues/79
 [#80]: https://github.com/updatetheapp/react-native-code-push/issues/80
+[#84]: https://github.com/updatetheapp/react-native-code-push/issues/84
+[#86]: https://github.com/updatetheapp/react-native-code-push/issues/86
+[#87]: https://github.com/updatetheapp/react-native-code-push/issues/87
+[#88]: https://github.com/updatetheapp/react-native-code-push/issues/88

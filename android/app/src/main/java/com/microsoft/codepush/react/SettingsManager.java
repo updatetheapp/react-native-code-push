@@ -14,6 +14,8 @@ public class SettingsManager {
     // app can have more than one instance of this class.
     private static final Object sPendingUpdateLock = new Object();
 
+    private static final Object sFailedUpdatesLock = new Object();
+
     private static final int MAX_UNKNOWN_STARTS = 3;
     private static final int MAX_ENDS_FROM_OUTSIDE = 3;
 
@@ -75,6 +77,70 @@ public class SettingsManager {
         return false;
     }
 
+    // Null when this update did not fail on this phone.
+    JSONObject getFailedUpdate(String packageHash) {
+        JSONArray failedUpdates = getFailedUpdates();
+        for (int i = 0; i < failedUpdates.length(); i++) {
+            JSONObject failedPackage = failedUpdates.optJSONObject(i);
+            if (failedPackage != null && packageHash != null
+                    && packageHash.equals(failedPackage.optString(CodePushConstants.PACKAGE_HASH_KEY))) {
+                return failedPackage;
+            }
+        }
+        return null;
+    }
+
+    // An update that was refused for its signature stays on the list.
+    boolean clearFailedUpdate(String packageHash) {
+        synchronized (sFailedUpdatesLock) {
+            JSONObject failedPackage = getFailedUpdate(packageHash);
+            String reason = failedPackage == null ? "" : failedPackage.optString(CodePushConstants.FAILED_REASON_KEY);
+            if (failedPackage == null || reason.equals(CodePushInvalidUpdateException.SIGNATURE_MISSING)
+                    || reason.equals(CodePushInvalidUpdateException.SIGNATURE_WRONG)) {
+                return false;
+            }
+            saveFailedUpdates(getFailedUpdatesWithout(packageHash));
+            return true;
+        }
+    }
+
+    private JSONArray getFailedUpdatesWithout(String packageHash) {
+        JSONArray failedUpdates = getFailedUpdates();
+        JSONArray others = new JSONArray();
+        for (int i = 0; i < failedUpdates.length(); i++) {
+            JSONObject failedPackage = failedUpdates.optJSONObject(i);
+            if (failedPackage != null && !packageHash.equals(failedPackage.optString(CodePushConstants.PACKAGE_HASH_KEY))) {
+                others.put(failedPackage);
+            }
+        }
+        return others;
+    }
+
+    private void saveFailedUpdates(JSONArray failedUpdates) {
+        mSettings.edit().putString(CodePushConstants.FAILED_UPDATES_KEY, failedUpdates.toString()).commit();
+    }
+
+    // For the log.
+    static String describeFailure(JSONObject failedPackage) {
+        String start = "The update " + failedPackage.optString(CodePushConstants.PACKAGE_HASH_KEY) + " failed on this phone before. ";
+        switch (failedPackage.optString(CodePushConstants.FAILED_REASON_KEY)) {
+            case CodePushInvalidUpdateException.SIGNATURE_MISSING:
+                return start + "It was refused, because it has no signature and the app has a public key.";
+            case CodePushInvalidUpdateException.SIGNATURE_WRONG:
+                return start + "It was refused, because its signature does not fit the public key in the app or the content.";
+            case CodePushInvalidUpdateException.HASH_WRONG:
+                return start + "It was refused, because its content does not fit its hash.";
+            case CodePushInvalidUpdateException.NOT_A_PACKAGE:
+                return start + "It was refused, because it has no JavaScript bundle or a file name that is not allowed.";
+            case CodePushConstants.FAILED_REASON_CRASHED:
+                return start + "It was rolled back, because it crashed before it reported ready.";
+            case CodePushConstants.FAILED_REASON_NO_START:
+                return start + "It was rolled back, because it ended before it reported ready.";
+            default:
+                return start + "An older version of the library did not save the reason.";
+        }
+    }
+
     public boolean isPendingUpdate(String packageHash) {
         JSONObject pendingUpdate = getPendingUpdate();
 
@@ -132,37 +198,23 @@ public class SettingsManager {
         }
     }
 
-    public void saveFailedUpdate(JSONObject failedPackage) {
+    // Returns false when the update is on the list already, or has no hash to remember it by.
+    boolean saveFailedUpdate(JSONObject failedPackage, String reason) {
         if (failedPackage.isNull(CodePushConstants.PACKAGE_HASH_KEY)) {
-            // The list is searched by hash, so there is nothing to remember. An exception here would stop the app.
-            return;
+            // An exception here would stop the app.
+            return false;
         }
 
-        try {
-            if (isFailedHash(failedPackage.getString(CodePushConstants.PACKAGE_HASH_KEY))) {
-                // Do not need to add the package if it is already in the failedUpdates.
-                return;
-            }
-        } catch (JSONException e) {
-            throw new CodePushUnknownException("Unable to read package hash from package.", e);
+        synchronized (sFailedUpdatesLock) {
+            String packageHash = failedPackage.optString(CodePushConstants.PACKAGE_HASH_KEY);
+            JSONObject before = getFailedUpdate(packageHash);
+            int count = before == null ? 0 : before.optInt(CodePushConstants.FAILED_COUNT_KEY, 1);
+            CodePushUtils.setJSONValueForKey(failedPackage, CodePushConstants.FAILED_REASON_KEY, reason);
+            CodePushUtils.setJSONValueForKey(failedPackage, CodePushConstants.FAILED_TIME_KEY, System.currentTimeMillis());
+            CodePushUtils.setJSONValueForKey(failedPackage, CodePushConstants.FAILED_COUNT_KEY, count + 1);
+            saveFailedUpdates(getFailedUpdatesWithout(packageHash).put(failedPackage));
+            return before == null;
         }
-
-        String failedUpdatesString = mSettings.getString(CodePushConstants.FAILED_UPDATES_KEY, null);
-        JSONArray failedUpdates;
-        if (failedUpdatesString == null) {
-            failedUpdates = new JSONArray();
-        } else {
-            try {
-                failedUpdates = new JSONArray(failedUpdatesString);
-            } catch (JSONException e) {
-                // Should not happen.
-                throw new CodePushMalformedDataException("Unable to parse failed updates information " +
-                        failedUpdatesString + " stored in SharedPreferences", e);
-            }
-        }
-
-        failedUpdates.put(failedPackage);
-        mSettings.edit().putString(CodePushConstants.FAILED_UPDATES_KEY, failedUpdates.toString()).commit();
     }
 
     public JSONObject getLatestRollbackInfo() {
