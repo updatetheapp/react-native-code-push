@@ -33,6 +33,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - Android 17, app with target API level 37, update server in the local network: without the permission the check waited 60 seconds, and the error did not say why. Now it fails after 15 seconds and names `ACCESS_LOCAL_NETWORK`. This works for a local IP address and a name that ends with `.local`. For any other name that leads to a local address, the error is the ordinary one. ([#66])
 - A start without a network logged "An unknown error occurred". Now one line says that the update server was not reached and that the app goes on with the version it has. `sync()` still gives `UNKNOWN_ERROR` and fails as before. ([#70])
 - An update was deleted at the next start when the server answered with a version range, such as `1.x`, and not with the version of the app. With `IMMEDIATE` the app could download it again and again. Now the update is saved with the version of the app, and its `appVersion` shows that one. Microsoft's server always answered with the version. ([#89])
+- With `ON_APP_RESUME`, the check when the app comes back did not call `codePushOnBinaryVersionMismatch`, and its listener stayed when the component was gone. The report of a new store version now goes to the deployment key given to `sync()`. The typings have `ignoreFailedUpdates` and `updateAppVersion`. ([#96])
 
 ### Native libraries
 
@@ -274,3 +275,4 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#87]: https://github.com/updatetheapp/react-native-code-push/issues/87
 [#88]: https://github.com/updatetheapp/react-native-code-push/issues/88
 [#89]: https://github.com/updatetheapp/react-native-code-push/issues/89
+[#96]: https://github.com/updatetheapp/react-native-code-push/issues/96

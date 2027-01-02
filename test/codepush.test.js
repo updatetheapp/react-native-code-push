@@ -199,3 +199,114 @@ test("an answer with an error is still an unknown error, and a failed report", a
   assert.deepStrictEqual(logged.filter((line) => !/^(Checking|Reporting)/.test(line)).sort(),
     ["500: broken", "An unknown error occurred.", 'Report status failed: {"appVersion":"1.0"}']);
 });
+
+// ---- the key given to sync()
+
+function reportsOf({ config, report, library } = {}) {
+  const sent = [];
+  class AcquisitionManager {
+    constructor(requester, { deploymentKey }) { this.deploymentKey = deploymentKey; }
+    queryUpdateWithCurrentPackage(queryPackage, callback) { callback(null, null); }
+    reportStatusDeploy(deployedPackage, status, previousLabel, previousDeploymentKey, callback) {
+      sent.push([this.deploymentKey, previousDeploymentKey]);
+      callback(null);
+    }
+  }
+  const saved = [];
+  const codePush = loadCodePush(fakeNative({
+    getConfiguration: async () => ({ appVersion: "1.0.0", ...config }),
+    getNewStatusReport: async () => report,
+    saveStatusReportForRetry: (value) => saved.push(value),
+    ...(library && {
+      getLibraryValue: async (key) => library.has(key) ? library.get(key) : null,
+      setLibraryValue: async (key, value) => { library.set(key, value); return true; }
+    })
+  }), AcquisitionManager);
+  return { codePush, sent, saved };
+}
+
+const newApp = { appVersion: "1.0.0" };
+const firstUpdate = { status: "DeploymentSucceeded", package: { label: "v1", deploymentKey: "sync-key" }, previousLabelOrAppVersion: "1.0.0" };
+
+test("a new store version is reported with the key given to sync()", async () => {
+  for (const config of [{ deploymentKey: "app-key" }, {}]) {
+    const { codePush, sent, saved } = reportsOf({ config, report: newApp });
+    await codePush.sync({ deploymentKey: "sync-key" });
+    await settle();
+    assert.deepStrictEqual(sent.map(([key]) => key), ["sync-key"]);
+    assert.deepStrictEqual(saved, []);
+  }
+});
+
+test("a new store version is reported with the key of the app when sync() has none", async () => {
+  const { codePush, sent } = reportsOf({ config: { deploymentKey: "app-key" }, report: newApp });
+  await codePush.sync();
+  await settle();
+  assert.deepStrictEqual(sent, [["app-key", "app-key"]]);
+});
+
+test("the first update names the deployment that got the report of the store version", async () => {
+  const config = { deploymentKey: "app-key" };
+  for (const [keyAtFirst, previousKey] of [["sync-key", "sync-key"], [undefined, "app-key"]]) {
+    const library = new Map();
+    const first = reportsOf({ config, library, report: newApp });
+    await first.codePush.sync({ deploymentKey: keyAtFirst });
+    await settle();
+
+    const second = reportsOf({ config, library, report: firstUpdate });
+    await second.codePush.sync({ deploymentKey: "sync-key" });
+    await settle();
+    assert.deepStrictEqual(second.sent, [["sync-key", previousKey]]);
+  }
+});
+
+test("an older native part names the deployment of the app as before", async () => {
+  const { codePush, sent } = reportsOf({ config: { deploymentKey: "app-key" }, report: firstUpdate });
+  await codePush.sync({ deploymentKey: "sync-key" });
+  await settle();
+  assert.deepStrictEqual(sent, [["sync-key", "app-key"]]);
+});
+
+// ---- the component with ON_APP_RESUME
+
+function mount() {
+  const listeners = new Set();
+  const codePush = load("CodePush.js", {
+    "react": { Component: class {}, createRef: () => ({ current: null }) },
+    "react-native": {
+      NativeModules: { CodePush: fakeNative() },
+      AppState: { addEventListener: (event, run) => { listeners.add(run); return { remove: () => listeners.delete(run) }; } },
+      Platform: { OS: "android" }
+    },
+    "./code-push-sdk/acquisition-sdk": {
+      AcquisitionManager: class {
+        queryUpdateWithCurrentPackage(queryPackage, callback) { callback(null, { updateAppVersion: true, appVersion: "2.0.0" }); }
+      }
+    },
+    "hoist-non-react-statics": (component) => component,
+    "./AlertAdapter": {}
+  });
+  const mismatches = [];
+  const Component = codePush({ checkFrequency: codePush.CheckFrequency.ON_APP_RESUME })(class {});
+  const component = new Component({});
+  component.rootComponentRef.current = { codePushOnBinaryVersionMismatch: (update) => mismatches.push(update.appVersion) };
+  component.componentDidMount();
+  return { component, listeners, mismatches };
+}
+
+test("the check of ON_APP_RESUME calls codePushOnBinaryVersionMismatch too", async () => {
+  const { listeners, mismatches } = mount();
+  await settle();
+  assert.deepStrictEqual(mismatches, ["2.0.0"]);
+  listeners.forEach((run) => run("active"));
+  await settle();
+  assert.deepStrictEqual(mismatches, ["2.0.0", "2.0.0"]);
+});
+
+test("the listener of ON_APP_RESUME goes away with the component", async () => {
+  const { component, listeners } = mount();
+  await settle();
+  assert.strictEqual(listeners.size, 1);
+  component.componentWillUnmount && component.componentWillUnmount();
+  assert.strictEqual(listeners.size, 0);
+});

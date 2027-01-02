@@ -189,17 +189,20 @@ async function notifyApplicationReadyInternal() {
 async function tryReportStatus(statusReport, retryOnAppResume) {
   const config = await getConfiguration();
   const previousLabelOrAppVersion = statusReport.previousLabelOrAppVersion;
-  const previousDeploymentKey = statusReport.previousDeploymentKey || config.deploymentKey;
   try {
+    const previousDeploymentKey = statusReport.previousDeploymentKey || await getDeploymentKeyOfStoreVersion() ||
+      config.deploymentKey || deploymentKeyOfSync;
     if (statusReport.appVersion) {
       log(`Reporting binary update (${statusReport.appVersion})`);
 
-      if (!config.deploymentKey) {
+      const deploymentKey = deploymentKeyOfSync || config.deploymentKey;
+      if (!deploymentKey) {
         throw new Error("Deployment key is missed");
       }
 
-      const sdk = getPromisifiedSdk(requestFetchAdapter, config);
+      const sdk = getPromisifiedSdk(requestFetchAdapter, { ...config, deploymentKey });
       await sdk.reportStatusDeploy(/* deployedPackage */ null, /* status */ null, previousLabelOrAppVersion, previousDeploymentKey);
+      await saveDeploymentKeyOfStoreVersion(deploymentKey);
     } else {
       const label = statusReport.package.label;
       if (statusReport.status === "DeploymentSucceeded") {
@@ -236,6 +239,21 @@ async function tryReportStatus(statusReport, retryOnAppResume) {
       });
     }
   }
+}
+
+// The deployment key that the app gave to the last sync(), if it gave one.
+let deploymentKeyOfSync;
+
+// The deployment that got the report of the store version. The native part does not know it, and the first update
+// has to name it. An older native part has no place for it.
+const STORE_VERSION_KEY = "storeVersionDeploymentKey";
+
+async function getDeploymentKeyOfStoreVersion() {
+  return typeof NativeCodePush.getLibraryValue === "function" ? await NativeCodePush.getLibraryValue(STORE_VERSION_KEY) : null;
+}
+
+async function saveDeploymentKeyOfStoreVersion(deploymentKey) {
+  typeof NativeCodePush.setLibraryValue === "function" && await NativeCodePush.setLibraryValue(STORE_VERSION_KEY, deploymentKey);
 }
 
 async function shouldUpdateBeIgnored(remotePackage, syncOptions) {
@@ -435,6 +453,7 @@ async function syncInternal(options = {}, syncStatusChangeCallback, downloadProg
       };
 
   try {
+    deploymentKeyOfSync = syncOptions.deploymentKey;
     await CodePush.notifyApplicationReady();
 
     syncStatusChangeCallback(CodePush.SyncStatus.CHECKING_FOR_UPDATE);
@@ -586,13 +605,17 @@ function codePushify(options = {}) {
           CodePush.sync(options, syncStatusCallback, downloadProgressCallback, handleBinaryVersionMismatchCallback);
 
           if (options.checkFrequency === CodePush.CheckFrequency.ON_APP_RESUME) {
-            ReactNative.AppState.addEventListener("change", (newState) => {
+            this.resumeListener = ReactNative.AppState.addEventListener("change", (newState) => {
               if (newState === "active") {
-                CodePush.sync(options, syncStatusCallback, downloadProgressCallback);
+                CodePush.sync(options, syncStatusCallback, downloadProgressCallback, handleBinaryVersionMismatchCallback);
               }
             });
           }
         }
+      }
+
+      componentWillUnmount() {
+        this.resumeListener && this.resumeListener.remove();
       }
 
       render() {

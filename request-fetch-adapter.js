@@ -75,7 +75,7 @@ async function getAnswer(send, url, limits) {
 }
 
 // Starts the next try when the time of the last one is over. The earlier one stays open until there is an answer or
-// no time left: the server can be slow and not dead, and while it is open the next try does not get its connection.
+// no time left: the server can be slow and not dead. Over HTTP/1.1 each try has its own connection, over HTTP/2 not.
 function sendInTime(send, url, limits) {
   return new Promise((resolve, reject) => {
     const running = new Set();

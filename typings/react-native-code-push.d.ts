@@ -98,6 +98,12 @@ export interface RemotePackage extends Package {
      * The URL at which the package is available for download.
      */
     downloadUrl: string;
+
+    /**
+     * True in the update that handleBinaryVersionMismatchCallback gets: it is for another version of the app.
+     * This update has only this field and appVersion, and cannot be downloaded.
+     */
+    updateAppVersion?: boolean;
 }
 
 export interface FailedUpdate {
@@ -122,6 +128,12 @@ export interface SyncOptions {
      * dynamically use a different deployment for a specific call to sync.
      */
     deploymentKey?: string;
+
+    /**
+     * Whether an update that failed on this phone before is left out. Defaults to true. With false it is downloaded
+     * and installed again at each check.
+     */
+    ignoreFailedUpdates?: boolean;
 
     /**
      * Specifies when you would like to install optional updates (i.e. those that aren't marked as mandatory).
