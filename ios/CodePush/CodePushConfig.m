@@ -1,11 +1,13 @@
 #import "CodePush.h"
 #import <UIKit/UIKit.h>
+#import <stdatomic.h>
 
 @implementation CodePushConfig {
     NSMutableDictionary *_configDictionary;
 }
 
 static CodePushConfig *_currentConfig;
+static atomic_bool clientUniqueIdIsNew = false;
 
 static NSString * const AppVersionConfigKey = @"appVersion";
 static NSString * const BuildVersionConfigKey = @"buildVersion";
@@ -16,6 +18,13 @@ static NSString * const PublicKeyKey = @"publicKey";
 
 + (instancetype)current
 {
+    // Not in initialize: every other thread that uses this class waits for that, and a write can wait for the main thread,
+    // see CodePushPreferences.
+    if (atomic_exchange(&clientUniqueIdIsNew, false)) {
+        NSUserDefaults *userDefaults = [NSUserDefaults standardUserDefaults];
+        [userDefaults setObject:_currentConfig.clientUniqueId forKey:ClientUniqueIDConfigKey];
+        [userDefaults synchronize];
+    }
     return _currentConfig;
 }
 
@@ -41,8 +50,7 @@ static NSString * const PublicKeyKey = @"publicKey";
     NSString *clientUniqueId = [userDefaults stringForKey:ClientUniqueIDConfigKey];
     if (clientUniqueId == nil) {
         clientUniqueId = [[[UIDevice currentDevice] identifierForVendor] UUIDString];
-        [userDefaults setObject:clientUniqueId forKey:ClientUniqueIDConfigKey];
-        [userDefaults synchronize];
+        atomic_store(&clientUniqueIdIsNew, true);
     }
 
     if (!serverURL) {

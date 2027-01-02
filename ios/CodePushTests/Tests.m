@@ -3,6 +3,7 @@
 #import <crt_externs.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <stdatomic.h>
 #import <sys/stat.h>
 #import "SSZipArchive.h"
 
@@ -29,6 +30,8 @@
 @interface CodePush (TestsOfPrivateClassMethods)
 + (BOOL)registerStartOfPendingUpdate;
 + (void)rollbackPackage;
++ (NSDictionary *)pendingUpdate;
++ (void)restorePendingUpdate:(NSDictionary *)pendingUpdate;
 + (void)saveFailedUpdate:(NSDictionary *)failedPackage failureReason:(NSString *)failureReason;
 @end
 
@@ -237,6 +240,9 @@ static void confirm(void)
 
 static NSDictionary *pendingUpdate(void)
 {
+    if ([CodePush respondsToSelector:@selector(pendingUpdate)]) {
+        return [CodePush pendingUpdate]; // With what happened during the start.
+    }
     return [NSUserDefaults.standardUserDefaults dictionaryForKey:@"CODE_PUSH_PENDING_UPDATE"];
 }
 
@@ -1315,7 +1321,7 @@ static void (*saveValue)(id self, SEL command, id value, NSString *key);
 
 static void saveRecordSlowly(id self, SEL command, id value, NSString *key)
 {
-    if (value && [key isEqualToString:@"CODE_PUSH_PENDING_UPDATE"]) {
+    if (value && [key hasPrefix:@"CODE_PUSH_"]) {
         [NSThread sleepForTimeInterval:0.3];
     }
     saveValue(self, command, value, key);
@@ -1324,6 +1330,11 @@ static void saveRecordSlowly(id self, SEL command, id value, NSString *key)
 TEST(errorDuringTheReportDoesNotBringTheRecordBack)
 {
     startSecondUpdateInLaunch2(UIApplicationStateActive);
+    if (launchNumber() == 3) {
+        checkThatItStays(@"second");
+        CHECK(!pendingUpdate(), @"The record is back: %@", pendingUpdate());
+        return;
+    }
     RCTSetFatalHandler(^(NSError *error) {});
     saveValue = (void *)method_setImplementation(class_getInstanceMethod(NSUserDefaults.class, @selector(setObject:forKey:)), (IMP)saveRecordSlowly);
     dispatch_group_t group = dispatch_group_create();
@@ -1332,6 +1343,183 @@ TEST(errorDuringTheReportDoesNotBringTheRecordBack)
     confirm();
     dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
     CHECK(!pendingUpdate(), @"The record is back: %@", pendingUpdate());
+    launchAgain(UIApplicationStateActive);
+}
+
+#pragma mark - An app that listens to the user defaults on the main queue
+
+static id observerOnTheMainQueue, observerOnTheSameThread;
+static dispatch_block_t duringTheFirstWriteOnMain;
+static dispatch_semaphore_t otherThreadWrites;
+
+// A write on another thread now waits until the main thread has run the block.
+static void listenToTheUserDefaults(void)
+{
+    otherThreadWrites = dispatch_semaphore_create(0);
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    observerOnTheSameThread = [center addObserverForName:NSUserDefaultsDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+        if (!NSThread.isMainThread) {
+            dispatch_semaphore_signal(otherThreadWrites);
+        } else if (duringTheFirstWriteOnMain) {
+            dispatch_block_t block = duringTheFirstWriteOnMain;
+            duringTheFirstWriteOnMain = nil;
+            block();
+        }
+    }];
+    observerOnTheMainQueue = [center addObserverForName:NSUserDefaultsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {}];
+}
+
+static void stopListening(void)
+{
+    [NSNotificationCenter.defaultCenter removeObserver:observerOnTheSameThread];
+    [NSNotificationCenter.defaultCenter removeObserver:observerOnTheMainQueue];
+}
+
+static dispatch_block_t endIfFrozen(NSString *name)
+{
+    dispatch_block_t end = dispatch_block_create(0, ^{
+        printf("The app is frozen: %s\n", name.UTF8String);
+        _exit(1);
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), end);
+    return end;
+}
+
+// The main thread comes while the other one writes, and the other way round.
+static void checkNoFreeze(NSString *name, dispatch_block_t prepare, dispatch_block_t onMain, dispatch_block_t onOtherThread)
+{
+    for (int isMainFirst = 0; isMainFirst < 2; isMainFirst++) {
+        prepare();
+        settle();
+        listenToTheUserDefaults();
+        __block BOOL isDone = NO;
+        dispatch_block_t otherThread = ^{
+            dispatch_async(methodQueue, ^{
+                onOtherThread();
+                isDone = YES;
+            });
+        };
+        dispatch_block_t end = endIfFrozen([NSString stringWithFormat:@"%@, %@ writes first", name, isMainFirst ? @"the main thread" : @"the other thread"]);
+        if (isMainFirst) {
+            duringTheFirstWriteOnMain = ^{
+                otherThread();
+                [NSThread sleepForTimeInterval:0.1];
+            };
+            onMain();
+            CHECK(!duringTheFirstWriteOnMain, @"%@: the main thread wrote nothing", name);
+        } else {
+            otherThread();
+            CHECK(dispatch_semaphore_wait(otherThreadWrites, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0, @"%@: the other thread wrote nothing", name);
+            onMain();
+        }
+        waitUntil(^{ return isDone; }, 5);
+        dispatch_block_cancel(end);
+        stopListening();
+    }
+}
+
+static NSString *failedHash(NSDictionary *report);
+
+// Everything that the library saves on the main thread, against one on another thread. An update is loading before each one.
+static void checkNoFreezeWith(dispatch_block_t prepare, dispatch_block_t onOtherThread)
+{
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    NSDictionary<NSString *, dispatch_block_t> *onMain = @{
+        @"the user leaves": ^{ [center postNotificationName:UIApplicationWillResignActiveNotification object:RCTSharedApplication()]; },
+        @"the user comes back": ^{ [center postNotificationName:UIApplicationDidBecomeActiveNotification object:RCTSharedApplication()]; },
+        @"start": ^{ [CodePush registerStartOfPendingUpdate]; },
+        @"rollback": ^{ [CodePush rollbackPackage]; },
+        @"clearUpdates": ^{ [CodePush clearUpdates]; },
+        @"refused update": ^{ [CodePushTelemetryManager saveRollbackReport:package(@"refused on main")]; },
+    };
+    for (NSString *name in onMain) {
+        checkNoFreeze(name, ^{
+            [CodePush clearUpdates];
+            install(@"update", CodePushInstallModeOnNextRestart);
+            [CodePush bundleURL];
+            [CodePush registerStartOfPendingUpdate];
+            if ([@[@"the user comes back", @"start"] containsObject:name]) {
+                [center postNotificationName:UIApplicationWillResignActiveNotification object:RCTSharedApplication()];
+            }
+            prepare();
+        }, onMain[name], onOtherThread);
+    }
+}
+
+static const dispatch_block_t nothing = ^{};
+
+static void prepareARollbackReport(void)
+{
+    [CodePushTelemetryManager saveRollbackReport:package(@"refused")];
+    while ([CodePushTelemetryManager getSavedRollbackReport]) {}
+}
+
+static NSDictionary *rollbackReport(void)
+{
+    return @{ @"status": @"DeploymentFailed", @"package": package(@"refused") };
+}
+
+TEST(errorDoesNotFreezeTheApp) { checkNoFreezeWith(nothing, ^{ failInJavaScript(RCTLogLevelFatal); }); }
+TEST(handledErrorDoesNotFreezeTheApp) { RCTSetFatalHandler(^(NSError *error) {}); checkNoFreezeWith(nothing, ^{ failInJavaScript(RCTLogLevelFatal); }); }
+TEST(reportOfTheUpdateDoesNotFreezeTheApp) { checkNoFreezeWith(nothing, ^{ [module notifyApplicationReady:ignoreResult rejecter:ignoreError]; }); }
+TEST(reportWithAWaitingUpdateDoesNotFreezeTheApp)
+{
+    checkNoFreezeWith(nothing, ^{
+        [module installUpdate:package(@"update") installMode:CodePushInstallModeOnNextRestart minimumBackgroundDuration:0 resolver:ignoreResult rejecter:ignoreError];
+        [module notifyApplicationReady:ignoreResult rejecter:ignoreError];
+    });
+}
+TEST(wayBackToAnEarlierRecordDoesNotFreezeTheApp) { checkNoFreezeWith(nothing, ^{ [CodePush restorePendingUpdate:@{ @"hash": @"update" }]; }); }
+TEST(refusedUpdateDoesNotFreezeTheApp) { checkNoFreezeWith(nothing, ^{ [CodePush saveFailedUpdate:package(@"refused") failureReason:CodePushFailureWrongHash]; }); }
+TEST(clearFailedUpdateDoesNotFreezeTheApp)
+{
+    checkNoFreezeWith(^{ [CodePush saveFailedUpdate:package(@"refused") failureReason:CodePushFailureWrongHash]; },
+                      ^{ [module clearFailedUpdate:@"refused" resolve:ignoreResult reject:ignoreError]; });
+}
+TEST(latestRollbackInfoDoesNotFreezeTheApp) { checkNoFreezeWith(nothing, ^{ [module setLatestRollbackInfo:@"refused" resolve:ignoreResult reject:ignoreError]; }); }
+TEST(savedRollbackReportDoesNotFreezeTheApp) { checkNoFreezeWith(nothing, ^{ [CodePushTelemetryManager saveRollbackReport:package(@"refused")]; }); }
+TEST(rollbackReportThatArrivesDoesNotFreezeTheApp) { checkNoFreezeWith(^{ prepareARollbackReport(); }, ^{ [module recordStatusReported:rollbackReport()]; }); }
+TEST(rollbackReportThatFailsDoesNotFreezeTheApp) { checkNoFreezeWith(^{ prepareARollbackReport(); }, ^{ [module saveStatusReportForRetry:rollbackReport()]; }); }
+TEST(otherReportDoesNotFreezeTheApp) { checkNoFreezeWith(nothing, ^{ [module recordStatusReported:@{ @"appVersion": @"1.0.0" }]; }); }
+TEST(otherReportThatFailsDoesNotFreezeTheApp) { checkNoFreezeWith(nothing, ^{ [module saveStatusReportForRetry:@{ @"appVersion": @"1.0.0" }]; }); }
+
+// The first use of the configuration saves the id of the phone. Until the class is ready, every other thread waits for it.
+TEST(beforeTheStart_firstUseOfTheConfigurationDoesNotFreezeTheApp)
+{
+    listenToTheUserDefaults();
+    dispatch_block_t end = endIfFrozen(@"first use of the configuration");
+    __block NSString *identifier;
+    dispatch_async(methodQueue, ^{ identifier = [CodePushConfig current].configuration[@"clientUniqueId"]; });
+    CHECK(dispatch_semaphore_wait(otherThreadWrites, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0, @"The other thread wrote nothing");
+    NSString *identifierOnMain = [CodePushConfig current].configuration[@"clientUniqueId"];
+    waitUntil(^BOOL { return identifier != nil; }, 5);
+    dispatch_block_cancel(end);
+    NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:@"clientUniqueId"];
+    CHECK(identifier && [identifier isEqualToString:identifierOnMain] && [identifier isEqualToString:saved], @"%@, %@, %@", identifier, identifierOnMain, saved);
+}
+
+static void saveFirstListSlowly(id self, SEL command, id value, NSString *key)
+{
+    static atomic_int writes;
+    if ([key isEqualToString:@"CODE_PUSH_UNREPORTED_ROLLBACKS"] && atomic_fetch_add(&writes, 1) == 0) {
+        [NSThread sleepForTimeInterval:0.5];
+    }
+    saveValue(self, command, value, key);
+}
+
+// The write of the first thread comes last, and it does not know of the second update.
+TEST(twoThreadsDoNotLoseARollbackReport)
+{
+    prepareARollbackReport();
+    saveValue = (void *)method_setImplementation(class_getInstanceMethod(NSUserDefaults.class, @selector(setObject:forKey:)), (IMP)saveFirstListSlowly);
+    dispatch_async(methodQueue, ^{ [module recordStatusReported:rollbackReport()]; });
+    [NSThread sleepForTimeInterval:0.1];
+    [CodePushTelemetryManager saveRollbackReport:package(@"second")];
+    CHECK(![CodePushTelemetryManager hasSavedRollbackReport:@"refused"], @"The report that arrived is still there during the write");
+    settle();
+    NSArray *saved = [NSUserDefaults.standardUserDefaults arrayForKey:@"CODE_PUSH_UNREPORTED_ROLLBACKS"];
+    CHECK([[saved valueForKey:@"packageHash"] isEqual:@[@"second"]], @"Saved: %@", saved);
+    CHECK([failedHash(nextReport()) isEqualToString:@"second"], @"The second rollback is not reported");
 }
 
 TEST(otherRootViewWithLateContentKeepsTheUpdate)
@@ -2926,6 +3114,11 @@ int main(int argc, char **argv)
         [NSURLProtocol registerClass:FakeServer.class];
         methodQueue = dispatch_queue_create("CodePush", DISPATCH_QUEUE_SERIAL);
         progressEvents = [NSMutableArray new];
+
+        if ([name hasPrefix:@"beforeTheStart"]) {
+            tests[name]();
+            return failures > 0;
+        }
 
         RCTSharedApplication().applicationState = [NSProcessInfo.processInfo.environment[@"CODEPUSH_TEST_STATE"] integerValue];
         [CodePush bundleURL];

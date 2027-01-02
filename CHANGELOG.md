@@ -40,6 +40,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - An update whose zip has an empty bundle crashed at its first start. Now it is refused at the download, with the reason `not_a_package`. ([#71])
 - When native code of the app called `[CodePush clearUpdates]` during a download, a good signed update could be blocked, and without a public key an update could be installed with files missing. Now this download fails, and the next check loads the update.
 - The errors of a download no longer have the query of the address in them. It can contain a key, and an app can send the error to a crash reporter.
+- An app that listens to `NSUserDefaultsDidChangeNotification` on the main queue could freeze. This could happen when the library saved something on another thread and the main thread needed the library at the same moment, for example for a rollback, for `clearUpdates`, or at the first start after the install of the app.
 - The iOS code no longer uses the calls that React Native has announced to remove (`RCTBridge.bundleURL` and `RCTRootView.h`). It has not been built with React Native 0.90. ([#63])
 
 ### Fixed on Android and iOS
@@ -69,9 +70,11 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - iOS, app with its own fatal handler (`RCTSetFatalHandler`, some crash reporters set one): such an app can go on after a fatal JavaScript error, so an error that does not empty the screen, for example in a timer, does not block an update. If the user leaves the app after such an error and before the first screen, two starts in a row, the next start goes back, as before. If the first screen was there, it starts up to five times. Before, it was two times. ([#60], [#72])
 - iOS, app without scenes: a start in the background counts for the same limit. So a good update is rolled back too when iOS ends the app in five such starts before the update reports ready. ([#47])
 
-### Known limit
+### Known limits
 
 - iOS: some broken updates still leave an empty screen until the user closes the app: one that hangs without an error (it can take five starts), one that throws after its first screen was there, and one whose error the JavaScript code of the app catches. ([#72])
+- iOS: after a restart, a broken update that fails in a component while React Native still finishes the work of the old version is only found at the next start. Until then the screen stays empty. ([#72])
+- iOS, app without its own fatal handler: when the old version has a fatal error in this time, the app ends, and the next start blocks the new update although it is good. This was so before. ([#72])
 
 ## 9.1.0-beta.2
 

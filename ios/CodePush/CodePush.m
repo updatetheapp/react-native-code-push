@@ -74,6 +74,15 @@ static NSString *const PendingUpdateHadOnlyErrorBeforeKey = @"hadOnlyErrorBefore
 static NSString *const PendingUpdateStartsKey = @"starts";
 static NSString *const PendingUpdateConfirmedBeforeLoadingKey = @"confirmedBeforeLoading";
 static NSString *const PendingUpdateReplacesKey = @"replaces";
+static NSString *const PendingUpdateStartIdKey = @"startId";
+
+// What happens during a start of the update is not written into its record, because this comes on other threads than the
+// report of the update. Each of these has its own key with the id of the start, so no thread changes what another one
+// wrote, and no lock is needed. What belongs to another start does not count, so nobody has to remove it. The first two
+// have only the id, the third one says with the names from above if the user left.
+static NSString *const StartWithHandledErrorKey = @"CODE_PUSH_START_WITH_HANDLED_ERROR";
+static NSString *const StartWithFatalErrorKey = @"CODE_PUSH_START_WITH_FATAL_ERROR";
+static NSString *const InterruptionOfStartKey = @"CODE_PUSH_INTERRUPTION_OF_START";
 
 // iOS does not say why an app ended. When the app was not on the screen, it is not proven that the update is
 // broken, so the update starts again. But an update that hangs looks the same, so there is a limit. It is not
@@ -662,6 +671,32 @@ static NSString *const LatestRollbackCountKey = @"count";
 }
 
 /*
+ * The record of the pending update, together with what happened during its last start.
+ */
++ (NSDictionary *)pendingUpdate
+{
+    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+    NSDictionary *record = [preferences dictionaryForKey:PendingUpdateKey];
+    NSString *startId = record[PendingUpdateStartIdKey];
+    if (!startId) {
+        return record;
+    }
+
+    NSMutableDictionary *pendingUpdate = [record mutableCopy];
+    if ([startId isEqual:[preferences objectForKey:StartWithHandledErrorKey]]) {
+        pendingUpdate[PendingUpdateHadAnyErrorKey] = @YES;
+    }
+    if ([startId isEqual:[preferences objectForKey:StartWithFatalErrorKey]]) {
+        pendingUpdate[PendingUpdateHasFatalErrorKey] = @YES;
+    }
+    NSDictionary *interruption = [preferences dictionaryForKey:InterruptionOfStartKey];
+    if ([startId isEqual:interruption[PendingUpdateStartIdKey]]) {
+        [pendingUpdate addEntriesFromDictionary:interruption];
+    }
+    return pendingUpdate;
+}
+
+/*
  * This method is used when the app is started to either
  * initialize a pending update or rollback a faulty update
  * to the previous version.
@@ -672,7 +707,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     [self clearDebugUpdates];
 #endif
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-    NSDictionary *pendingUpdate = [preferences objectForKey:PendingUpdateKey];
+    NSDictionary *pendingUpdate = [CodePush pendingUpdate];
     // The bundle of the store also runs when the files of the update cannot be read now. Then the update does not start.
     if (pendingUpdate && !isRunningBinaryVersion) {
         _isFirstRunAfterUpdate = YES;
@@ -701,7 +736,7 @@ static NSString *const LatestRollbackCountKey = @"count";
 - (void)undoStartIfAnotherUpdateRuns:(NSDictionary *)recordBeforeStart
 {
     dispatch_async(dispatch_get_main_queue(), ^{
-        NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+        NSDictionary *pendingUpdate = [CodePush pendingUpdate];
         BOOL isStillTheSameUpdate = [pendingUpdate[PendingUpdateHashKey] isEqual:recordBeforeStart[PendingUpdateHashKey]];
         if (self == currentModule && isStillTheSameUpdate && [self isRunningAnotherUpdate]) {
             self->_isFirstRunAfterUpdate = NO;
@@ -732,7 +767,7 @@ static NSString *const LatestRollbackCountKey = @"count";
  */
 + (void)repairPendingUpdate
 {
-    NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+    NSDictionary *pendingUpdate = [CodePush pendingUpdate];
     if (!pendingUpdate) {
         return;
     }
@@ -754,7 +789,7 @@ static NSString *const LatestRollbackCountKey = @"count";
  */
 + (BOOL)canStartPendingUpdate
 {
-    NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+    NSDictionary *pendingUpdate = [CodePush pendingUpdate];
     BOOL hadOnlyErrors = [pendingUpdate[PendingUpdateHadOnlyErrorKey] boolValue] && [pendingUpdate[PendingUpdateHadOnlyErrorBeforeKey] boolValue];
     NSInteger maxStarts = hadOnlyErrors ? MaxStartsWithOnlyAnError : MaxStartsWithoutReport;
     return pendingUpdate &&
@@ -771,7 +806,7 @@ static NSString *const LatestRollbackCountKey = @"count";
 + (BOOL)registerStartOfPendingUpdate
 {
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-    NSMutableDictionary *pendingUpdate = [[preferences objectForKey:PendingUpdateKey] mutableCopy];
+    NSMutableDictionary *pendingUpdate = [[CodePush pendingUpdate] mutableCopy];
     if (!pendingUpdate) {
         return YES;
     }
@@ -792,6 +827,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     pendingUpdate[PendingUpdateHadOnlyErrorBeforeKey] = pendingUpdate[PendingUpdateHadOnlyErrorKey];
     [pendingUpdate removeObjectForKey:PendingUpdateHadOnlyErrorKey];
     [pendingUpdate removeObjectForKey:PendingUpdateHadAnyErrorKey];
+    pendingUpdate[PendingUpdateStartIdKey] = [NSUUID UUID].UUIDString;
     pendingUpdate[PendingUpdateStartsKey] = @([pendingUpdate[PendingUpdateStartsKey] integerValue] + 1);
     // In the background iOS can end the app at any time, and no notification comes before it. So this start counts
     // as interrupted until the app is on the screen.
@@ -841,21 +877,14 @@ static NSString *const LatestRollbackCountKey = @"count";
 
 + (void)loadingUpdateHadFatalError:(BOOL)isHandled
 {
-    // The error and the report of the update come on different threads.
-    @synchronized ([CodePush class]) {
-        NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-        NSMutableDictionary *pendingUpdate = [[preferences objectForKey:PendingUpdateKey] mutableCopy];
-        if (![pendingUpdate[PendingUpdateIsLoadingKey] boolValue]) {
-            return;
-        }
-
-        pendingUpdate[PendingUpdateHadAnyErrorKey] = @YES;
-        if (!isHandled) {
-            pendingUpdate[PendingUpdateHasFatalErrorKey] = @YES;
-        }
-        [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
-        [preferences synchronize];
+    NSString *startId = [CodePush pendingUpdate][PendingUpdateStartIdKey];
+    if (!startId) {
+        return;
     }
+
+    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+    [preferences setObject:startId forKey:isHandled ? StartWithHandledErrorKey : StartWithFatalErrorKey];
+    [preferences synchronize];
 }
 
 /*
@@ -864,7 +893,7 @@ static NSString *const LatestRollbackCountKey = @"count";
  */
 + (void)leaveUpdateIfErrorEndsTheScreen:(NSString *)message
 {
-    NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+    NSDictionary *pendingUpdate = [CodePush pendingUpdate];
     if (![pendingUpdate[PendingUpdateIsLoadingKey] boolValue] ||
         (![message containsString:LoadErrorMark] && ![message containsString:ComponentErrorMark])) {
         return;
@@ -906,7 +935,7 @@ static NSString *const LatestRollbackCountKey = @"count";
 + (void)leaveUpdateWithEmptyScreen
 {
     static BOOL didLeaveUpdate = NO;
-    NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+    NSDictionary *pendingUpdate = [CodePush pendingUpdate];
     // In the background an app with scenes never has a screen.
     BOOL isScreenEmpty = !contentDidAppear && RCTSharedApplication().applicationState != UIApplicationStateBackground;
     BOOL isSameUpdate = updateWithFatalError && [updateWithFatalError isEqual:pendingUpdate[PendingUpdateHashKey]];
@@ -937,22 +966,23 @@ static NSString *const LatestRollbackCountKey = @"count";
     [self setLoadingUpdateInterrupted:NO];
 }
 
+// Only on the main thread.
 + (void)setLoadingUpdateInterrupted:(BOOL)isInterrupted
 {
-    @synchronized ([CodePush class]) {
-        NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-        NSMutableDictionary *pendingUpdate = [[preferences objectForKey:PendingUpdateKey] mutableCopy];
-        // The bundle of the store can run instead of it, when the files cannot be opened.
-        if (isRunningBinaryVersion || ![pendingUpdate[PendingUpdateIsLoadingKey] boolValue] ||
-            [pendingUpdate[PendingUpdateIsInterruptedKey] boolValue] == isInterrupted) {
-            return;
-        }
-
-        pendingUpdate[PendingUpdateIsInterruptedKey] = @(isInterrupted);
-        pendingUpdate[PendingUpdateHadOnlyErrorKey] = @(isInterrupted && appHandledFatalError && !contentDidAppear);
-        [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
-        [preferences synchronize];
+    NSDictionary *pendingUpdate = [CodePush pendingUpdate];
+    // The bundle of the store can run instead of it, when the files cannot be opened.
+    if (isRunningBinaryVersion || !pendingUpdate[PendingUpdateStartIdKey] ||
+        [pendingUpdate[PendingUpdateIsInterruptedKey] boolValue] == isInterrupted) {
+        return;
     }
+
+    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+    [preferences setObject:@{
+        PendingUpdateStartIdKey: pendingUpdate[PendingUpdateStartIdKey],
+        PendingUpdateIsInterruptedKey: @(isInterrupted),
+        PendingUpdateHadOnlyErrorKey: @(isInterrupted && appHandledFatalError && !contentDidAppear)
+    } forKey:InterruptionOfStartKey];
+    [preferences synchronize];
 }
 
 /*
@@ -1058,7 +1088,7 @@ static NSString *const LatestRollbackCountKey = @"count";
 + (BOOL)isPendingUpdate:(NSString*)packageHash
 {
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-    NSDictionary *pendingUpdate = [preferences objectForKey:PendingUpdateKey];
+    NSDictionary *pendingUpdate = [CodePush pendingUpdate];
 
     // If there is a pending update whose "state" isn't loading, then we consider it "pending".
     // Additionally, if a specific hash was provided, we ensure it matches that of the pending update.
@@ -1116,7 +1146,7 @@ static NSString *const LatestRollbackCountKey = @"count";
         }
     } else {
         // Write the current package's metadata to the "failed list"
-        NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+        NSDictionary *pendingUpdate = [CodePush pendingUpdate];
         BOOL hadError = [pendingUpdate[PendingUpdateHadAnyErrorKey] boolValue] || [pendingUpdate[PendingUpdateHasFatalErrorKey] boolValue];
         [self saveFailedUpdate:failedPackage failureReason:hadError ? CodePushFailureCrashed : CodePushFailureNoStart];
         [self setLatestRollbackInfo:failedPackage[PackageHashKey]];
@@ -1177,7 +1207,7 @@ static NSString *const LatestRollbackCountKey = @"count";
 + (void)hidePendingUpdate
 {
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-    NSMutableDictionary *pendingUpdate = [[preferences objectForKey:PendingUpdateKey] mutableCopy];
+    NSMutableDictionary *pendingUpdate = [[CodePush pendingUpdate] mutableCopy];
     pendingUpdate[PendingUpdateConfirmedBeforeLoadingKey] = @YES;
     [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
     [preferences synchronize];
@@ -1185,7 +1215,7 @@ static NSString *const LatestRollbackCountKey = @"count";
 
 + (BOOL)isPendingUpdateHidden
 {
-    NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+    NSDictionary *pendingUpdate = [CodePush pendingUpdate];
     return [pendingUpdate[PendingUpdateConfirmedBeforeLoadingKey] boolValue];
 }
 
@@ -1195,11 +1225,9 @@ static NSString *const LatestRollbackCountKey = @"count";
  */
 + (void)removePendingUpdate
 {
-    @synchronized ([CodePush class]) {
-        NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-        [preferences removeObjectForKey:PendingUpdateKey];
-        [preferences synchronize];
-    }
+    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+    [preferences removeObjectForKey:PendingUpdateKey];
+    [preferences synchronize];
 }
 
 + (void)restorePendingUpdate:(NSDictionary *)pendingUpdate
@@ -1209,11 +1237,9 @@ static NSString *const LatestRollbackCountKey = @"count";
         return;
     }
 
-    @synchronized ([CodePush class]) {
-        NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-        [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
-        [preferences synchronize];
-    }
+    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+    [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
+    [preferences synchronize];
 }
 
 /*
@@ -1233,10 +1259,8 @@ static NSString *const LatestRollbackCountKey = @"count";
                                    [NSNumber numberWithBool:isLoading],PendingUpdateIsLoadingKey,
                                    replacedUpdate,PendingUpdateReplacesKey, nil];
 
-    @synchronized ([CodePush class]) {
-        [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
-        [preferences synchronize];
-    }
+    [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
+    [preferences synchronize];
 }
 
 - (NSArray<NSString *> *)supportedEvents {
@@ -1536,7 +1560,7 @@ RCT_EXPORT_METHOD(installUpdate:(NSDictionary*)updatePackage
     }
 
     BOOL removePendingUpdate = [[self class] isPendingUpdate:nil];
-    NSDictionary *replacedUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+    NSDictionary *replacedUpdate = [CodePush pendingUpdate];
 
     // The record comes first. Without it, an update that is broken would never be rolled back
     // if the app ends right after the update became the current package.
