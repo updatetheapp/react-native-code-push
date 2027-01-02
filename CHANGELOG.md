@@ -24,6 +24,11 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 
 - The system checks the signatures of updates. The pods JWT and Base64 (iOS) and nimbus-jose-jwt (Android) are gone. Updates that the CLI signed before still work, with the same keys. Android now refuses signatures with another algorithm than RS256, which is the only one that the CLI uses. If your own code uses one of the three libraries, add it to your app.
 
+### Packages
+
+- The install brings 3 packages, before it was 155, and `npm audit` shows no warning. The scripts for `react-native link` are gone, current React Native does not have this command. ([#80])
+- If your app imports `code-push` itself, add it to your own `package.json`. The library no longer installs it. ([#80])
+
 ### Works differently now
 
 - Android 11 and newer: an update that hangs without a crash starts four times before the rollback, when the user closes it each time. It can be five times, when Android does not clearly say why one of them ended. Before, it started twice. Android 10 and older do not say why an app ended, so nothing changes there: one retry. ([#60])
@@ -244,3 +249,4 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#60]: https://github.com/updatetheapp/react-native-code-push/issues/60
 [#65]: https://github.com/updatetheapp/react-native-code-push/issues/65
 [#72]: https://github.com/updatetheapp/react-native-code-push/issues/72
+[#80]: https://github.com/updatetheapp/react-native-code-push/issues/80
