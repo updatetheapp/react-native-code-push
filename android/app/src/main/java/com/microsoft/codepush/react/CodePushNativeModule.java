@@ -83,6 +83,8 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         mTelemetryManager = codePushTelemetryManager;
         mUpdateManager = codePushUpdateManager;
 
+        CodePush.onModulesCreated(mSettingsManager);
+
         // A start without a screen, for example by a push message. At a normal start the first screen clears this.
         if (reactContext.getLifecycleState() != LifecycleState.RESUMED) {
             mLastPausedDate = new Date();

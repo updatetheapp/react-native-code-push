@@ -64,6 +64,10 @@ public class CodePush implements ReactPackage {
     private static CodePush mCurrentInstance;
     private static InterruptedStartObserver sStartObserver;
 
+    // The update that was loading when React Native created the modules. A restart marks the next update before that,
+    // and until then the JavaScript of the version before still runs.
+    private static volatile String sUpdateOfModules = null;
+
     public CodePush(String deploymentKey, Context context) {
         this(deploymentKey, context, false);
     }
@@ -505,7 +509,15 @@ public class CodePush implements ReactPackage {
                 && !sIsRunningBinaryVersion
                 && pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY)
                 && pendingUpdate.optInt(CodePushConstants.PENDING_UPDATE_PROCESS_ID_KEY) == Process.myPid();
-        return isLoadingHere ? pendingUpdate.optString(CodePushConstants.PENDING_UPDATE_HASH_KEY) : null;
+        String packageHash = isLoadingHere ? pendingUpdate.optString(CodePushConstants.PENDING_UPDATE_HASH_KEY) : null;
+        return packageHash != null && packageHash.equals(sUpdateOfModules) ? packageHash : null;
+    }
+
+    // Each new JavaScript gets its own modules, before it runs.
+    static void onModulesCreated(SettingsManager settingsManager) {
+        JSONObject pendingUpdate = settingsManager.getPendingUpdate();
+        boolean isLoading = pendingUpdate != null && pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY);
+        sUpdateOfModules = isLoading ? pendingUpdate.optString(CodePushConstants.PENDING_UPDATE_HASH_KEY) : null;
     }
 
     static String getRunningBundleFileName() {
