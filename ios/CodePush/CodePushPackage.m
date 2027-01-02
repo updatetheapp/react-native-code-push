@@ -861,16 +861,17 @@ static NSString *const UnzippedFolderName = @"unzipped";
         return NO;
     }
     
-    if (![info[@"currentPackage"] isEqualToString:info[@"previousPackage"]]) {
-        NSError *deleteError;
-        BOOL result = [[NSFileManager defaultManager] removeItemAtPath:currentPackageFolderPath
-                                                   error:&deleteError];
-        if (!result) {
-            CPLog(@"Error deleting current package contents at %@ error %@", currentPackageFolderPath, deleteError);
-        }
+    NSError *deleteError;
+    BOOL result = [[NSFileManager defaultManager] removeItemAtPath:currentPackageFolderPath
+                                               error:&deleteError];
+    if (!result) {
+        CPLog(@"Error deleting current package contents at %@ error %@", currentPackageFolderPath, deleteError);
     }
 
-    [info setValue:info[@"previousPackage"] forKey:@"currentPackage"];
+    // After "A, B, back to A" before a restart, A is the current and the previous package. A failed, so it is no way
+    // back, and the bundle of the store runs.
+    NSString *previousPackage = [info[@"previousPackage"] isEqualToString:info[@"currentPackage"]] ? nil : info[@"previousPackage"];
+    [info setValue:previousPackage forKey:@"currentPackage"];
     [info removeObjectForKey:@"previousPackage"];
     
     return [self updateCurrentPackageInfo:info error:&error];
