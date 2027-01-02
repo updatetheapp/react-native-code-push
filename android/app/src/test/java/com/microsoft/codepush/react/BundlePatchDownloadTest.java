@@ -268,12 +268,54 @@ public class BundlePatchDownloadTest {
         assertTrue(slowBytes + " of " + patchAnswer.length, slowBytes.get() < patchAnswer.length);
     }
 
+    // The limit for one read starts again with each byte.
+    @Test
+    public void headersThatNeverEndCostOnlyTheLimit() throws Exception {
+        app.manager.mMaxPatchMillis = 300;
+        pauseMillis = 20;
+        patchAnswer = ("HTTP/1.1 200 OK\r\nX-Long: " + new String(new char[500]).replace('\0', 'x') + "\r\n\r\n").getBytes();
+
+        assertTheFullUpdateFollows("slow headers", "too_slow");
+
+        assertTrue(slowBytes + " bytes", slowBytes.get() < 200);
+    }
+
+    // Otherwise each patch leaves a thread that runs until the process ends.
+    @Test
+    public void theTimerOfTheLimitEndsWithTheTry() throws Exception {
+        for (boolean isGood : new boolean[]{true, false}) {
+            startFresh(false);
+            patchAnswer = isGood ? patchAnswer : ok("no zip".getBytes());
+            download(patches("installed"));
+
+            long end = System.currentTimeMillis() + 5000;
+            while (isTimerRunning() && System.currentTimeMillis() < end) {
+                Thread.sleep(5);
+            }
+            assertFalse(isTimerRunning());
+        }
+    }
+
+    private static boolean isTimerRunning() {
+        return Thread.getAllStackTraces().keySet().stream().anyMatch(thread -> thread.getName().equals("CodePushPatchLimit"));
+    }
+
+    // Only for the patch. The full update keeps its minute.
     @Test
     public void anAddressThatDoesNotAnswerCostsOneTry() throws Exception {
-        app.manager.mDownloadTimeoutMillis = 200;
+        app.manager.mPatchTimeoutMillis = 200;
+        fullDelayMillis = 500;
         patchAnswer = null;
 
         assertTheFullUpdateFollows("no answer", "download_failed");
+    }
+
+    // The same as on iOS.
+    @Test
+    public void theLimitsOfAPatch() {
+        assertEquals(15 * 1000, app.manager.mPatchTimeoutMillis);
+        assertEquals(2 * 60 * 1000, app.manager.mMaxPatchMillis);
+        assertEquals(60 * 1000, app.manager.mDownloadTimeoutMillis);
     }
 
     private enum Try { NO_LIST, PATCH_BREAKS, PATCH_IS_GOOD }

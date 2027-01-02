@@ -21,6 +21,8 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
+import java.util.Timer;
+import java.util.TimerTask;
 import java.util.UUID;
 import java.util.zip.ZipException;
 
@@ -50,6 +52,7 @@ public class CodePushUpdateManager {
 
     // Not private, so that a test does not wait a minute.
     int mDownloadTimeoutMillis = CodePushConstants.DOWNLOAD_TIMEOUT_MILLIS;
+    int mPatchTimeoutMillis = CodePushBundlePatch.MAX_MILLIS_WITHOUT_DATA;
     long mMaxPatchMillis = CodePushBundlePatch.MAX_TRY_MILLIS;
 
     // Null when nobody can read it. Then no patch fits it.
@@ -477,6 +480,25 @@ public class CodePushUpdateManager {
         return url == null ? null : url.replaceFirst("(?s)[?#].*", "");
     }
 
+    // A server that sends its headers byte by byte never runs into the limit for one read, and nobody can count
+    // these bytes. More than once, because there can be no connection yet.
+    private static Timer disconnectAtTheEndOfTheTry(HttpURLConnection connection, CodePushBundlePatch patch) {
+        Timer timer = new Timer("CodePushPatchLimit", true);
+        timer.schedule(new TimerTask() {
+            @Override
+            public void run() {
+                try {
+                    connection.disconnect();
+                } catch (RuntimeException e) {
+                    // It can come in the middle of the connect. An exception here would end the app.
+                    CodePushUtils.log(e);
+                }
+            }
+        }, patch.getMillisLeft(), 1000);
+        return timer;
+    }
+
+    // With a patch the update comes from the address of the patch.
     private void downloadAndCheckPackage(JSONObject updatePackage, String expectedBundleFileName,
                                          DownloadProgressCallback progressCallback,
                                          String stringPublicKey, File workingFolder,
@@ -488,6 +510,7 @@ public class CodePushUpdateManager {
 
         String downloadUrlString = patch != null ? patch.url : updatePackage.optString(CodePushConstants.DOWNLOAD_URL_KEY, null);
         HttpURLConnection connection = null;
+        Timer endOfTry = null;
         BufferedInputStream bin = null;
         FileOutputStream fos = null;
         BufferedOutputStream bout = null;
@@ -512,8 +535,12 @@ public class CodePushUpdateManager {
             }
 
             // Without a limit a dead connection keeps sync() busy until the process ends.
-            connection.setConnectTimeout(mDownloadTimeoutMillis);
-            connection.setReadTimeout(mDownloadTimeoutMillis);
+            int timeoutMillis = patch != null ? mPatchTimeoutMillis : mDownloadTimeoutMillis;
+            connection.setConnectTimeout(timeoutMillis);
+            connection.setReadTimeout(timeoutMillis);
+            if (patch != null) {
+                endOfTry = disconnectAtTheEndOfTheTry(connection, patch);
+            }
             connection.setRequestProperty("Accept-Encoding", "identity");
             // For example a redirect from https to http, which is not followed, or a part of the file. Before the
             // stream, because its error for a status like 404 has the whole address.
@@ -570,7 +597,16 @@ public class CodePushUpdateManager {
             }
         } catch (MalformedURLException e) {
             throw new CodePushMalformedDataException(withoutParameters(downloadUrlString), e);
+        } catch (IOException | RuntimeException e) {
+            if (patch != null) {
+                // The end of the try closes the connection, and that looks like any broken download.
+                patch.checkTime();
+            }
+            throw e;
         } finally {
+            if (endOfTry != null) {
+                endOfTry.cancel();
+            }
             try {
                 if (bout != null) bout.close();
                 if (fos != null) fos.close();

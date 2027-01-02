@@ -61,7 +61,8 @@ class CodePushBundlePatch {
     static final String FAILED = "failed";
 
     // Longer, and the full update is the better way.
-    static final long MAX_TRY_MILLIS = 5 * 60 * 1000L;
+    static final long MAX_TRY_MILLIS = 2 * 60 * 1000L;
+    static final int MAX_MILLIS_WITHOUT_DATA = 15 * 1000;
 
     private static final int MAX_PATCHES = 32;
     private static final int MAX_MANIFEST_SIZE = 64 * 1024;
@@ -185,6 +186,10 @@ class CodePushBundlePatch {
     /** For the download. A server that sends a little all the time never runs into the limit for one read. */
     void checkTime() throws IOException {
         checkTime(mEndNanos);
+    }
+
+    long getMillisLeft() {
+        return Math.max(0, (mEndNanos - System.nanoTime()) / (1000 * 1000));
     }
 
     static void checkTime(long endNanos) throws IOException {
