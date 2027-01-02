@@ -164,7 +164,7 @@ failCallback:(void (^)(NSError *err))failCallback;
                  error:(NSError **)error;
 
 + (void)rollbackPackage;
-+ (void)removeUnfinishedDownload;
++ (void)removeUnfinishedDownloads;
 
 // The below methods are only used during tests.
 + (void)clearUpdates;

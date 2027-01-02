@@ -7,6 +7,7 @@ Not released yet. Changes since 9.1.0-beta.2.
 ### Fixed on iOS
 
 - A failed download could remove the version to go back to. A download now goes into a folder of its own and replaces the old version only when it is complete and checked. What a broken download leaves is removed at the next start. ([#52])
+- When the library restarted the app during a download, the new start could load the update again at the same time, into the same files. The second download could then fail. Now each download has its own folder. ([#52])
 - With `ON_NEXT_SUSPEND` and a `minimumBackgroundDuration` of 0, a good update was blocked when the app ended in the background before the update reported ready. ([#59])
 - A good update that ended twice before it reported ready was blocked. Now it starts up to five times, as long as nothing proves that it is broken. ([#60])
 - After a fatal JavaScript error with an empty screen, the broken update could start once more when the user closed the app. Now the next start goes back. This is for apps without their own fatal handler, see [below](#works-differently-now). ([#60], [#72])

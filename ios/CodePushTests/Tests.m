@@ -83,6 +83,10 @@ static NSTimeInterval serverDelay = 0;
 static NSDictionary *serverHeaders;
 static int serverRequests = 0;
 
+// A request for "/held..." stops after the first half of its data, until the test lets it go on or break.
+static NSMutableDictionary<NSString *, NSURLProtocol *> *heldRequests;
+static NSThread *serverThread;
+
 @implementation FakeServer
 + (BOOL)canInitWithRequest:(NSURLRequest *)request { return YES; }
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request { return request; }
@@ -91,6 +95,16 @@ static int serverRequests = 0;
     serverRequests++;
     NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:serverStatus HTTPVersion:@"HTTP/1.1" headerFields:serverHeaders];
     [self.client URLProtocol:self didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+    if ([self.request.URL.path hasPrefix:@"/held"]) {
+        NSData *data = serverChunks[0];
+        [self.client URLProtocol:self didLoadData:[data subdataWithRange:NSMakeRange(0, data.length / 2)]];
+        serverThread = NSThread.currentThread;
+        @synchronized (FakeServer.class) {
+            heldRequests = heldRequests ?: [NSMutableDictionary new];
+            heldRequests[self.request.URL.path] = self;
+        }
+        return;
+    }
     for (NSData *chunk in serverChunks) {
         [NSThread sleepForTimeInterval:serverDelay];
         [self.client URLProtocol:self didLoadData:chunk];
@@ -98,6 +112,16 @@ static int serverRequests = 0;
     [self.client URLProtocolDidFinishLoading:self];
 }
 - (void)stopLoading {}
+- (void)finish
+{
+    NSData *data = serverChunks[0];
+    [self.client URLProtocol:self didLoadData:[data subdataWithRange:NSMakeRange(data.length / 2, data.length - data.length / 2)]];
+    [self.client URLProtocolDidFinishLoading:self];
+}
+- (void)breakOff
+{
+    [self.client URLProtocol:self didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorTimedOut userInfo:nil]];
+}
 @end
 
 // A disk that takes a few bytes at a time, or nothing at all.
@@ -1096,7 +1120,7 @@ TEST(completeDownloadReplacesTheOldFiles)
 
 TEST(leftoversOfADownloadAreRemovedAtTheNextStart)
 {
-    NSArray *leftovers = @[@"download.zip", @"unzipped/file", @"new-update/file"];
+    NSArray *leftovers = @[@"download.zip", @"unzipped/file", @"new-update/file", @"new-update/of-an-earlier-launch/file"];
     if (launchNumber() == 0) {
         install(@"first", CodePushInstallModeOnNextRestart);
         for (NSString *name in leftovers) {
@@ -1109,6 +1133,113 @@ TEST(leftoversOfADownloadAreRemovedAtTheNextStart)
         CHECK(![NSFileManager.defaultManager fileExistsAtPath:file(name)], @"%@ is still there", name);
     }
     CHECK([runningBundle() isEqualToString:@"first"], @"Runs %@", runningBundle());
+}
+
+#pragma mark - Two downloads at the same time
+
+// Like a download of JavaScript that a restart took away: it goes on, and its method queue is not that of the new module.
+@interface HeldDownload : NSObject
+@property NSString *path;
+@property BOOL isDone;
+@property NSError *error;
+@end
+
+@implementation HeldDownload
++ (HeldDownload *)of:(NSString *)hash path:(NSString *)path
+{
+    HeldDownload *download = [HeldDownload new];
+    download.path = path;
+    NSMutableDictionary *update = [package(hash) mutableCopy];
+    update[@"downloadUrl"] = [@"https://updates.test" stringByAppendingString:path];
+    serverHeaders = @{ @"Content-Type": @"application/zip" }; // Without it the system keeps the first data back to guess the type.
+    call(^{
+        [module downloadUpdate:update notifyProgress:NO resolver:^(id package) { download.isDone = YES; }
+                      rejecter:^(NSString *code, NSString *message, NSError *error) { download.error = error; download.isDone = YES; }];
+    });
+    waitUntil(^BOOL { @synchronized (FakeServer.class) { return heldRequests[path] != nil; } }, 5);
+    settle();
+    return download;
+}
+// Also from a queue that the download does not use.
+- (void)end:(SEL)how
+{
+    [heldRequests[self.path] performSelector:how onThread:serverThread withObject:nil waitUntilDone:NO];
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:5];
+    while (!self.isDone && end.timeIntervalSinceNow > 0) {
+        [NSThread sleepForTimeInterval:0.01];
+    }
+    CHECK(self.isDone, @"The download %@ did not end", self.path);
+}
+@end
+
+static void restartWithAWaitingUpdate(void)
+{
+    install(@"waiting", CodePushInstallModeOnNextRestart);
+    methodQueue = dispatch_queue_create("CodePush 2", DISPATCH_QUEUE_SERIAL);
+    dispatch_queue_set_specific(methodQueue, "new", "new", NULL);
+    [module restartApp:NO resolve:ignoreResult rejecter:ignoreError];
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+static void checkIsComplete(NSString *hash, NSError *error)
+{
+    CHECK(!error, @"The download failed: %@", error);
+    CHECK(![CodePush isFailedHash:hash], @"The good update is on the failed list");
+    NSString *bundle = [NSString stringWithContentsOfFile:file([hash stringByAppendingPathComponent:@"CodePush/main.jsbundle"]) encoding:NSUTF8StringEncoding error:nil];
+    CHECK([bundle isEqualToString:@"zipped"], @"The bundle is %@", bundle);
+    CHECK(![NSFileManager.defaultManager fileExistsAtPath:file(@"new-update")], @"Files of a download are left");
+}
+
+// The first download breaks at the moment in which the second one calls the method.
+static void breakTheFirstDownloadWhenTheSecondCalls(SEL selector)
+{
+    NSString *hash = serveZip();
+    HeldDownload *first = [HeldDownload of:hash path:@"/held"];
+    restartWithAWaitingUpdate();
+
+    Method method = class_getClassMethod(CodePushUpdateUtils.class, selector);
+    void *(*original)(id, SEL, id, id, NSError **) = (void *)method_getImplementation(method); // An object or a BOOL.
+    method_setImplementation(method, imp_implementationWithBlock(^void *(id self, id a, id b, NSError **error) {
+        if (dispatch_get_specific("new") && !first.isDone) {
+            [first end:@selector(breakOff)];
+        }
+        return original(self, selector, a, b, error);
+    }));
+    NSError *error = download(hash, NO);
+    CHECK(first.error, @"The first download did not break");
+    checkIsComplete(hash, error);
+}
+
+TEST(downloadThatBreaksWhileAnotherOneIsUnzippedDoesNotMatter)
+{
+    breakTheFirstDownloadWhenTheSecondCalls(@selector(copyEntriesInFolder:destFolder:error:));
+}
+
+TEST(downloadThatBreaksWhileAnotherOneIsCheckedDoesNotMatter)
+{
+    breakTheFirstDownloadWhenTheSecondCalls(@selector(findMainBundleInFolder:expectedFileName:error:));
+}
+
+TEST(downloadThatEndsWhileAnotherOneIsLoadedDoesNotMatter)
+{
+    NSString *hash = serveZip();
+    HeldDownload *first = [HeldDownload of:hash path:@"/held1"];
+    restartWithAWaitingUpdate();
+    HeldDownload *second = [HeldDownload of:hash path:@"/held2"];
+    [first end:@selector(finish)];
+    [second end:@selector(finish)];
+    CHECK(!first.error, @"The first download failed: %@", first.error);
+    checkIsComplete(hash, second.error);
+}
+
+TEST(cleanupKeepsADownloadOfThisLaunch)
+{
+    NSString *hash = serveZip();
+    HeldDownload *download = [HeldDownload of:hash path:@"/held"];
+    [CodePushPackage performSelector:NSSelectorFromString(@"removeUnfinishedDownloads")];
+    [download end:@selector(finish)];
+    checkIsComplete(hash, download.error);
 }
 
 #pragma mark - Restart

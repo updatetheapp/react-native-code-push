@@ -231,7 +231,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     isAppLaunch = NO;
     if (isFirstBundleOfLaunch) {
         [self repairPendingUpdate];
-        [CodePushPackage removeUnfinishedDownload];
+        [CodePushPackage removeUnfinishedDownloads];
     }
 
     NSString *logMessageFormat = @"Loading JS bundle from %@";
