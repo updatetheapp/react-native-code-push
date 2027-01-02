@@ -4,7 +4,6 @@
 #import <React/RCTConvert.h>
 #import <React/RCTEventDispatcher.h>
 #import <React/RCTLog.h>
-#import <React/RCTRootView.h>
 #import <React/RCTUtils.h>
 #import <React/RCTReloadCommand.h>
 #else // back compatibility for RN version < 0.40
@@ -13,7 +12,6 @@
 #import "RCTConvert.h"
 #import "RCTEventDispatcher.h"
 #import "RCTLog.h"
-#import "RCTRootView.h"
 #import "RCTUtils.h"
 #endif
 
@@ -40,11 +38,15 @@
     // The first content is there, or a restart has waited long enough for it, see isFirstScreenStarting.
     BOOL _isStartOver;
     BOOL _isWaitLimited;
+    BOOL _isInvalidated;
 }
 
 RCT_EXPORT_MODULE()
 
 #pragma mark - Private constants
+
+// By name, because React Native declares it in RCTRootView.h, and that one goes away with the Old Architecture.
+static NSString *const ContentDidAppearNotification = @"RCTContentDidAppearNotification";
 
 // These constants represent emitted events
 static NSString *const DownloadProgressEvent = @"CodePushDownloadProgress";
@@ -66,6 +68,7 @@ static NSString *const PendingUpdateHashKey = @"hash";
 static NSString *const PendingUpdateIsLoadingKey = @"isLoading";
 static NSString *const PendingUpdateIsInterruptedKey = @"isInterrupted";
 static NSString *const PendingUpdateHasFatalErrorKey = @"hasFatalError";
+static NSString *const PendingUpdateHadAnyErrorKey = @"hadAnyError"; // Says only why, and decides nothing.
 static NSString *const PendingUpdateHadOnlyErrorKey = @"hadOnlyError";
 static NSString *const PendingUpdateHadOnlyErrorBeforeKey = @"hadOnlyErrorBefore";
 static NSString *const PendingUpdateStartsKey = @"starts";
@@ -87,6 +90,10 @@ static NSString *const AppVersionKey = @"appVersion";
 static NSString *const BinaryBundleDateKey = @"binaryDate";
 static NSString *const PackageHashKey = @"packageHash";
 static NSString *const PackageIsPendingKey = @"isPending";
+// The library adds these to the metadata of a failed update.
+static NSString *const FailureReasonKey = @"failureReason";
+static NSString *const FailureTimeKey = @"failureTime";
+static NSString *const FailureCountKey = @"failureCount";
 
 #pragma mark - Static variables
 
@@ -100,17 +107,43 @@ static BOOL testConfigurationFlag = NO;
 static BOOL isAppLaunch = YES;
 static BOOL pendingUpdateStartIsRegistered = NO;
 
+// The updates that were there at a restart without their files. In this launch they must not restart the app again.
+static NSMutableSet *updatesWithoutFilesAfterRestart;
+
+// How many reloads there were when a module took its start, to tell a second host from a reload.
+static NSUInteger numberOfReloadsAtStart = NSNotFound;
+
 // Whether React Native has shown content since the bundle was chosen the last time.
 static BOOL contentDidAppear = NO;
 
 // Whether the fatal handler of the app got an error since then.
 static BOOL appHandledFatalError = NO;
 
+// What React Native writes into the message of a fatal error that ends the screen. It writes the first one when the
+// bundle did not run to its end, and the second one when React took the components away.
+static NSString *const LoadErrorMark = @"[runtime not ready]: ";
+static NSString *const ComponentErrorMark = @"This error is located at:";
+
+// So long the app can still end, show something or report ready. If the bundle had registered the app before an
+// error, newer versions of React Native can still show it, and another root view can show its content later.
+static const NSTimeInterval WaitAfterFatalError = 3;
+
+// The hash of the update whose error can have left an empty screen, until something is on the screen. Only used on the
+// main thread.
+static NSString *updateWithFatalError = nil;
+static NSUInteger numberOfScreenChecks = 0;
+
+// A reload by anyone makes an error before it meaningless.
+static NSUInteger numberOfReloads = 0;
+
 // So long a restart waits for the first content.
 static const NSTimeInterval MaxWaitForFirstScreen = 5;
 
 // After a reload, React Native can keep the old module for some time. It must not restart the new one.
 static __weak CodePush *currentModule;
+
+// The module of the bundle before the last reload, see isOldBundleRunning.
+static __weak CodePush *moduleOfOldBundle;
 
 // These values are used to save the NS bundle, name, extension and subdirectory
 // for the JS bundle in the binary.
@@ -135,7 +168,13 @@ static NSString *const LatestRollbackCountKey = @"count";
         // Not in init: JS can ask for the module when the content is already there.
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(contentDidAppear)
-                                                     name:RCTContentDidAppearNotification
+                                                     name:ContentDidAppearNotification
+                                                   object:nil];
+
+        // By name, and not the reload command itself, because this only has to know that there was one.
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(reactNativeWillReload)
+                                                     name:@"RCTTriggerReloadCommandNotification"
                                                    object:nil];
 
         // Both, because a restart can come between the two. Not in init either: after such a restart the new
@@ -146,6 +185,11 @@ static NSString *const LatestRollbackCountKey = @"count";
                                                          name:name
                                                        object:nil];
         }
+
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(checkScreenAfterFatalError)
+                                                     name:UIApplicationDidBecomeActiveNotification
+                                                   object:nil];
 
         // An app with scenes is always in the background when the bundle is chosen, also when the user opens it. Its
         // scene enters the foreground right after that, before the JavaScript of an update runs. "Did become active"
@@ -232,6 +276,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     if (isFirstBundleOfLaunch) {
         [self repairPendingUpdate];
         [CodePushPackage removeUnfinishedDownloads];
+        [self removeFilesOfFailedUpdates];
     }
 
     NSString *logMessageFormat = @"Loading JS bundle from %@";
@@ -239,6 +284,20 @@ static NSString *const LatestRollbackCountKey = @"count";
     NSError *error;
     NSString *packageFile = [CodePushPackage getCurrentPackageBundlePath:&error];
     NSURL *binaryBundleURL = [self binaryBundleURL];
+
+    int openError = [CodePushPackage openErrorOfCurrentPackage];
+    if (openError) {
+        if ([self leaveUpdateWithoutFiles:openError isFirstBundleOfLaunch:isFirstBundleOfLaunch]) {
+            return [self bundleURLForResource:resourceName
+                                withExtension:resourceExtension
+                                 subdirectory:resourceSubdirectory
+                                       bundle:resourceBundle];
+        }
+        CPLog(@"The files of the installed update cannot be opened now: %s", strerror(openError));
+        CPLog(logMessageFormat, binaryBundleURL);
+        isRunningBinaryVersion = YES;
+        return binaryBundleURL;
+    }
 
     if (error || !packageFile) {
         if ([self isBrokenFileError:error]) {
@@ -290,6 +349,30 @@ static NSString *const LatestRollbackCountKey = @"count";
         isRunningBinaryVersion = YES;
         return binaryBundleURL;
     }
+}
+
+/*
+ * Goes back to the version before, when files of the installed update are missing. The update is not broken, so the
+ * phone can load it again. This returns NO if the files can come back, or if nothing could be changed.
+ */
++ (BOOL)leaveUpdateWithoutFiles:(int)openError
+          isFirstBundleOfLaunch:(BOOL)isFirstBundleOfLaunch
+{
+    // One look at a locked phone proves nothing.
+    BOOL isMissing = (openError == ENOENT || openError == ENOTDIR) && RCTSharedApplication().isProtectedDataAvailable;
+    NSString *packageHash = [CodePushPackage getCurrentPackageHash:nil];
+    if (!isMissing || ![CodePushPackage rollbackPackage]) {
+        return NO;
+    }
+
+    CPLog(@"Files of the installed update %@ are missing, going back to the version before.", packageHash);
+    if (!isFirstBundleOfLaunch) {
+        updatesWithoutFilesAfterRestart = updatesWithoutFilesAfterRestart ?: [NSMutableSet set];
+        [updatesWithoutFilesAfterRestart addObject:packageHash];
+    }
+    [self removePendingUpdate];
+    pendingUpdateStartIsRegistered = NO;
+    return YES;
 }
 
 /*
@@ -366,7 +449,7 @@ static NSString *const LatestRollbackCountKey = @"count";
 - (void)clearDebugUpdates
 {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if ([super.bridge.bundleURL.scheme hasPrefix:@"http"]) {
+        if ([self.bundleManager.bundleURL.scheme hasPrefix:@"http"]) {
             NSError *error;
             NSString *binaryAppVersion = [[CodePushConfig current] appVersion];
             NSDictionary *currentPackageMetadata = [CodePushPackage getCurrentPackage:&error];
@@ -476,7 +559,7 @@ static NSString *const LatestRollbackCountKey = @"count";
         NSNotificationCenter *notificationCenter = [NSNotificationCenter defaultCenter];
         [notificationCenter addObserver:self
                                selector:@selector(firstScreenDidStart)
-                                   name:RCTContentDidAppearNotification
+                                   name:ContentDidAppearNotification
                                  object:nil];
 
         // An update can be installed when the app is already in the background, so the time is needed before.
@@ -494,6 +577,7 @@ static NSString *const LatestRollbackCountKey = @"count";
 
 - (void)invalidate
 {
+    _isInvalidated = YES;
     // Another reload came first. The new module must not get a restart that waited in this one.
     [_restartQueue removeAllObjects];
     // The timer keeps this module alive and would restart the app while the update starts.
@@ -507,6 +591,29 @@ static NSString *const LatestRollbackCountKey = @"count";
 + (void)contentDidAppear
 {
     contentDidAppear = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        updateWithFatalError = nil;
+    });
+}
+
++ (void)reactNativeWillReload
+{
+    numberOfReloads++;
+    moduleOfOldBundle = currentModule;
+    numberOfScreenChecks++; // Ends a check that waits.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        updateWithFatalError = nil;
+    });
+}
+
+/*
+ * After a reload, React Native lets the old bundle finish its queued work, and only then it invalidates the module.
+ * So until then an error can be one of the old bundle.
+ */
++ (BOOL)isOldBundleRunning
+{
+    CodePush *oldModule = moduleOfOldBundle;
+    return oldModule && !oldModule->_isInvalidated;
 }
 
 /*
@@ -566,13 +673,56 @@ static NSString *const LatestRollbackCountKey = @"count";
 #endif
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
     NSDictionary *pendingUpdate = [preferences objectForKey:PendingUpdateKey];
-    if (pendingUpdate) {
+    // The bundle of the store also runs when the files of the update cannot be read now. Then the update does not start.
+    if (pendingUpdate && !isRunningBinaryVersion) {
         _isFirstRunAfterUpdate = YES;
-        if (!pendingUpdateStartIsRegistered && ![CodePush registerStartOfPendingUpdate]) {
-            [self loadBundle];
+        // Without a reload since the last module, this one belongs to a second React Native host. The update did not
+        // start again and did not crash.
+        BOOL isSecondHost = [pendingUpdate[PendingUpdateIsLoadingKey] boolValue] && numberOfReloadsAtStart == numberOfReloads;
+        if (isSecondHost) {
+            CPLog(@"A second React Native instance started before the update called notifyAppReady. If the app should have only one, remove the RCTBridge that is left in its AppDelegate.");
+        }
+        if (!pendingUpdateStartIsRegistered && !isSecondHost) {
+            if ([CodePush registerStartOfPendingUpdate]) {
+                [self undoStartIfAnotherUpdateRuns:pendingUpdate];
+            } else {
+                [self loadBundle];
+            }
         }
         pendingUpdateStartIsRegistered = NO;
+        numberOfReloadsAtStart = numberOfReloads;
     }
+}
+
+/*
+ * An app can give React Native a URL that it read once. Then a reload by someone else runs the old bundle again.
+ * The bundle manager is not there in init, and an update can crash before it is, so the start is registered first.
+ */
+- (void)undoStartIfAnotherUpdateRuns:(NSDictionary *)recordBeforeStart
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+        BOOL isStillTheSameUpdate = [pendingUpdate[PendingUpdateHashKey] isEqual:recordBeforeStart[PendingUpdateHashKey]];
+        if (self == currentModule && isStillTheSameUpdate && [self isRunningAnotherUpdate]) {
+            self->_isFirstRunAfterUpdate = NO;
+            pendingUpdateStartIsRegistered = NO;
+            [CodePush restorePendingUpdate:recordBeforeStart];
+        }
+    });
+}
+
+// NO when it is not known.
+- (BOOL)isRunningAnotherUpdate
+{
+    NSURL *runningBundleURL = self.bundleManager.bundleURL;
+    NSString *currentFolder = [CodePushPackage getCurrentPackageFolderPath:nil].stringByStandardizingPath;
+    if (!runningBundleURL.isFileURL || !currentFolder) {
+        return NO;
+    }
+    NSString *runningBundle = runningBundleURL.path.stringByStandardizingPath;
+    NSString *folderOfUpdates = currentFolder.stringByDeletingLastPathComponent;
+    return [runningBundle hasPrefix:[folderOfUpdates stringByAppendingString:@"/"]] &&
+           ![runningBundle hasPrefix:[currentFolder stringByAppendingString:@"/"]];
 }
 
 /*
@@ -641,6 +791,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     [self observeFatalErrors];
     pendingUpdate[PendingUpdateHadOnlyErrorBeforeKey] = pendingUpdate[PendingUpdateHadOnlyErrorKey];
     [pendingUpdate removeObjectForKey:PendingUpdateHadOnlyErrorKey];
+    [pendingUpdate removeObjectForKey:PendingUpdateHadAnyErrorKey];
     pendingUpdate[PendingUpdateStartsKey] = @([pendingUpdate[PendingUpdateStartsKey] integerValue] + 1);
     // In the background iOS can end the app at any time, and no notification comes before it. So this start counts
     // as interrupted until the app is on the screen.
@@ -675,26 +826,101 @@ static NSString *const LatestRollbackCountKey = @"count";
         if (level != RCTLogLevelFatal) {
             return;
         }
-        if (RCTGetFatalHandler()) {
-            appHandledFatalError = YES;
-        } else {
-            [self loadingUpdateHadFatalError];
+        // The old bundle has run to its end, so an error while a bundle loads is always one of the new one.
+        if ([self isOldBundleRunning] && ![message containsString:LoadErrorMark]) {
+            CPLog(@"This error can be one of the bundle before the restart, so it does not count for the new update.");
+            return;
         }
+        BOOL isHandled = RCTGetFatalHandler() != nil;
+        appHandledFatalError = appHandledFatalError || isHandled;
+        [self loadingUpdateHadFatalError:isHandled];
+        [self leaveUpdateIfErrorEndsTheScreen:message];
     });
     functionWithObserver = RCTGetLogFunction();
 }
 
-+ (void)loadingUpdateHadFatalError
++ (void)loadingUpdateHadFatalError:(BOOL)isHandled
 {
-    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-    NSMutableDictionary *pendingUpdate = [[preferences objectForKey:PendingUpdateKey] mutableCopy];
-    if (![pendingUpdate[PendingUpdateIsLoadingKey] boolValue]) {
+    // The error and the report of the update come on different threads.
+    @synchronized ([CodePush class]) {
+        NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+        NSMutableDictionary *pendingUpdate = [[preferences objectForKey:PendingUpdateKey] mutableCopy];
+        if (![pendingUpdate[PendingUpdateIsLoadingKey] boolValue]) {
+            return;
+        }
+
+        pendingUpdate[PendingUpdateHadAnyErrorKey] = @YES;
+        if (!isHandled) {
+            pendingUpdate[PendingUpdateHasFatalErrorKey] = @YES;
+        }
+        [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
+        [preferences synchronize];
+    }
+}
+
+/*
+ * In the New Architecture the app can stay open after a fatal error, and only the user could end the empty screen.
+ * An error of another kind, for example in a timer, does not end the screen, so there the next start decides.
+ */
++ (void)leaveUpdateIfErrorEndsTheScreen:(NSString *)message
+{
+    NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+    if (![pendingUpdate[PendingUpdateIsLoadingKey] boolValue] ||
+        (![message containsString:LoadErrorMark] && ![message containsString:ComponentErrorMark])) {
         return;
     }
 
-    pendingUpdate[PendingUpdateHasFatalErrorKey] = @YES;
-    [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
-    [preferences synchronize];
+    NSUInteger reloadsBefore = numberOfReloads;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        // Only the first error starts the wait, otherwise one that comes again and again would never let it end.
+        if (!contentDidAppear && !updateWithFatalError && numberOfReloads == reloadsBefore) {
+            updateWithFatalError = pendingUpdate[PendingUpdateHashKey];
+            [self checkScreenAfterFatalError];
+        }
+    });
+}
+
+/*
+ * This also runs when the app becomes active, because there is no screen in the background. Then the whole wait starts
+ * again, so that the content has the time to appear.
+ */
++ (void)checkScreenAfterFatalError
+{
+    if (!updateWithFatalError) {
+        return;
+    }
+
+    // Not at once: an app that ends in the middle of a rollback could lose the version before, and a crash
+    // reporter needs time.
+    NSUInteger number = ++numberOfScreenChecks;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(WaitAfterFatalError * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (number == numberOfScreenChecks) {
+            [self leaveUpdateWithEmptyScreen];
+        }
+    });
+}
+
+/*
+ * This does what the next start of the app would do, at most once in a launch.
+ */
++ (void)leaveUpdateWithEmptyScreen
+{
+    static BOOL didLeaveUpdate = NO;
+    NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+    // In the background an app with scenes never has a screen.
+    BOOL isScreenEmpty = !contentDidAppear && RCTSharedApplication().applicationState != UIApplicationStateBackground;
+    BOOL isSameUpdate = updateWithFatalError && [updateWithFatalError isEqual:pendingUpdate[PendingUpdateHashKey]];
+    if (didLeaveUpdate || !isScreenEmpty || !isSameUpdate || isRunningBinaryVersion || ![pendingUpdate[PendingUpdateIsLoadingKey] boolValue]) {
+        return;
+    }
+    didLeaveUpdate = YES;
+
+    CPLog(@"The update had a fatal error and shows nothing, loading the version before.");
+    needToReportRollback = YES;
+    [self rollbackPackage];
+    // Without a module, React Native asks the app for the URL.
+    currentModule.bundleManager.bundleURL = [self bundleURL];
+    RCTTriggerReloadCommandListeners(@"react-native-code-push: The update had a fatal error");
 }
 
 /*
@@ -713,17 +939,20 @@ static NSString *const LatestRollbackCountKey = @"count";
 
 + (void)setLoadingUpdateInterrupted:(BOOL)isInterrupted
 {
-    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-    NSMutableDictionary *pendingUpdate = [[preferences objectForKey:PendingUpdateKey] mutableCopy];
-    if (![pendingUpdate[PendingUpdateIsLoadingKey] boolValue] ||
-        [pendingUpdate[PendingUpdateIsInterruptedKey] boolValue] == isInterrupted) {
-        return;
-    }
+    @synchronized ([CodePush class]) {
+        NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+        NSMutableDictionary *pendingUpdate = [[preferences objectForKey:PendingUpdateKey] mutableCopy];
+        // The bundle of the store can run instead of it, when the files cannot be opened.
+        if (isRunningBinaryVersion || ![pendingUpdate[PendingUpdateIsLoadingKey] boolValue] ||
+            [pendingUpdate[PendingUpdateIsInterruptedKey] boolValue] == isInterrupted) {
+            return;
+        }
 
-    pendingUpdate[PendingUpdateIsInterruptedKey] = @(isInterrupted);
-    pendingUpdate[PendingUpdateHadOnlyErrorKey] = @(isInterrupted && appHandledFatalError && !contentDidAppear);
-    [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
-    [preferences synchronize];
+        pendingUpdate[PendingUpdateIsInterruptedKey] = @(isInterrupted);
+        pendingUpdate[PendingUpdateHadOnlyErrorKey] = @(isInterrupted && appHandledFatalError && !contentDidAppear);
+        [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
+        [preferences synchronize];
+    }
 }
 
 /*
@@ -785,32 +1014,40 @@ static NSString *const LatestRollbackCountKey = @"count";
 }
 
 /*
+ * Versions of the library before 9.1.0 left the files of a refused update on the disk. Nobody else knows their names.
+ */
++ (void)removeFilesOfFailedUpdates
+{
+    NSMutableArray *packageHashes = [NSMutableArray array];
+    for (NSDictionary *failedPackage in [[NSUserDefaults standardUserDefaults] arrayForKey:FailedUpdatesKey]) {
+        if ([failedPackage isKindOfClass:[NSDictionary class]] && failedPackage[PackageHashKey]) {
+            [packageHashes addObject:failedPackage[PackageHashKey]];
+        }
+    }
+    [CodePushPackage removeUnusedPackages:packageHashes];
+}
+
+/*
  * This method checks to see whether a specific package hash
  * has previously failed installation.
  */
 + (BOOL)isFailedHash:(NSString*)packageHash
 {
-    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-    NSMutableArray *failedUpdates = [preferences objectForKey:FailedUpdatesKey];
-    if (failedUpdates == nil || packageHash == nil) {
-        return NO;
-    } else {
-        for (NSDictionary *failedPackage in failedUpdates)
-        {
-            // Type check is needed for backwards compatibility, where we used to just store
-            // the failed package hash instead of the metadata. This only impacts "dev"
-            // scenarios, since in production we clear out old information whenever a new
-            // binary is applied.
-            if ([failedPackage isKindOfClass:[NSDictionary class]]) {
-                NSString *failedPackageHash = [failedPackage objectForKey:PackageHashKey];
-                if ([packageHash isEqualToString:failedPackageHash]) {
-                    return YES;
-                }
-            }
-        }
+    return [self failedUpdateWithHash:packageHash] != nil;
+}
 
-        return NO;
++ (NSDictionary *)failedUpdateWithHash:(NSString *)packageHash
+{
+    for (NSDictionary *failedPackage in [[NSUserDefaults standardUserDefaults] arrayForKey:FailedUpdatesKey]) {
+        // Type check is needed for backwards compatibility, where we used to just store
+        // the failed package hash instead of the metadata. This only impacts "dev"
+        // scenarios, since in production we clear out old information whenever a new
+        // binary is applied.
+        if ([failedPackage isKindOfClass:[NSDictionary class]] && packageHash && [packageHash isEqualToString:failedPackage[PackageHashKey]]) {
+            return failedPackage;
+        }
     }
+    return nil;
 }
 
 /*
@@ -846,8 +1083,10 @@ static NSString *const LatestRollbackCountKey = @"count";
         // is debugging and therefore, shouldn't be redirected to a local
         // file (since Chrome wouldn't support it). Otherwise, update
         // the current bundle URL to point at the latest update
-        if ([CodePush isUsingTestConfiguration] || ![super.bridge.bundleURL.scheme hasPrefix:@"http"]) {
+        if ([CodePush isUsingTestConfiguration] || ![self.bundleManager.bundleURL.scheme hasPrefix:@"http"]) {
             isAppLaunch = NO;
+            // From here on the record belongs to the new bundle, and the old one still runs.
+            moduleOfOldBundle = self;
             [CodePush registerStartOfPendingUpdate];
 
             // The bundle manager passes the URL to the bridge or, without a bridge, to the React host.
@@ -877,7 +1116,9 @@ static NSString *const LatestRollbackCountKey = @"count";
         }
     } else {
         // Write the current package's metadata to the "failed list"
-        [self saveFailedUpdate:failedPackage];
+        NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+        BOOL hadError = [pendingUpdate[PendingUpdateHadAnyErrorKey] boolValue] || [pendingUpdate[PendingUpdateHasFatalErrorKey] boolValue];
+        [self saveFailedUpdate:failedPackage failureReason:hadError ? CodePushFailureCrashed : CodePushFailureNoStart];
         [self setLatestRollbackInfo:failedPackage[PackageHashKey]];
         [CodePushTelemetryManager saveRollbackReport:failedPackage];
     }
@@ -890,30 +1131,30 @@ static NSString *const LatestRollbackCountKey = @"count";
 /*
  * When an update failed to apply, this method can be called
  * to store its hash so that it can be ignored on future
- * attempts to check the server for an update.
+ * attempts to check the server for an update. The reason is that of the last
+ * time. An entry of an earlier version has none, and counts as one failure.
  */
 + (void)saveFailedUpdate:(NSDictionary *)failedPackage
+           failureReason:(NSString *)failureReason
 {
-    if (![failedPackage[PackageHashKey] isKindOfClass:[NSString class]]) {
+    NSString *packageHash = failedPackage[PackageHashKey];
+    if (![packageHash isKindOfClass:[NSString class]]) {
         // The list is searched by hash, so there is nothing to remember. NSNull would stop the app here.
         return;
     }
 
-    if ([[self class] isFailedHash:[failedPackage objectForKey:PackageHashKey]]) {
-        return;
-    }
-    
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-    NSMutableArray *failedUpdates = [preferences objectForKey:FailedUpdatesKey];
-    if (failedUpdates == nil) {
-        failedUpdates = [[NSMutableArray alloc] init];
-    } else {
-        // The NSUserDefaults sytem always returns immutable
-        // objects, regardless if you stored something mutable.
-        failedUpdates = [failedUpdates mutableCopy];
+    NSMutableArray *failedUpdates = [NSMutableArray arrayWithArray:[preferences arrayForKey:FailedUpdatesKey]];
+    NSDictionary *oldEntry = [self failedUpdateWithHash:packageHash];
+    if (oldEntry) {
+        [failedUpdates removeObject:oldEntry];
     }
 
-    [failedUpdates addObject:[CodePushPackage removeNullFields:failedPackage]];
+    NSMutableDictionary *entry = [[CodePushPackage removeNullFields:failedPackage] mutableCopy];
+    entry[FailureReasonKey] = failureReason;
+    entry[FailureTimeKey] = @((long long)([[NSDate date] timeIntervalSince1970] * 1000));
+    entry[FailureCountKey] = @((oldEntry ? MAX([oldEntry[FailureCountKey] integerValue], 1) : 0) + 1);
+    [failedUpdates addObject:entry];
     [preferences setObject:failedUpdates forKey:FailedUpdatesKey];
     [preferences synchronize];
 }
@@ -954,9 +1195,11 @@ static NSString *const LatestRollbackCountKey = @"count";
  */
 + (void)removePendingUpdate
 {
-    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-    [preferences removeObjectForKey:PendingUpdateKey];
-    [preferences synchronize];
+    @synchronized ([CodePush class]) {
+        NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+        [preferences removeObjectForKey:PendingUpdateKey];
+        [preferences synchronize];
+    }
 }
 
 + (void)restorePendingUpdate:(NSDictionary *)pendingUpdate
@@ -966,9 +1209,11 @@ static NSString *const LatestRollbackCountKey = @"count";
         return;
     }
 
-    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-    [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
-    [preferences synchronize];
+    @synchronized ([CodePush class]) {
+        NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+        [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
+        [preferences synchronize];
+    }
 }
 
 /*
@@ -988,8 +1233,10 @@ static NSString *const LatestRollbackCountKey = @"count";
                                    [NSNumber numberWithBool:isLoading],PendingUpdateIsLoadingKey,
                                    replacedUpdate,PendingUpdateReplacesKey, nil];
 
-    [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
-    [preferences synchronize];
+    @synchronized ([CodePush class]) {
+        [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
+        [preferences synchronize];
+    }
 }
 
 - (NSArray<NSString *> *)supportedEvents {
@@ -1138,7 +1385,7 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
         // The download failed
         failCallback:^(NSError *err) {
             if ([CodePushErrorUtils isCodePushError:err]) {
-                [CodePush saveFailedUpdate:mutableUpdatePackage];
+                [CodePush saveFailedUpdate:mutableUpdatePackage failureReason:[CodePushErrorUtils failureReasonOfError:err]];
             }
             reject([NSString stringWithFormat: @"%lu", (long)err.code], err.localizedDescription, err);
         }];
@@ -1278,6 +1525,16 @@ RCT_EXPORT_METHOD(installUpdate:(NSDictionary*)updatePackage
                        resolver:(RCTPromiseResolveBlock)resolve
                        rejecter:(RCTPromiseRejectBlock)reject)
 {
+    if ([updatesWithoutFilesAfterRestart containsObject:updatePackage[PackageHashKey]]) {
+        // Not a CodePush error, because the next launch can try it again.
+        NSError *error = [NSError errorWithDomain:NSCocoaErrorDomain
+                                             code:NSFileNoSuchFileError
+                                         userInfo:@{ NSLocalizedDescriptionKey: @"The files of this update were missing after a restart, so it is not installed again before the next launch." }];
+        [CodePushPackage removeUnusedPackages:@[updatePackage[PackageHashKey]]];
+        reject([NSString stringWithFormat:@"%ld", (long)error.code], error.localizedDescription, error);
+        return;
+    }
+
     BOOL removePendingUpdate = [[self class] isPendingUpdate:nil];
     NSDictionary *replacedUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
 
@@ -1347,8 +1604,63 @@ RCT_EXPORT_METHOD(isFailedUpdate:(NSString *)packageHash
                          resolve:(RCTPromiseResolveBlock)resolve
                           reject:(RCTPromiseRejectBlock)reject)
 {
-    BOOL isFailedHash = [[self class] isFailedHash:packageHash];
-    resolve(@(isFailedHash));
+    NSDictionary *failedUpdate = [[self class] failedUpdateWithHash:packageHash];
+    if (failedUpdate) {
+        // JavaScript only says that the update was rolled back before, and that is not true for a refused one.
+        NSDictionary *explanations = @{
+            CodePushFailureNoSignature: @"it was refused, because it has no signature and this app has a public key",
+            CodePushFailureWrongSignature: @"it was refused, because its signature does not fit the public key of this app",
+            CodePushFailureWrongHash: @"it was refused, because its content is not the one that the server named",
+            CodePushFailureNotAPackage: @"it was refused, because its content cannot be used",
+            CodePushFailureCrashed: @"it was rolled back after a fatal JavaScript error",
+            CodePushFailureNoStart: @"it was rolled back, because it ended before it reported ready" };
+        NSString *explanation = explanations[failedUpdate[FailureReasonKey] ?: @""];
+        CPLog(@"The update %@ failed before: %@.", failedUpdate[@"label"] ?: packageHash, explanation ?: @"an earlier version of the library did not save why");
+    }
+    resolve(@(failedUpdate != nil));
+}
+
+/*
+ * Why and when an update failed the last time, and how often. It is null for an update that is not on the list of
+ * failed updates. The reason and the time are null if an earlier version of the library wrote the entry. JavaScript must
+ * check that this method and the next one exist, because it can run on an older native part.
+ */
+RCT_EXPORT_METHOD(getFailedUpdate:(NSString *)packageHash
+                          resolve:(RCTPromiseResolveBlock)resolve
+                           reject:(RCTPromiseRejectBlock)reject)
+{
+    NSDictionary *failedUpdate = [[self class] failedUpdateWithHash:packageHash];
+    resolve(!failedUpdate ? nil : @{
+        @"reason": failedUpdate[FailureReasonKey] ?: [NSNull null],
+        @"time": failedUpdate[FailureTimeKey] ?: [NSNull null],
+        @"count": failedUpdate[FailureCountKey] ?: @1 });
+}
+
+/*
+ * Takes an update off the list of failed updates, so that it can be installed again. The answer is NO if it is not on
+ * the list, and for an update that was refused because of its signature: that one stays on the list.
+ */
+RCT_EXPORT_METHOD(clearFailedUpdate:(NSString *)packageHash
+                            resolve:(RCTPromiseResolveBlock)resolve
+                             reject:(RCTPromiseRejectBlock)reject)
+{
+    NSDictionary *failedUpdate = [[self class] failedUpdateWithHash:packageHash];
+    NSArray *reasonsThatStay = @[CodePushFailureNoSignature, CodePushFailureWrongSignature];
+    if (!failedUpdate || [reasonsThatStay containsObject:failedUpdate[FailureReasonKey] ?: @""]) {
+        resolve(@NO);
+        return;
+    }
+
+    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+    while (failedUpdate) {
+        // An update can be on the list more than once.
+        NSMutableArray *failedUpdates = [[preferences arrayForKey:FailedUpdatesKey] mutableCopy];
+        [failedUpdates removeObject:failedUpdate];
+        [preferences setObject:failedUpdates forKey:FailedUpdatesKey];
+        failedUpdate = [[self class] failedUpdateWithHash:packageHash];
+    }
+    [preferences synchronize];
+    resolve(@YES);
 }
 
 RCT_EXPORT_METHOD(setLatestRollbackInfo:(NSString *)packageHash
@@ -1401,8 +1713,9 @@ RCT_EXPORT_METHOD(notifyApplicationReady:(RCTPromiseResolveBlock)resolve
     }
 
     // If the installed update waits for the next restart, the bundle before it calls this. It cannot
-    // confirm an update that did not run yet, because that would switch off the rollback for it.
-    if ([CodePush isPendingUpdate:nil]) {
+    // confirm an update that did not run yet, because that would switch off the rollback for it. The bundle of the
+    // store can never confirm an update.
+    if (isRunningBinaryVersion || [CodePush isPendingUpdate:nil]) {
         [CodePush hidePendingUpdate];
     } else {
         [CodePush removePendingUpdate];
@@ -1500,7 +1813,9 @@ RCT_EXPORT_METHOD(getNewStatusReport:(RCTPromiseResolveBlock)resolve
 {
     if (_isFirstRunAfterUpdate) {
         NSError *error;
-        NSDictionary *currentPackage = [CodePushPackage getCurrentPackage:&error];
+        // The installed package can be one that still waits for the restart. Then the one before it runs.
+        NSDictionary *currentPackage = [CodePush isPendingUpdate:nil] ? [CodePushPackage getPreviousPackage:&error]
+                                                                      : [CodePushPackage getCurrentPackage:&error];
         return !error && currentPackage ? [CodePushTelemetryManager getUpdateReport:currentPackage] : nil;
     }
     if (isRunningBinaryVersion) {

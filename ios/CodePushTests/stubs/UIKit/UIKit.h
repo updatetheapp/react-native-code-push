@@ -5,6 +5,7 @@ typedef NS_ENUM(NSInteger, UIApplicationState) { UIApplicationStateActive, UIApp
 
 @interface UIApplication : NSObject
 @property (nonatomic) UIApplicationState applicationState;
+@property (nonatomic, getter=isProtectedDataAvailable) BOOL protectedDataAvailable;
 @end
 
 @interface UIDevice : NSObject

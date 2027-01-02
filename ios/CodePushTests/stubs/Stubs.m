@@ -6,8 +6,6 @@ NSString *const UIApplicationDidEnterBackgroundNotification = @"UIApplicationDid
 NSString *const UIApplicationWillEnterForegroundNotification = @"UIApplicationWillEnterForegroundNotification";
 NSString *const UISceneWillEnterForegroundNotification = @"UISceneWillEnterForegroundNotification";
 
-NSString *const RCTContentDidAppearNotification = @"RCTContentDidAppearNotification";
-
 @implementation UIApplication
 @end
 
@@ -32,7 +30,7 @@ UIApplication *RCTSharedApplication(void)
 {
     static UIApplication *application;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ application = [UIApplication new]; });
+    dispatch_once(&once, ^{ application = [UIApplication new]; application.protectedDataAvailable = YES; });
     return application;
 }
 

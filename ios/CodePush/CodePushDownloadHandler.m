@@ -3,6 +3,9 @@
 @implementation CodePushDownloadHandler {
     // Header chars used to determine if the file is a zip.
     char _header[4];
+
+    BOOL _isContentFound;
+    BOOL _isWebPage;
 }
 
 - (id)init:(NSString *)downloadFilePath
@@ -40,6 +43,16 @@ failCallback:(void (^)(NSError *err))failCallback {
     [connection start];
 }
 
+// The query can have a key in it, and apps send the text of an error to their crash reporter.
+- (NSString *)addressWithoutQuery:(NSString *)address {
+    NSURLComponents *components = [NSURLComponents componentsWithString:address ?: @""];
+    components.query = nil;
+    components.fragment = nil;
+    components.user = nil;
+    components.password = nil;
+    return components.string ?: @"an address that is not valid";
+}
+
 /*
  * The server or the network failed, not the update. This must not be a CodePush error, because
  * those put the update on the list of failed updates, and it would never be downloaded again.
@@ -48,6 +61,15 @@ failCallback:(void (^)(NSError *err))failCallback {
     return [NSError errorWithDomain:NSURLErrorDomain
                                code:NSURLErrorBadServerResponse
                            userInfo:@{ NSLocalizedDescriptionKey: message }];
+}
+
+// A bundle cannot start with "<". A web page can have a byte order mark and white space before it.
+- (void)lookForWebPage:(NSData *)data {
+    const char *bytes = [data bytes];
+    for (NSUInteger i = 0; i < [data length] && !_isContentFound; i++) {
+        _isContentFound = bytes[i] == 0 || !strchr("\xEF\xBB\xBF \t\r\n\f\v", bytes[i]);
+        _isWebPage = bytes[i] == '<';
+    }
 }
 
 #pragma mark NSURLConnection Delegate Methods
@@ -61,10 +83,10 @@ failCallback:(void (^)(NSError *err))failCallback {
 - (void)connection:(NSURLConnection *)connection didReceiveResponse:(NSURLResponse *)response {
     if ([response isKindOfClass:[NSHTTPURLResponse class]]) {
         NSInteger statusCode = [(NSHTTPURLResponse *)response statusCode];
-        if (statusCode >= 400) {
+        if (statusCode != 200) {
             [self.outputFileStream close];
             [connection cancel];
-            self.failCallback([self transportErrorWithMessage:[NSString stringWithFormat: @"Received %ld response from %@", (long)statusCode, self.downloadUrl]]);
+            self.failCallback([self transportErrorWithMessage:[NSString stringWithFormat: @"Received %ld response from %@", (long)statusCode, [self addressWithoutQuery:self.downloadUrl]]]);
             return;
         }
     }
@@ -86,6 +108,7 @@ failCallback:(void (^)(NSError *err))failCallback {
         }
     }
 
+    [self lookForWebPage:data];
     self.receivedContentLength = self.receivedContentLength + [data length];
 
     const uint8_t *bytes = [data bytes];
@@ -114,13 +137,23 @@ failCallback:(void (^)(NSError *err))failCallback {
 - (void)connection:(NSURLConnection*)connection didFailWithError:(NSError*)error
 {
     [self.outputFileStream close];
-    self.failCallback(error);
+    // React Native gives the userInfo to JavaScript, and the system writes the whole address into it, more than once.
+    NSString *address = error.userInfo[NSURLErrorFailingURLStringErrorKey] ?: self.downloadUrl;
+    self.failCallback([NSError errorWithDomain:error.domain
+                                          code:error.code
+                                      userInfo:@{ NSLocalizedDescriptionKey: error.localizedDescription,
+                                                  NSURLErrorFailingURLStringErrorKey: [self addressWithoutQuery:address] }]);
 }
 
 - (void)connectionDidFinishLoading:(NSURLConnection *)connection {
     [self.outputFileStream close];
     if (self.receivedContentLength < 1) {
-        self.failCallback([self transportErrorWithMessage:[NSString stringWithFormat:@"Received empty response from %@", self.downloadUrl]]);
+        self.failCallback([self transportErrorWithMessage:[NSString stringWithFormat:@"Received empty response from %@", [self addressWithoutQuery:self.downloadUrl]]]);
+        return;
+    }
+
+    if (_isWebPage) {
+        self.failCallback([self transportErrorWithMessage:[NSString stringWithFormat:@"Received a web page and not an update from %@", [self addressWithoutQuery:self.downloadUrl]]]);
         return;
     }
 
