@@ -29,6 +29,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - The app crashed at every start when the bundle of an installed update was missing. Now the version before runs, or the bundle of the store, and the phone can load the update again. While the phone is locked, nothing is deleted. ([#84])
 - The files of the running update could be deleted: the server went back to it before a waiting update had started, and then the next update was installed. ([#86])
 - An update with a file name such as `é.png` or `중요.png` was refused when the phone got only the changed files, or when the app has a public key. ([#85])
+- A web page, for example the login page of a Wi-Fi network, was installed as an update, or it blocked the update in an app with a public key. Now it is an error of the connection, like every answer other than status 200, and the next check tries again. ([#87])
 
 ### Works differently now
 
@@ -255,3 +256,4 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#84]: https://github.com/updatetheapp/react-native-code-push/issues/84
 [#86]: https://github.com/updatetheapp/react-native-code-push/issues/86
 [#85]: https://github.com/updatetheapp/react-native-code-push/issues/85
+[#87]: https://github.com/updatetheapp/react-native-code-push/issues/87

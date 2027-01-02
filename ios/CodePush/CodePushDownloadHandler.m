@@ -3,6 +3,9 @@
 @implementation CodePushDownloadHandler {
     // Header chars used to determine if the file is a zip.
     char _header[4];
+
+    BOOL _isContentFound;
+    BOOL _isWebPage;
 }
 
 - (id)init:(NSString *)downloadFilePath
@@ -50,6 +53,15 @@ failCallback:(void (^)(NSError *err))failCallback {
                            userInfo:@{ NSLocalizedDescriptionKey: message }];
 }
 
+// A bundle cannot start with "<". A web page can have a byte order mark and white space before it.
+- (void)lookForWebPage:(NSData *)data {
+    const char *bytes = [data bytes];
+    for (NSUInteger i = 0; i < [data length] && !_isContentFound; i++) {
+        _isContentFound = bytes[i] == 0 || !strchr("\xEF\xBB\xBF \t\r\n\f\v", bytes[i]);
+        _isWebPage = bytes[i] == '<';
+    }
+}
+
 #pragma mark NSURLConnection Delegate Methods
 
 - (NSCachedURLResponse *)connection:(NSURLConnection *)connection
@@ -61,7 +73,7 @@ failCallback:(void (^)(NSError *err))failCallback {
 - (void)connection:(NSURLConnection *)connection didReceiveResponse:(NSURLResponse *)response {
     if ([response isKindOfClass:[NSHTTPURLResponse class]]) {
         NSInteger statusCode = [(NSHTTPURLResponse *)response statusCode];
-        if (statusCode >= 400) {
+        if (statusCode != 200) {
             [self.outputFileStream close];
             [connection cancel];
             self.failCallback([self transportErrorWithMessage:[NSString stringWithFormat: @"Received %ld response from %@", (long)statusCode, self.downloadUrl]]);
@@ -86,6 +98,7 @@ failCallback:(void (^)(NSError *err))failCallback {
         }
     }
 
+    [self lookForWebPage:data];
     self.receivedContentLength = self.receivedContentLength + [data length];
 
     const uint8_t *bytes = [data bytes];
@@ -121,6 +134,11 @@ failCallback:(void (^)(NSError *err))failCallback {
     [self.outputFileStream close];
     if (self.receivedContentLength < 1) {
         self.failCallback([self transportErrorWithMessage:[NSString stringWithFormat:@"Received empty response from %@", self.downloadUrl]]);
+        return;
+    }
+
+    if (_isWebPage) {
+        self.failCallback([self transportErrorWithMessage:[NSString stringWithFormat:@"Received a web page and not an update from %@", self.downloadUrl]]);
         return;
     }
 

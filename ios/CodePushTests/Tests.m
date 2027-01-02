@@ -2669,6 +2669,49 @@ TEST(mixedCaseNamesAreSortedLikeTheCliDoesIt)
         @"UEsDBBQAAAAAABtHIl7Mh5XjEwAAABMAAAAQAAAAaG90Y29kZXB1c2guanNvbnsiZGVsZXRlZEZpbGVzIjpbXX1QSwMEFAAAAAAAG0ciXmaKyhEDAAAAAwAAABYAAABDb2RlUHVzaC9tYWluLmpzYnVuZGxldHdvUEsBAhQDFAAAAAAAG0ciXsyHleMTAAAAEwAAABAAAAAAAAAAAAAAAIABAAAAAGhvdGNvZGVwdXNoLmpzb25QSwECFAMUAAAAAAAbRyJeZorKEQMAAAADAAAAFgAAAAAAAAAAAAAAgAFBAAAAQ29kZVB1c2gvbWFpbi5qc2J1bmRsZVBLBQYAAAAAAgACAIIAAAB4AAAAAAA=");
 }
 
+#pragma mark - Answers that are not an update
+
+static void checkThatItIsTriedAgain(NSInteger status, NSArray<NSString *> *chunks)
+{
+    serverStatus = status;
+    NSMutableArray *data = [NSMutableArray array];
+    for (NSString *chunk in chunks) {
+        [data addObject:[chunk dataUsingEncoding:NSUTF8StringEncoding]];
+    }
+    serverChunks = data;
+    CHECK(download(OtherHash, NO), @"%ld with %@ was accepted", (long)status, chunks);
+    CHECK(![CodePush isFailedHash:OtherHash], @"%ld with %@ blocks the update", (long)status, chunks);
+}
+
+static void checkAnswers(void)
+{
+    serverHeaders = @{ @"Content-Type": @"text/html" };
+    checkThatItIsTriedAgain(200, @[@"<html>Login</html>"]);
+    checkThatItIsTriedAgain(200, @[@"\uFEFF\r\n\t <!DOCTYPE html>"]);
+    checkThatItIsTriedAgain(200, @[@"\n\n", @"  \n ", @"<html>Login</html>"]);
+    for (NSNumber *status in @[@201, @204, @206, @302]) {
+        checkThatItIsTriedAgain(status.integerValue, @[@"text"]);
+    }
+}
+
+TEST(webPageIsNotAnUpdate)
+{
+    checkAnswers();
+}
+
+TEST(webPageDoesNotBlockASignedUpdate)
+{
+    ourKey(); // The app has a public key from now on.
+    checkAnswers();
+}
+
+TEST(bundleWithALessThanSignIsAnUpdate)
+{
+    serverChunks = @[[@" a<b" dataUsingEncoding:NSUTF8StringEncoding]];
+    NSError *error = download(@"hash", NO);
+    CHECK(!error, @"%@", error);
+}
+
 #pragma mark - Program
 
 int main(int argc, char **argv)
