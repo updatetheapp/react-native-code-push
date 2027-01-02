@@ -190,19 +190,23 @@ async function tryReportStatus(statusReport, retryOnAppResume) {
   const config = await getConfiguration();
   const previousLabelOrAppVersion = statusReport.previousLabelOrAppVersion;
   try {
+    if (statusReport.appVersion) {
+      // A retry keeps the key of the first try, because the server can have that report already.
+      deploymentKeyOfReport = deploymentKeyOfReport || chooseDeploymentKeyOfStoreVersion(config.deploymentKey);
+    }
+    const reportKey = statusReport.appVersion ? deploymentKeyOfReport : statusReport.package.deploymentKey;
     const previousDeploymentKey = statusReport.previousDeploymentKey || await getDeploymentKeyOfStoreVersion() ||
-      config.deploymentKey || deploymentKeyOfSync;
+      config.deploymentKey || reportKey;
     if (statusReport.appVersion) {
       log(`Reporting binary update (${statusReport.appVersion})`);
 
-      const deploymentKey = deploymentKeyOfSync || config.deploymentKey;
-      if (!deploymentKey) {
+      if (!reportKey) {
         throw new Error("Deployment key is missed");
       }
 
-      const sdk = getPromisifiedSdk(requestFetchAdapter, { ...config, deploymentKey });
+      const sdk = getPromisifiedSdk(requestFetchAdapter, { ...config, deploymentKey: reportKey });
       await sdk.reportStatusDeploy(/* deployedPackage */ null, /* status */ null, previousLabelOrAppVersion, previousDeploymentKey);
-      await saveDeploymentKeyOfStoreVersion(deploymentKey);
+      await saveDeploymentKeyOfStoreVersion(reportKey);
     } else {
       const label = statusReport.package.label;
       if (statusReport.status === "DeploymentSucceeded") {
@@ -244,6 +248,9 @@ async function tryReportStatus(statusReport, retryOnAppResume) {
 // The deployment key that the app gave to the last sync(), if it gave one.
 let deploymentKeyOfSync;
 
+// The one that the report of the store version goes to. The version is the same as long as the process lives.
+let deploymentKeyOfReport;
+
 // The deployment that got the report of the store version. The native part does not know it, and the first update
 // has to name it. An older native part has no place for it.
 const STORE_VERSION_KEY = "storeVersionDeploymentKey";
@@ -252,8 +259,22 @@ async function getDeploymentKeyOfStoreVersion() {
   return typeof NativeCodePush.getLibraryValue === "function" ? await NativeCodePush.getLibraryValue(STORE_VERSION_KEY) : null;
 }
 
+// Without a place for the key of sync(), the first update would name the wrong deployment. So the key of the app comes first.
+function chooseDeploymentKeyOfStoreVersion(deploymentKeyOfApp) {
+  return canSaveDeploymentKey() ? deploymentKeyOfSync || deploymentKeyOfApp : deploymentKeyOfApp || deploymentKeyOfSync;
+}
+
+function canSaveDeploymentKey() {
+  return typeof NativeCodePush.setLibraryValue === "function";
+}
+
 async function saveDeploymentKeyOfStoreVersion(deploymentKey) {
-  typeof NativeCodePush.setLibraryValue === "function" && await NativeCodePush.setLibraryValue(STORE_VERSION_KEY, deploymentKey);
+  try {
+    canSaveDeploymentKey() && await NativeCodePush.setLibraryValue(STORE_VERSION_KEY, deploymentKey);
+  } catch (e) {
+    // The server has the report, so it must not be sent again.
+    log(`The deployment key of the report was not saved: ${e.message}`);
+  }
 }
 
 async function shouldUpdateBeIgnored(remotePackage, syncOptions) {

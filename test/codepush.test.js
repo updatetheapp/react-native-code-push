@@ -202,40 +202,108 @@ test("an answer with an error is still an unknown error, and a failed report", a
 
 // ---- the key given to sync()
 
-function reportsOf({ config, report, library } = {}) {
+// failures: so many reports get no answer.
+function reportsOf({ config, report, library, failures = 0 } = {}) {
   const sent = [];
   class AcquisitionManager {
     constructor(requester, { deploymentKey }) { this.deploymentKey = deploymentKey; }
     queryUpdateWithCurrentPackage(queryPackage, callback) { callback(null, null); }
     reportStatusDeploy(deployedPackage, status, previousLabel, previousDeploymentKey, callback) {
       sent.push([this.deploymentKey, previousDeploymentKey]);
-      callback(null);
+      callback(failures-- > 0 ? new Error("no answer") : null);
     }
   }
   const saved = [];
+  const recorded = [];
+  const resume = [];
   const codePush = loadCodePush(fakeNative({
     getConfiguration: async () => ({ appVersion: "1.0.0", ...config }),
     getNewStatusReport: async () => report,
     saveStatusReportForRetry: (value) => saved.push(value),
+    recordStatusReported: (value) => recorded.push(value),
     ...(library && {
       getLibraryValue: async (key) => library.has(key) ? library.get(key) : null,
       setLibraryValue: async (key, value) => { library.set(key, value); return true; }
     })
-  }), AcquisitionManager);
-  return { codePush, sent, saved };
+  }), AcquisitionManager, { resume });
+  return { codePush, sent, saved, recorded, resume };
 }
 
 const newApp = { appVersion: "1.0.0" };
 const firstUpdate = { status: "DeploymentSucceeded", package: { label: "v1", deploymentKey: "sync-key" }, previousLabelOrAppVersion: "1.0.0" };
 
 test("a new store version is reported with the key given to sync()", async () => {
-  for (const config of [{ deploymentKey: "app-key" }, {}]) {
-    const { codePush, sent, saved } = reportsOf({ config, report: newApp });
+  for (const [config, library] of [[{ deploymentKey: "app-key" }, new Map()], [{}, new Map()], [{}, undefined]]) {
+    const { codePush, sent, saved } = reportsOf({ config, library, report: newApp });
     await codePush.sync({ deploymentKey: "sync-key" });
     await settle();
     assert.deepStrictEqual(sent.map(([key]) => key), ["sync-key"]);
     assert.deepStrictEqual(saved, []);
   }
+});
+
+test("an older native part reports a new store version with the key of the app", async () => {
+  const { codePush, sent } = reportsOf({ config: { deploymentKey: "app-key" }, report: newApp });
+  await codePush.sync({ deploymentKey: "sync-key" });
+  await settle();
+  assert.deepStrictEqual(sent, [["app-key", "app-key"]]);
+});
+
+test("a retry goes to the deployment of the first try", async () => {
+  for (const [config, firstKey, key] of [[{ deploymentKey: "app-key" }, undefined, "app-key"], [{ deploymentKey: "app-key" }, "sync-key", "sync-key"], [{}, "sync-key", "sync-key"]]) {
+    const { codePush, sent, resume } = reportsOf({ config, library: new Map(), report: newApp, failures: 1 });
+    await codePush.sync({ deploymentKey: firstKey });
+    await settle();
+    await codePush.sync({ deploymentKey: "staging" });
+    await resume[0]("active");
+    await settle();
+    assert.deepStrictEqual(sent, Array(2).fill([key, config.deploymentKey || key]));
+  }
+});
+
+test("a key that cannot be saved does not send the report again", async () => {
+  const { codePush, sent, saved, recorded } = reportsOf({
+    config: { deploymentKey: "app-key" }, report: newApp, library: { has: () => false, set() { throw new Error("no space"); } }
+  });
+  await codePush.sync({ deploymentKey: "sync-key" });
+  await settle();
+  assert.deepStrictEqual([sent.length, saved, recorded], [1, [], [newApp]]);
+});
+
+// What 9.1.0-beta.2 sends, for an app that gives no key to sync() and keeps the one of its configuration.
+test("an app without a key in sync() sends the same as before", async () => {
+  const library = new Map();
+  const bodies = [];
+  const update = { label: "v1", appVersion: "1.0.0", deploymentKey: "app-key", packageHash: "hash1" };
+  for (const report of [
+    { appVersion: "1.0.0" },
+    { status: "DeploymentSucceeded", package: update, previousLabelOrAppVersion: "1.0.0" },
+    { status: "DeploymentFailed", package: update },
+    { appVersion: "1.1.0", previousLabelOrAppVersion: "v1", previousDeploymentKey: "app-key" },
+    { appVersion: "1.2.0", previousLabelOrAppVersion: "1.1.0" }
+  ]) {
+    const codePush = loadCodePush(fakeNative({
+      getConfiguration: async () => ({ deploymentKey: "app-key", appVersion: report.appVersion || "1.0.0", clientUniqueId: "phone-1", serverUrl: "https://updates.test/" }),
+      getNewStatusReport: async () => report,
+      setLatestRollbackInfo: async () => {},
+      getLibraryValue: async (key) => library.has(key) ? library.get(key) : null,
+      setLibraryValue: async (key, value) => { library.set(key, value); return true; }
+    }), null, {
+      fetch: async (url, { method, body }) => {
+        if (method === "POST") bodies.push(body);
+        return { status: 200, text: async () => '{"update_info":{"is_available":false}}' };
+      }
+    });
+    await codePush.sync();
+    await settle();
+  }
+  assert.deepStrictEqual(bodies, [
+    '{"app_version":"1.0.0","deployment_key":"app-key","client_unique_id":"phone-1","previous_deployment_key":"app-key"}',
+    '{"app_version":"1.0.0","deployment_key":"app-key","client_unique_id":"phone-1","label":"v1","status":"DeploymentSucceeded","previous_label_or_app_version":"1.0.0","previous_deployment_key":"app-key"}',
+    '{"app_version":"1.0.0","deployment_key":"app-key","client_unique_id":"phone-1","label":"v1","status":"DeploymentFailed","previous_deployment_key":"app-key"}',
+    '{"app_version":"1.1.0","deployment_key":"app-key","client_unique_id":"phone-1","previous_label_or_app_version":"v1","previous_deployment_key":"app-key"}',
+    '{"app_version":"1.2.0","deployment_key":"app-key","client_unique_id":"phone-1","previous_label_or_app_version":"1.1.0","previous_deployment_key":"app-key"}'
+  ]);
 });
 
 test("a new store version is reported with the key of the app when sync() has none", async () => {
