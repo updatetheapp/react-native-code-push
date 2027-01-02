@@ -8,7 +8,7 @@
     BOOL _isWebPage;
 
     dispatch_source_t _timer;
-    NSTimeInterval _lastDataTime;
+    uint64_t _lastDataNanos;
 }
 
 - (id)init:(NSString *)downloadFilePath
@@ -51,7 +51,7 @@ failCallback:(void (^)(NSError *err))failCallback {
 
 // On the queue of the connection, so nothing arrives at the same time.
 - (void)startTimerForConnection:(NSURLConnection *)connection {
-    _lastDataTime = NSProcessInfo.processInfo.systemUptime;
+    _lastDataNanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     _timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.operationQueue);
     uint64_t interval = NSEC_PER_SEC / 2;
     dispatch_source_set_timer(_timer, dispatch_time(DISPATCH_TIME_NOW, interval), interval, interval / 10);
@@ -64,7 +64,7 @@ failCallback:(void (^)(NSError *err))failCallback {
     NSError *reason = nil;
     BOOL isInTime = !self.canContinue || self.canContinue(&reason);
     if (isInTime && self.maxSecondsWithoutData > 0
-        && NSProcessInfo.processInfo.systemUptime - _lastDataTime >= self.maxSecondsWithoutData) {
+        && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - _lastDataNanos >= self.maxSecondsWithoutData * NSEC_PER_SEC) {
         isInTime = NO;
         reason = [NSError errorWithDomain:NSURLErrorDomain
                                      code:NSURLErrorTimedOut
@@ -135,13 +135,13 @@ failCallback:(void (^)(NSError *err))failCallback {
         }
     }
     
-    _lastDataTime = NSProcessInfo.processInfo.systemUptime;
+    _lastDataNanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     self.expectedContentLength = response.expectedContentLength;
     [self.outputFileStream open];
 }
 
 - (void)connection:(NSURLConnection *)connection didReceiveData:(NSData *)data {
-    _lastDataTime = NSProcessInfo.processInfo.systemUptime;
+    _lastDataNanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (![self checkLimitsOfConnection:connection]) {
         return;
     }
