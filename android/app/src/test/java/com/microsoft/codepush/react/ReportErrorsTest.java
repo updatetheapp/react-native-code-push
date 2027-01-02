@@ -27,6 +27,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
 // The option CodePushReportErrors.
@@ -316,6 +317,64 @@ public class ReportErrorsTest {
             String message = savedError("broken").getString("message");
             assertFalse(message, message.contains("/"));
         }
+    }
+
+    // For example the process for push messages started the update.
+    @Test
+    public void anErrorInAnotherProcessThanTheOneOfTheUpdateIsNotSaved() throws Exception {
+        startUpdate("broken");
+        JSONObject pendingUpdate = app.settings.getPendingUpdate();
+        app.settings.savePendingUpdate(pendingUpdate.put("processId", pendingUpdate.getInt("processId") + 1));
+
+        fail("Error: x" + STACK);
+
+        assertNull(stored());
+    }
+
+    // A debug build runs its own bundle when the app was built again, and the update keeps its record.
+    @Test
+    public void anErrorOfTheBundleInTheAppIsNotSavedWhileTheUpdateHasARecord() throws Exception {
+        turnOn();
+        app.download("old");
+        app.install("old", CodePushInstallMode.ON_NEXT_RESTART, 0);
+        app.stop();
+        app.context.buildTime = "2";
+        app.codePush = new CodePush("key", app.context, true);
+        app.createModule();
+        CodePush.getJSBundleFile();
+        assertTrue(app.settings.getPendingUpdate().getBoolean("isLoading"));
+
+        fail("Error: x" + STACK);
+
+        assertNull(stored());
+    }
+
+    @Test
+    public void clearUpdatesRemovesTheError() throws Exception {
+        startUpdate("broken");
+        fail("Error: x" + STACK);
+        assertNotNull(stored());
+
+        app.codePush.clearUpdates();
+
+        assertNull(stored());
+    }
+
+    // React Native can hand on one error on two ways. With a slow disk the app would wait twice.
+    @Test
+    public void theSameErrorIsSavedOnlyOnce() throws Exception {
+        startUpdate("broken");
+        AtomicInteger writes = new AtomicInteger();
+        app.context.fakePreferences.beforeWrite = () -> {
+            writes.incrementAndGet();
+            throw new IllegalStateException("No space left on device");
+        };
+
+        Throwable error = fail("Error: x" + STACK);
+        fail(new RuntimeException(error));
+
+        assertEquals(1, writes.get());
+        assertEquals(2, errorsOfTheApp.size());
     }
 
     // For example a crash in native code.
