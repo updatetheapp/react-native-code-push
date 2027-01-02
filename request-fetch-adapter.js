@@ -11,6 +11,9 @@ const CHECK_LIMITS_MILLIS = [15 * 1000, 15 * 1000];
 
 const LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK";
 
+// The errors of requests that got no answer from the server.
+const noAnswerErrors = new WeakSet();
+
 module.exports = {
   async request(verb, url, requestBody, callback) {
     if (typeof requestBody === "function") {
@@ -50,6 +53,11 @@ module.exports = {
     } catch (err) {
       callback(err);
     }
+  },
+
+  // True for an error of a request that the server did not answer, for example without a network.
+  isNoAnswer(error) {
+    return noAnswerErrors.has(error);
   }
 };
 
@@ -57,9 +65,12 @@ async function getAnswer(send, url, limits) {
   try {
     return await sendInTime(send, url, limits);
   } catch (err) {
-    throw await isLocalNetworkForbidden(url)
+    const error = await isLocalNetworkForbidden(url)
       ? new Error(`The app does not have the permission ACCESS_LOCAL_NETWORK. Android 17 needs it for a server in the local network. ${err && err.message}`)
       : err;
+    // An app can have its own fetch, which can fail with anything. A WeakSet takes only objects.
+    if (Object(error) === error) noAnswerErrors.add(error);
+    throw error;
   }
 }
 

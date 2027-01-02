@@ -31,6 +31,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 
 - An update check without an answer is tried again after 15 seconds, and fails after 30. Before, it had one try of 60 seconds, and `sync()` answered `SYNC_IN_PROGRESS` for that time. The first try stays open, so a slow server can still answer. The second try does not help yet when the dead connection uses HTTP/2, or when a phone cannot reach the first address of the server. Reports keep one try and 60 seconds. ([#61])
 - Android 17, app with target API level 37, update server in the local network: without the permission the check waited 60 seconds, and the error did not say why. Now it fails after 15 seconds and names `ACCESS_LOCAL_NETWORK`. This works for a local IP address and a name that ends with `.local`. For any other name that leads to a local address, the error is the ordinary one. ([#66])
+- A start without a network logged "An unknown error occurred". Now one line says that the update server was not reached and that the app goes on with the version it has. `sync()` still gives `UNKNOWN_ERROR` and fails as before. ([#70])
 - An update was deleted at the next start when the server answered with a version range, such as `1.x`, and not with the version of the app. With `IMMEDIATE` the app could download it again and again. Now the update is saved with the version of the app, and its `appVersion` shows that one. Microsoft's server always answered with the version. ([#89])
 
 ### Native libraries
@@ -263,6 +264,7 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#61]: https://github.com/updatetheapp/react-native-code-push/issues/61
 [#65]: https://github.com/updatetheapp/react-native-code-push/issues/65
 [#66]: https://github.com/updatetheapp/react-native-code-push/issues/66
+[#70]: https://github.com/updatetheapp/react-native-code-push/issues/70
 [#71]: https://github.com/updatetheapp/react-native-code-push/issues/71
 [#72]: https://github.com/updatetheapp/react-native-code-push/issues/72
 [#79]: https://github.com/updatetheapp/react-native-code-push/issues/79

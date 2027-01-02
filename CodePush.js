@@ -217,7 +217,11 @@ async function tryReportStatus(statusReport, retryOnAppResume) {
     NativeCodePush.recordStatusReported(statusReport);
     retryOnAppResume && retryOnAppResume.remove();
   } catch (e) {
-    log(`Report status failed: ${JSON.stringify(statusReport)}`);
+    if (!requestFetchAdapter.isNoAnswer(e)) {
+      log(`Report status failed: ${JSON.stringify(statusReport)}`);
+    } else if (!retryOnAppResume) {
+      log("The status report got no answer. It is kept and sent again later.");
+    }
     NativeCodePush.saveStatusReportForRetry(statusReport);
     // Try again when the app resumes
     if (!retryOnAppResume) {
@@ -379,6 +383,7 @@ const sync = (() => {
  */
 async function syncInternal(options = {}, syncStatusChangeCallback, downloadProgressCallback, handleBinaryVersionMismatchCallback) {
   let resolvedInstallMode;
+  let isServerNotReached = false;
   const syncOptions = {
     deploymentKey: null,
     ignoreFailedUpdates: true,
@@ -424,7 +429,7 @@ async function syncInternal(options = {}, syncStatusChangeCallback, downloadProg
             }
             break;
           case CodePush.SyncStatus.UNKNOWN_ERROR:
-            log("An unknown error occurred.");
+            isServerNotReached || log("An unknown error occurred.");
             break;
         }
       };
@@ -521,8 +526,9 @@ async function syncInternal(options = {}, syncStatusChangeCallback, downloadProg
       return await doDownloadAndInstall();
     }
   } catch (error) {
+    isServerNotReached = requestFetchAdapter.isNoAnswer(error);
     syncStatusChangeCallback(CodePush.SyncStatus.UNKNOWN_ERROR);
-    log(error.message);
+    log(isServerNotReached ? `The update server was not reached (${error.message}). The app goes on with the version it has.` : error.message);
     throw error;
   }
 };

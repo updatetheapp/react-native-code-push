@@ -141,3 +141,61 @@ for (const isOld of [false, true]) {
     assert.strictEqual(await codePush.clearFailedUpdate("refused"), !isOld);
   });
 }
+
+// ---- a start without a network
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+function offline({ report = { appVersion: "1.0" }, error = new TypeError("Network request failed"), answer } = {}) {
+  const logged = [];
+  const saved = [];
+  const resume = [];
+  const codePush = load("CodePush.js", {
+    "react-native": {
+      NativeModules: {
+        CodePush: fakeNative({
+          getConfiguration: async () => ({ deploymentKey: "app-key", appVersion: "1.0", serverUrl: "https://updates.test/" }),
+          getNewStatusReport: async () => report,
+          saveStatusReportForRetry: (value) => saved.push(value)
+        })
+      },
+      AppState: { addEventListener: (event, run) => { resume.push(run); return { remove() {} }; } },
+      Platform: { OS: "android" }
+    },
+    "hoist-non-react-statics": (component) => component,
+    "./AlertAdapter": {}
+  }, {
+    console: { log: (line) => logged.push(line.replace("[CodePush] ", "")) },
+    fetch: async () => { if (answer) return answer; throw error; }
+  });
+  return { codePush, logged, saved, resume };
+}
+
+test("a start without a network says once that the server was not reached", async () => {
+  const { codePush, logged, saved, resume } = offline();
+  await assert.rejects(codePush.sync(), /Network request failed/);
+  await settle();
+  await resume[0]("active"); // Android sends this at the start too.
+  await settle();
+
+  assert.deepStrictEqual(logged.filter((line) => /unknown error|failed:/i.test(line)), []);
+  assert.deepStrictEqual(logged.filter((line) => line.includes("not reached")),
+    ["The update server was not reached (Network request failed). The app goes on with the version it has."]);
+  assert.strictEqual(logged.filter((line) => line.includes("It is kept")).length, 1);
+  assert.strictEqual(saved.length, 2);
+});
+
+test("without a network an app with its own callback gets the same status as before", async () => {
+  const { codePush } = offline();
+  const statuses = [];
+  await assert.rejects(codePush.sync({}, (status) => statuses.push(status)));
+  assert.deepStrictEqual(statuses, [codePush.SyncStatus.CHECKING_FOR_UPDATE, codePush.SyncStatus.UNKNOWN_ERROR]);
+});
+
+test("an answer with an error is still an unknown error, and a failed report", async () => {
+  const { codePush, logged } = offline({ answer: { status: 500, text: async () => "broken" } });
+  await assert.rejects(codePush.sync(), /500: broken/);
+  await settle();
+  assert.deepStrictEqual(logged.filter((line) => !/^(Checking|Reporting)/.test(line)).sort(),
+    ["500: broken", "An unknown error occurred.", 'Report status failed: {"appVersion":"1.0"}']);
+});
