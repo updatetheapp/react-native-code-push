@@ -1,6 +1,9 @@
 const { Platform } = require("react-native");
 const packageJson = require("./package.json");
 
+// The version of Microsoft's code-push package that the files in code-push-sdk come from. The server gets it.
+const SDK_VERSION = "4.2.3";
+
 // On Android fetch has no limit of its own. A dead connection would keep sync() busy until the process ends.
 const REQUEST_TIMEOUT_MILLIS = 60 * 1000;
 
@@ -16,7 +19,7 @@ module.exports = {
       "Content-Type": "application/json",
       "X-CodePush-Plugin-Name": packageJson.name,
       "X-CodePush-Plugin-Version": packageJson.version,
-      "X-CodePush-SDK-Version": packageJson.dependencies["code-push"]
+      "X-CodePush-SDK-Version": SDK_VERSION
     };
 
     if (requestBody && typeof requestBody === "object") {
