@@ -73,6 +73,17 @@ def findCodePushPath(File ownFolder) {
     return codePushPath
 }
 
+/**
+ * The class of the Android plugin that knows which assets an app leaves out on purpose (ignoreAssetsPattern), or null.
+ */
+def findAssetFilterClass() {
+    try {
+        return androidComponents.getClass().classLoader.loadClass("com.android.ide.common.resources.PatternBasedFileFilter")
+    } catch (ClassNotFoundException ignored) {
+        return null
+    }
+}
+
 def codePushOwnFolder = buildscript.sourceFile?.parentFile?.parentFile
 
 android.buildTypes.each { buildType ->
@@ -121,6 +132,7 @@ afterEvaluate {
 
         def targetName = variant.name.capitalize()
         def targetPath = variant.dirName
+        def variantName = variant.name
 
         def jsBundleDir;
         def resourcesDir;
@@ -138,13 +150,40 @@ afterEvaluate {
             jsBundleDir = reactBundleTask.property('jsBundleDir').asFile.get()
             resourcesDir = reactBundleTask.property('resourcesDir').asFile.get()
 
-            // mitigates Resource and asset merger: Duplicate resources error
-            project.delete(files("${jsBundleDir}"))
-            
+            // Make a new bundle in every build. Gradle does not see a change in a JSON file, an image or node_modules, and
+            // would keep the old bundle.
+            reactBundleTask.outputs.upToDateWhen { false }
+
             jsBundleDir.mkdirs()
             resourcesDir.mkdirs()
 
-            jsBundleFile = file("$jsBundleDir/$bundleAssetName")
+            // From the task, because an app can set the name after the line that applies this file.
+            def taskBundleName = reactBundleTask.property('bundleAssetName').get()
+            jsBundleFile = file("$jsBundleDir/$taskBundleName")
+            def hashFile = file("$jsBundleDir/CodePushHash")
+
+            // Remove what the build before made, so that no old JavaScript gets into this app. Only a task may do this. When
+            // files are deleted before the tasks run, Gradle can miss it and skip the bundle task, and the app has no bundle.
+            def removeOldBundle = tasks.create(name: "removeOldBundle${targetName}", type: Delete) {
+                delete(jsBundleDir)
+            }
+            reactBundleTask.dependsOn(removeOldBundle)
+            // A task of the app can write into the same folder, so it has to run later.
+            tasks.configureEach { task ->
+                if (!task.name.startsWith("removeOldBundle")) {
+                    task.mustRunAfter(removeOldBundle)
+                }
+            }
+
+            // An app without a bundle crashes at its start, so do not let such a build succeed. This does not run when the app
+            // turns the bundle task off.
+            def ownBundles = variant.sourceSets.collectMany { it.assetsDirectories }.collect { new File(it, taskBundleName) }
+            reactBundleTask.doLast {
+                if (!jsBundleFile.exists() && !ownBundles.any { it.exists() }) {
+                    throw new GradleException("CodePush: the task createBundle${targetName}JsAndAssets ran, but there is no JavaScript bundle ${jsBundleFile}. " +
+                            "The app would crash at its start. Check that the bundle command writes this file.")
+                }
+            }
 
             generateBundledResourcesHash = tasks.create(
                     name: "generateBundledResourcesHash${targetName}",
@@ -153,8 +192,14 @@ afterEvaluate {
 
                 enabled !debuggableVariants.contains(variant.name) ?: targetName.toLowerCase().contains("release")
 
-                // Without this Gradle does not see the new file, and the APK keeps the hash of the build before.
-                outputs.file("$jsBundleDir/CodePushHash")
+                // The folder is gone when the bundle task is off.
+                doFirst {
+                    hashFile.parentFile.mkdirs()
+                }
+
+                // Without this Gradle does not see the new file. The APK then keeps the hash of the build before, or the
+                // merge of the assets fails with "Duplicate resources".
+                outputs.file(hashFile)
                 // The bundle is not an input of this task. With a reused configuration cache Gradle would skip the task
                 // and keep the old hash, so it must always run.
                 outputs.upToDateWhen { false }
@@ -162,7 +207,41 @@ afterEvaluate {
 
             // The saved state of an incremental merge can have a CodePushHash that Gradle does not know, from a build
             // with an older version of this file. A new input makes Gradle merge once from the start.
-            tasks.findByName("merge${targetName}Assets")?.inputs?.property("codePushHashIsAnOutput", true)
+            def mergeAssetsTask = tasks.findByName("merge${targetName}Assets")
+            mergeAssetsTask?.inputs?.property("codePushHashIsAnOutput", true)
+
+            // Look at what goes into the app. This is a task of its own, because Gradle can skip the merge as up to date.
+            if (mergeAssetsTask) {
+                def mergedAssetsDir = mergeAssetsTask.outputDir
+                def isDebuggable = variant.buildType.debuggable
+                def assetFilterClass = findAssetFilterClass()
+                def leftOutPatterns = mergeAssetsTask.hasProperty("ignoreAssetsPatterns") ? mergeAssetsTask.ignoreAssetsPatterns : null
+                def checkBundle = tasks.create(name: "checkBundle${targetName}") {
+                    dependsOn(mergeAssetsTask)
+                    doLast {
+                        if (mergedAssetsDir.file(taskBundleName).get().asFile.exists()) {
+                            return
+                        }
+                        def missedBundle = ownBundles.find { it.isFile() }
+                        def isLeftOut = true
+                        try {
+                            isLeftOut = assetFilterClass.getConstructor(List).newInstance(leftOutPatterns.get()).isIgnored(taskBundleName, false)
+                        } catch (Exception e) {
+                            // Another version of the Android plugin. Then it is not clear, and a warning is enough.
+                            logger.info("CodePush: cannot read ignoreAssetsPattern. Reason: ${e}")
+                        }
+                        if (missedBundle != null && !isDebuggable && !isLeftOut) {
+                            throw new GradleException("CodePush: Gradle did not see the JavaScript bundle ${missedBundle}, so the app does not have it and would crash at its start. " +
+                                    "This can happen when the file is written shortly before the build. Build again, or use the Gradle option --no-watch-fs.")
+                        }
+                        // The bundle task can be off on purpose, so this is only a warning.
+                        logger.warn("CodePush: the variant ${variantName} has no JavaScript bundle \"${taskBundleName}\" in its assets. " +
+                                "If the app has its own bundle with another name, set bundleAssetName in the react block. " +
+                                "If this build loads its JavaScript from Metro, add \"${variantName}\" to debuggableVariants there.")
+                    }
+                }
+                mergeAssetsTask.finalizedBy(checkBundle)
+            }
 
             runBefore("merge${targetName}Resources", generateBundledResourcesHash)
             runBefore("merge${targetName}Assets", generateBundledResourcesHash)

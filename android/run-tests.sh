@@ -1,6 +1,6 @@
 #!/bin/bash
-# Runs the Java unit tests of the library. They need a React Native app around them, so this makes one in a
-# temporary folder. No phone and no emulator is needed.
+# Runs the Java unit tests of the library and the test of codepush.gradle. They need a React Native app around them,
+# so this makes one in a temporary folder. No phone and no emulator is needed.
 #
 # Needs: Node, Java 17, the Android SDK (ANDROID_HOME) and a network connection.
 set -euo pipefail
@@ -37,3 +37,5 @@ all="$(cat "$results"/*.xml 2>/dev/null | grep -c '<testcase ' || true)"
 skipped="$(cat "$results"/*.xml 2>/dev/null | grep -c '<skipped' || true)"
 echo "$((all - skipped)) Java tests ran"
 [ "$((all - skipped))" -gt 0 ]
+
+"$library/android/test-bundle.sh" "$work/app"

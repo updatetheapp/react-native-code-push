@@ -9,6 +9,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - A failed download could remove the update to go back to. If the next update was then broken, the bundle of the store build ran. Each download now has its own folder, also when two run at the same time, for example after `restartApp()` during a download. The update replaces the old folder only when it is complete and checked. What a broken download leaves is removed at once. If the app ended during the download, it is removed at a start one hour or more after the last write. This is also true for an update that is refused. ([#52], [#57])
 - Android 11 and newer: a good update that the user or the system ended twice before it reported ready was rolled back and blocked. Such an end no longer counts against the update, up to three times. A crash or a frozen app (ANR) rolls back at the next start, as before. ([#60])
 - Android 14 and newer: an update with a file name that Android refuses, for example `../x`, was downloaded again at each check. Now it counts as a failed update and is downloaded once. ([#65])
+- A release build that was repeated in the same folder could have no JavaScript bundle, and the app then crashed at its start. Now every release build makes a new bundle, and the build fails when the bundle command makes no file. If the app turns the bundle task off and has no bundle, there is a warning. The build also fails when your own bundle is in an assets folder but Gradle did not see it: build again, or use `--no-watch-fs`. ([#78])
 - The app crashed at each start when the JavaScript file of an installed update was missing or empty. When its whole folder was gone, the bundle of the store build ran, and not the update before. Now it goes back to the update before, or to the bundle of the store build when that one is not complete either. The update is not blocked, so the phone can download it again. If the file gets lost again, the update restarts the running app only once. ([#84])
 - An update was deleted while it ran, when the server had gone back to it and then released the next one. Images disappeared, and after a crash of the next update the bundle of the store build ran. ([#86])
 - A web page instead of the update, for example the login page of a Wi-Fi or a redirect from `https` to `http`, was installed as an update. The app crashed, and the good update was blocked. Now it is a failed download, and the next check tries again. This is also true for an app with a public key. Only an answer with status 200 is an update, and an empty one is not. A zip with an empty JavaScript file counts as a failed update and is downloaded once. The errors of a download name the address without its parameters, because some file stores put an access token there. ([#87])
@@ -58,6 +59,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 
 ### Works differently now
 
+- Android: each release build empties the output folder of the bundle task (`build/generated/assets/...`) before the other tasks of the app run. A file that a build script puts there earlier, outside of a task, is not in the app any more. Put it into an assets folder, for example `src/main/assets`. ([#78])
 - Android 11 and newer: an update that hangs without a crash starts four times before the rollback, when the user closes it each time. It can be five times, when Android does not clearly say why one of them ended. Before, it started twice. Android 10 and older do not say why an app ended, so nothing changes there: one retry. ([#60])
 - Android 11 and newer: if the app has its own error handler that keeps it open after a fatal JavaScript error, Android sees no crash. A broken update then also starts four times before the rollback, when the user closes the app each time. Before, it started twice. ([#60])
 - iOS: an update that hangs at its start, without an error, starts up to five times before the rollback. Before, it was two times. An update that crashes on the screen still goes back at the next start. ([#60])
@@ -280,6 +282,7 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#70]: https://github.com/updatetheapp/react-native-code-push/issues/70
 [#71]: https://github.com/updatetheapp/react-native-code-push/issues/71
 [#72]: https://github.com/updatetheapp/react-native-code-push/issues/72
+[#78]: https://github.com/updatetheapp/react-native-code-push/issues/78
 [#79]: https://github.com/updatetheapp/react-native-code-push/issues/79
 [#80]: https://github.com/updatetheapp/react-native-code-push/issues/80
 [#84]: https://github.com/updatetheapp/react-native-code-push/issues/84
