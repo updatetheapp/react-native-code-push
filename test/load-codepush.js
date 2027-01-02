@@ -24,7 +24,6 @@ function load(file, fakes = {}, globals = {}) {
       const module = cache[fullPath] = { exports: {} };
       const requireFrom = (name) => {
         if (name in modules) return modules[name];
-        if (!name.startsWith(".")) return loadFile(require.resolve(name, { paths: [root] }));
         const target = path.resolve(path.dirname(fullPath), name);
         return name.endsWith(".json") ? require(target) : loadFile(target + ".js");
       };
@@ -46,7 +45,7 @@ function loadCodePush(native, AcquisitionManager, { os = "android", ...globals }
       AppState: { addEventListener: () => ({ remove() {} }) },
       Platform: { OS: os }
     },
-    ...(AcquisitionManager && { "code-push/script/acquisition-sdk": { AcquisitionManager } }),
+    ...(AcquisitionManager && { "./code-push-sdk/acquisition-sdk": { AcquisitionManager } }),
     "hoist-non-react-statics": (component) => component,
     "./AlertAdapter": {}
   }, globals);

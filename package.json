@@ -34,6 +34,7 @@
     "android/app/src/main",
     "android/build.gradle",
     "android/codepush.gradle",
+    "code-push-sdk",
     "ios/CodePush",
     "ios/CodePush.xcodeproj",
     "ios/PrivacyInfo.xcprivacy",
@@ -47,7 +48,6 @@
     "!**/xcuserdata"
   ],
   "dependencies": {
-    "code-push": "4.2.3",
     "glob": "^7.1.7",
     "hoist-non-react-statics": "^3.3.2",
     "inquirer": "^8.1.5",
