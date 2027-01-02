@@ -16,6 +16,8 @@
 - (void)isFailedUpdate:(NSString *)packageHash resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
 - (void)getFailedUpdate:(NSString *)packageHash resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
 - (void)clearFailedUpdate:(NSString *)packageHash resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
+- (void)setLibraryValue:(NSString *)key value:(NSString *)value resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
+- (void)getLibraryValue:(NSString *)key resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
 - (void)allow:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)disallow:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)clearPendingRestart:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
@@ -2966,6 +2968,84 @@ TEST(errorOfTheAppSurvivesAFullDisk)
     saveValue = (void *)method_setImplementation(class_getInstanceMethod(NSUserDefaults.class, @selector(setObject:forKey:)), (IMP)refuseToSaveErrors);
     RCTFatal(javaScriptError(@"Error: x", stackOf(1, @"f")));
     CHECK(errors == 1, @"The handler got %d errors", errors);
+}
+
+#pragma mark - Values of the library
+
+static BOOL setValue(NSString *key, NSString *value)
+{
+    __block id answer = nil;
+    call(^{ [module setLibraryValue:key value:value resolve:^(id result) { answer = result; } reject:ignoreError]; });
+    CHECK([answer isKindOfClass:[NSNumber class]], @"%@ answered %@", key, answer);
+    return [answer boolValue];
+}
+
+static NSString *getValue(NSString *key)
+{
+    __block id answer = @"no answer";
+    call(^{ [module getLibraryValue:key resolve:^(id result) { answer = result; } reject:ignoreError]; });
+    return answer;
+}
+
+static NSString *text(NSUInteger length)
+{
+    return [@"" stringByPaddingToLength:length withString:@"x" startingAtIndex:0];
+}
+
+TEST(libraryValueStaysAfterTheNextStart)
+{
+    if (launchNumber() == 0) {
+        CHECK(!getValue(@"a"), @"Got %@", getValue(@"a"));
+        CHECK(setValue(@"a", @"first") && setValue(@"a", @"\u00e9 \U0001F600") && setValue(@"empty", @""), @"Not saved");
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([getValue(@"a") isEqualToString:@"\u00e9 \U0001F600"], @"Got %@", getValue(@"a"));
+    CHECK([getValue(@"empty") isEqualToString:@""], @"Got %@", getValue(@"empty"));
+}
+
+TEST(nullRemovesALibraryValue)
+{
+    CHECK(setValue(@"a", @"1") && setValue(@"b", @"2"), @"Not saved");
+    CHECK(setValue(@"a", nil) && setValue(@"never there", nil), @"Another answer");
+    CHECK(!getValue(@"a") && [getValue(@"b") isEqualToString:@"2"], @"a is %@, b is %@", getValue(@"a"), getValue(@"b"));
+}
+
+TEST(tooLongLibraryValueIsRefused)
+{
+    CHECK(setValue(text(64), text(4096)), @"The limits are not allowed");
+    CHECK([getValue(text(64)) length] == 4096, @"Another length");
+    CHECK(!setValue(text(64), text(4097)), @"The value is too long");
+    CHECK([getValue(text(64)) length] == 4096, @"The value before is gone");
+    CHECK(!setValue(text(65), @"1") && !getValue(text(65)), @"The key is too long");
+    CHECK(!setValue(@"", @"1") && !getValue(@""), @"The key is empty");
+    CHECK(!setValue(nil, @"1") && !getValue(nil), @"There is no key");
+}
+
+TEST(fiftyLibraryValuesAreTheLimit)
+{
+    for (int i = 0; i < 50; i++) {
+        CHECK(setValue(@(i).stringValue, @"old"), @"Key %d was refused", i);
+    }
+    CHECK(!setValue(@"one more", @"1") && !getValue(@"one more"), @"More than 50 keys");
+    CHECK(setValue(@"7", @"new") && [getValue(@"7") isEqualToString:@"new"], @"An old key cannot be changed");
+    CHECK(setValue(@"8", nil) && setValue(@"one more", @"1"), @"The place of a removed key is not free");
+}
+
+// A key with the name of a key of the native code.
+TEST(libraryValueIsAwayFromTheStateOfTheLibrary)
+{
+    install(@"update", CodePushInstallModeOnNextRestart);
+    NSDictionary *pendingUpdate = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"CODE_PUSH_PENDING_UPDATE"];
+    CHECK(pendingUpdate && !getValue(@"CODE_PUSH_PENDING_UPDATE"), @"Got %@", getValue(@"CODE_PUSH_PENDING_UPDATE"));
+    CHECK(setValue(@"CODE_PUSH_PENDING_UPDATE", @"x") && setValue(@"CODE_PUSH_PENDING_UPDATE", nil), @"Not saved");
+    CHECK([[NSUserDefaults.standardUserDefaults dictionaryForKey:@"CODE_PUSH_PENDING_UPDATE"] isEqual:pendingUpdate], @"The state was changed");
+}
+
+TEST(libraryValueStaysWhenTheUpdatesAreCleared)
+{
+    CHECK(setValue(@"a", @"1"), @"Not saved");
+    [CodePush clearUpdates];
+    CHECK([getValue(@"a") isEqualToString:@"1"], @"Got %@", getValue(@"a"));
 }
 
 #pragma mark - Program

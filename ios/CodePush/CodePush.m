@@ -60,6 +60,11 @@ static NSString *const DeploymentSucceeded = @"DeploymentSucceeded";
 // These keys represent the names we use to store data in NSUserDefaults
 static NSString *const FailedUpdatesKey = @"CODE_PUSH_FAILED_UPDATES";
 static NSString *const PendingUpdateKey = @"CODE_PUSH_PENDING_UPDATE";
+// The values that the JavaScript of the library saves, all under one key, so that no name can meet one of the keys above.
+static NSString *const LibraryValuesKey = @"CODE_PUSH_LIBRARY_VALUES";
+static const NSUInteger MaxLibraryKeyLength = 64;
+static const NSUInteger MaxLibraryValueLength = 4096;
+static const NSUInteger MaxLibraryValues = 50;
 
 // These keys are already "namespaced" by the PendingUpdateKey, so
 // their values don't need to be obfuscated to prevent collision with app data
@@ -1649,6 +1654,43 @@ RCT_EXPORT_METHOD(clearFailedUpdate:(NSString *)packageHash
     [preferences setObject:failedUpdates forKey:FailedUpdatesKey];
     [preferences synchronize];
     resolve(@YES);
+}
+
+/*
+ * A small store for the JavaScript of the library, which a later version can use without new native code. A value of
+ * null removes the key. The answer is NO, and nothing changes, if the key or the value is too long or if there are too
+ * many keys. Native code never reads these values. JavaScript must check that this method and the next one exist.
+ */
+RCT_EXPORT_METHOD(setLibraryValue:(NSString *)key
+                            value:(NSString *)value
+                          resolve:(RCTPromiseResolveBlock)resolve
+                           reject:(RCTPromiseRejectBlock)reject)
+{
+    if (key.length == 0 || key.length > MaxLibraryKeyLength || value.length > MaxLibraryValueLength) {
+        resolve(@NO);
+        return;
+    }
+
+    // During a restart there can be two modules.
+    @synchronized ([CodePush class]) {
+        NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+        NSMutableDictionary *values = [[preferences dictionaryForKey:LibraryValuesKey] ?: @{} mutableCopy];
+        values[key] = value;
+        if (values.count > MaxLibraryValues) {
+            resolve(@NO);
+            return;
+        }
+        [preferences setObject:values forKey:LibraryValuesKey];
+        [preferences synchronize];
+    }
+    resolve(@YES);
+}
+
+RCT_EXPORT_METHOD(getLibraryValue:(NSString *)key
+                          resolve:(RCTPromiseResolveBlock)resolve
+                           reject:(RCTPromiseRejectBlock)reject)
+{
+    resolve(key ? [[NSUserDefaults standardUserDefaults] dictionaryForKey:LibraryValuesKey][key] : nil);
 }
 
 RCT_EXPORT_METHOD(setLatestRollbackInfo:(NSString *)packageHash
