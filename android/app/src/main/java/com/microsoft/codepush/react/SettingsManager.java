@@ -316,9 +316,7 @@ public class SettingsManager {
                         && retryUnknownStart(pendingUpdate);
             }
 
-            // The user had left the app before the end that is not clear, so the system ended it in the background.
-            boolean isFromOutside = cause == ProcessExit.Cause.ENDED_FROM_OUTSIDE
-                    || (cause == ProcessExit.Cause.UNCLEAR && isInterrupted);
+            boolean isFromOutside = cause == ProcessExit.Cause.ENDED_FROM_OUTSIDE;
             int endsFromOutside = pendingUpdate.optInt(CodePushConstants.PENDING_UPDATE_ENDS_FROM_OUTSIDE_KEY);
             boolean isRetried = pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_RETRIED_KEY);
             if (hadScreen || !isCauseKnown) {

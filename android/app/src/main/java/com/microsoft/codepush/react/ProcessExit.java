@@ -16,7 +16,7 @@ class ProcessExit {
         CRASH,
         // The user or the system ended the app. That says nothing about the update.
         ENDED_FROM_OUTSIDE,
-        // Not reported as a crash. But for example a crash handler that kills its own process looks like this.
+        // Not reported as a crash. But a crash handler that kills its own process looks like this.
         UNCLEAR,
         // Android does not know the process. Always so below version 11.
         UNKNOWN
@@ -30,14 +30,18 @@ class ProcessExit {
         try {
             ActivityManager activityManager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
             List<ApplicationExitInfo> exits = activityManager.getHistoricalProcessExitReasons(null, processId, 1);
-            return exits.isEmpty() ? Cause.UNKNOWN : toCause(exits.get(0).getReason(), exits.get(0).getStatus());
+            if (exits.isEmpty()) {
+                return Cause.UNKNOWN;
+            }
+            ApplicationExitInfo exit = exits.get(0);
+            return toCause(exit.getReason(), exit.getStatus(), exit.getImportance());
         } catch (RuntimeException e) {
             CodePushUtils.log(e);
             return Cause.UNKNOWN;
         }
     }
 
-    static Cause toCause(int reason, int status) {
+    static Cause toCause(int reason, int status, int importance) {
         switch (reason) {
             case ApplicationExitInfo.REASON_CRASH:
             case ApplicationExitInfo.REASON_CRASH_NATIVE:
@@ -50,12 +54,19 @@ class ProcessExit {
             case ApplicationExitInfo.REASON_USER_REQUESTED:
             case ApplicationExitInfo.REASON_USER_STOPPED:
                 return Cause.ENDED_FROM_OUTSIDE;
-            // Android ends a process with SIGKILL, any other signal is a native crash. Not every phone reports
-            // an end for memory as such, on the others it is a SIGKILL too.
             case ApplicationExitInfo.REASON_SIGNALED:
-                return status == SIGKILL ? Cause.UNCLEAR : Cause.CRASH;
+                // Android ends a process with SIGKILL, any other signal is a native crash.
+                if (status != SIGKILL) {
+                    return Cause.CRASH;
+                }
+                break;
             default:
-                return Cause.UNCLEAR;
+                break;
         }
+
+        // Often Android reports the end of an app in the background only as a SIGKILL or as "other".
+        return importance >= ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE
+                ? Cause.ENDED_FROM_OUTSIDE
+                : Cause.UNCLEAR;
     }
 }

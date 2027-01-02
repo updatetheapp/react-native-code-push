@@ -1,5 +1,9 @@
 package com.microsoft.codepush.react;
 
+import static android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED;
+import static android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
+import static android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE;
+import static android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
@@ -142,15 +146,11 @@ public class PendingUpdateTest {
         assertFalse(settings.retryInterruptedUpdate(Cause.UNCLEAR));
     }
 
-    // Some phones do not report that they ended an app for its memory.
     @Test
-    public void anEndInTheBackgroundWithoutAClearCauseDoesNotUseUpTheRetry() {
+    public void anEndFromOutsideDoesNotUseUpTheRetry() {
         settings.savePendingUpdate("hash", true);
-        for (int end = 1; end <= 3; end++) {
-            settings.setLoadingUpdateHadScreen();
-            settings.setLoadingUpdateInterrupted(true);
-            assertTrue("end " + end, settings.retryInterruptedUpdate(Cause.UNCLEAR));
-        }
+        settings.setLoadingUpdateHadScreen();
+        assertTrue(settings.retryInterruptedUpdate(Cause.ENDED_FROM_OUTSIDE));
 
         settings.setLoadingUpdateHadScreen();
         assertTrue(settings.retryInterruptedUpdate(Cause.UNCLEAR));
@@ -225,15 +225,25 @@ public class PendingUpdateTest {
 
     @Test
     public void tellsACrashFromOtherEndsOfTheProcess() {
-        assertEquals(Cause.CRASH, ProcessExit.toCause(ApplicationExitInfo.REASON_CRASH, 0));
-        assertEquals(Cause.CRASH, ProcessExit.toCause(ApplicationExitInfo.REASON_CRASH_NATIVE, 0));
-        assertEquals(Cause.CRASH, ProcessExit.toCause(ApplicationExitInfo.REASON_ANR, 0));
-        assertEquals(Cause.CRASH, ProcessExit.toCause(ApplicationExitInfo.REASON_EXIT_SELF, 0));
-        assertEquals(Cause.CRASH, ProcessExit.toCause(ApplicationExitInfo.REASON_SIGNALED, 11));
-        assertEquals(Cause.ENDED_FROM_OUTSIDE, ProcessExit.toCause(ApplicationExitInfo.REASON_LOW_MEMORY, 0));
-        assertEquals(Cause.ENDED_FROM_OUTSIDE, ProcessExit.toCause(ApplicationExitInfo.REASON_USER_REQUESTED, 0));
-        assertEquals(Cause.UNCLEAR, ProcessExit.toCause(ApplicationExitInfo.REASON_SIGNALED, 9));
-        assertEquals(Cause.UNCLEAR, ProcessExit.toCause(ApplicationExitInfo.REASON_OTHER, 0));
+        for (int importance : new int[]{IMPORTANCE_FOREGROUND, IMPORTANCE_CACHED}) {
+            assertEquals(Cause.CRASH, ProcessExit.toCause(ApplicationExitInfo.REASON_CRASH, 0, importance));
+            assertEquals(Cause.CRASH, ProcessExit.toCause(ApplicationExitInfo.REASON_CRASH_NATIVE, 0, importance));
+            assertEquals(Cause.CRASH, ProcessExit.toCause(ApplicationExitInfo.REASON_ANR, 0, importance));
+            assertEquals(Cause.CRASH, ProcessExit.toCause(ApplicationExitInfo.REASON_EXIT_SELF, 0, importance));
+            assertEquals(Cause.CRASH, ProcessExit.toCause(ApplicationExitInfo.REASON_SIGNALED, 11, importance));
+            assertEquals(Cause.ENDED_FROM_OUTSIDE, ProcessExit.toCause(ApplicationExitInfo.REASON_LOW_MEMORY, 0, importance));
+            assertEquals(Cause.ENDED_FROM_OUTSIDE, ProcessExit.toCause(ApplicationExitInfo.REASON_USER_REQUESTED, 0, importance));
+        }
+    }
+
+    // Many phones report the end of an app in the background only like this. A crash handler that kills its own
+    // process does it while the app is on the screen.
+    @Test
+    public void anEndWithoutAClearReasonCountsByThePlaceOfTheApp() {
+        assertEquals(Cause.ENDED_FROM_OUTSIDE, ProcessExit.toCause(ApplicationExitInfo.REASON_SIGNALED, 9, IMPORTANCE_CACHED));
+        assertEquals(Cause.ENDED_FROM_OUTSIDE, ProcessExit.toCause(ApplicationExitInfo.REASON_OTHER, 0, IMPORTANCE_SERVICE));
+        assertEquals(Cause.UNCLEAR, ProcessExit.toCause(ApplicationExitInfo.REASON_SIGNALED, 9, IMPORTANCE_FOREGROUND));
+        assertEquals(Cause.UNCLEAR, ProcessExit.toCause(ApplicationExitInfo.REASON_OTHER, 0, IMPORTANCE_VISIBLE));
     }
 
     @Test
