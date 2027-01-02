@@ -83,6 +83,9 @@ async function checkForUpdate(deploymentKey = null, handleBinaryVersionMismatchC
     return null;
   } else {
     const remotePackage = { ...update, ...PackageMixins.remote(sdk.reportStatusDownload) };
+    // The server can answer with a range, such as 1.x. At each start the native code deletes an update whose
+    // appVersion is not exactly the version of the app. The server has already decided that this update fits.
+    remotePackage.appVersion = nativeConfig.appVersion;
     remotePackage.failedInstall = await NativeCodePush.isFailedUpdate(remotePackage.packageHash);
     remotePackage.deploymentKey = deploymentKey || nativeConfig.deploymentKey;
     return remotePackage;

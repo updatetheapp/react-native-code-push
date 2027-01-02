@@ -27,6 +27,10 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - In an app without scenes, a broken update that started only in the background was not rolled back until the user opened the app. ([#47])
 - A restart in the moment in which the answer to an update check arrives could crash the app. This is fixed for apps that use the `fetch` of React Native. An app with its own `fetch`, also the one that Expo 58 installs, still sends the check through that one. ([#51])
 
+### Fixed on Android and iOS
+
+- An update was deleted at the next start when the server answered with a version range, such as `1.x`, and not with the version of the app. With `IMMEDIATE` the app could download it again and again. Now the update is saved with the version of the app, and its `appVersion` shows that one. Microsoft's server always answered with the version. ([#89])
+
 ### Native libraries
 
 - The system checks the signatures of updates. The pods JWT and Base64 (iOS) and nimbus-jose-jwt (Android) are gone. Updates that the CLI signed before still work, with the same keys. Android now refuses signatures with another algorithm than RS256, which is the only one that the CLI uses. If your own code uses one of the three libraries, add it to your app.
@@ -263,3 +267,4 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#86]: https://github.com/updatetheapp/react-native-code-push/issues/86
 [#87]: https://github.com/updatetheapp/react-native-code-push/issues/87
 [#88]: https://github.com/updatetheapp/react-native-code-push/issues/88
+[#89]: https://github.com/updatetheapp/react-native-code-push/issues/89

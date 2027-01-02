@@ -34,8 +34,8 @@ export interface LocalPackage extends Package {
 
 export interface Package {
     /**
-     * The app binary version that this update is dependent on. This is the value that was
-     * specified via the appStoreVersion parameter when calling the CLI's release command.
+     * The version of the app that the update was downloaded for. In the update that handleBinaryVersionMismatchCallback
+     * gets, it is what the server answered, and that can be a range.
      */
     appVersion: string;
 
