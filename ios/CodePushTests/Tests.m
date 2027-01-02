@@ -1346,6 +1346,98 @@ TEST(errorDuringTheReportDoesNotBringTheRecordBack)
     launchAgain(UIApplicationStateActive);
 }
 
+// The user comes back before the first check ends. Only the check of this moment may decide.
+TEST(oldCheckDoesNotEndTheWaitAfterTheUserComesBack)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    failWithMessage(RCTLogLevelFatal, LoadError);
+    pass(0.5);
+    leaveScreen();
+    enterBackground();
+    pass(1.5);
+    openApp();
+    pass(2); // The old check was after the first of them.
+    showContent();
+    pass(MoreThanTheWaitAfterAnError);
+    checkThatItStaysInThisStart();
+}
+
+TEST(moreErrorsDoNotMakeTheWaitLonger)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    failWithMessage(RCTLogLevelFatal, LoadError);
+    for (int i = 0; i < 2; i++) {
+        pass(1.2);
+        failWithMessage(RCTLogLevelFatal, RenderError);
+    }
+    pass(MoreThanTheWaitAfterAnError - 2.4);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"first"], @"Runs %@", runningBundle());
+}
+
+// The main thread is busy until the time of the check is over, and then something reloads the app.
+TEST(reloadEndsACheckThatIsDueInThisMoment)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    failWithMessage(RCTLogLevelFatal, LoadError);
+    pass(0.5);
+    [NSThread sleepForTimeInterval:MoreThanTheWaitAfterAnError];
+    [NSNotificationCenter.defaultCenter postNotificationName:@"RCTTriggerReloadCommandNotification" object:nil];
+    [CodePush bundleURL];
+    pass(0.5);
+    checkThatItStaysInThisStart();
+}
+
+TEST(checkDoesNotRunAfterTheContentWasThere)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    failWithMessage(RCTLogLevelFatal, LoadError);
+    pass(1);
+    showContent();
+    pass(0.5);
+    [CodePush bundleURL]; // A second host asks for its bundle, so there is no content again.
+    pass(MoreThanTheWaitAfterAnError - 1.5);
+    checkThatItStaysInThisStart();
+}
+
+// The app makes a new React Native host itself, without the reload command.
+TEST(checkOfAnEarlierUpdateDoesNotTakeTheNextOneAway)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    failWithMessage(RCTLogLevelFatal, LoadError);
+    pass(0.5);
+    install(@"third", CodePushInstallModeOnNextRestart);
+    [CodePush bundleURL];
+    startModule();
+    CHECK([pendingUpdate()[@"isLoading"] boolValue], @"Pending: %@", pendingUpdate());
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 0, @"%d restarts", reloads);
+    checkThatItStays(@"third");
+}
+
+// The record belongs to the new update as soon as its bundle is chosen. The reload command comes after that.
+TEST(errorOfTheOldBundleJustBeforeTheReloadDoesNotCount)
+{
+    if (launchNumber() == 0) {
+        install(@"first", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    confirm();
+    install(@"second", CodePushInstallModeImmediate);
+    RCTSetFatalHandler(^(NSError *error) {});
+    Method method = class_getInstanceMethod(RCTBundleManager.class, @selector(setBundleURL:));
+    void (*original)(id, SEL, NSURL *) = (void *)method_getImplementation(method);
+    __block int errors = 0;
+    method_setImplementation(method, imp_implementationWithBlock(^(id self, NSURL *url) {
+        errors++;
+        failWithMessage(RCTLogLevelFatal, RenderError);
+        original(self, @selector(setBundleURL:), url);
+    }));
+    restart(NO);
+    CHECK(reloads == 1 && errors == 1, @"%d restarts, %d errors", reloads, errors);
+    CHECK(pendingUpdate() && !pendingUpdate()[@"hadAnyError"], @"The record of the new update has the error: %@", pendingUpdate());
+}
+
 #pragma mark - An app that listens to the user defaults on the main queue
 
 static id observerOnTheMainQueue, observerOnTheSameThread;
