@@ -194,3 +194,240 @@ test("without the small store in the native part nothing is saved", async () => 
   assert.strictEqual(await codePush.setLibraryValue("a", "1"), false);
   assert.strictEqual(await codePush.getLibraryValue("a"), null);
 });
+
+// ---- a start without a network
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+function offline({ report = { appVersion: "1.0" }, error = new TypeError("Network request failed"), answer } = {}) {
+  const logged = [];
+  const saved = [];
+  const resume = [];
+  const codePush = load("CodePush.js", {
+    "react-native": {
+      NativeModules: {
+        CodePush: fakeNative({
+          getConfiguration: async () => ({ deploymentKey: "app-key", appVersion: "1.0", serverUrl: "https://updates.test/" }),
+          getNewStatusReport: async () => report,
+          saveStatusReportForRetry: (value) => saved.push(value)
+        })
+      },
+      AppState: { addEventListener: (event, run) => { resume.push(run); return { remove() {} }; } },
+      Platform: { OS: "android" }
+    },
+    "hoist-non-react-statics": (component) => component,
+    "./AlertAdapter": {}
+  }, {
+    console: { log: (line) => logged.push(line.replace("[CodePush] ", "")) },
+    fetch: async () => { if (answer) return answer; throw error; }
+  });
+  return { codePush, logged, saved, resume };
+}
+
+test("a start without a network says once that the server was not reached", async () => {
+  const { codePush, logged, saved, resume } = offline();
+  await assert.rejects(codePush.sync(), /Network request failed/);
+  await settle();
+  await resume[0]("active"); // Android sends this at the start too.
+  await settle();
+
+  assert.deepStrictEqual(logged.filter((line) => /unknown error|failed:/i.test(line)), []);
+  assert.deepStrictEqual(logged.filter((line) => line.includes("not reached")),
+    ["The update server was not reached (Network request failed). The app goes on with the version it has."]);
+  assert.strictEqual(logged.filter((line) => line.includes("It is kept")).length, 1);
+  assert.strictEqual(saved.length, 2);
+});
+
+test("without a network an app with its own callback gets the same status as before", async () => {
+  const { codePush } = offline();
+  const statuses = [];
+  await assert.rejects(codePush.sync({}, (status) => statuses.push(status)));
+  assert.deepStrictEqual(statuses, [codePush.SyncStatus.CHECKING_FOR_UPDATE, codePush.SyncStatus.UNKNOWN_ERROR]);
+});
+
+test("an answer with an error is still an unknown error, and a failed report", async () => {
+  const { codePush, logged } = offline({ answer: { status: 500, text: async () => "broken" } });
+  await assert.rejects(codePush.sync(), /500: broken/);
+  await settle();
+  assert.deepStrictEqual(logged.filter((line) => !/^(Checking|Reporting)/.test(line)).sort(),
+    ["500: broken", "An unknown error occurred.", 'Report status failed: {"appVersion":"1.0"}']);
+});
+
+// ---- the key given to sync()
+
+// failures: so many reports get no answer.
+function reportsOf({ config, report, library, failures = 0 } = {}) {
+  const sent = [];
+  class AcquisitionManager {
+    constructor(requester, { deploymentKey }) { this.deploymentKey = deploymentKey; }
+    queryUpdateWithCurrentPackage(queryPackage, callback) { callback(null, null); }
+    reportStatusDeploy(deployedPackage, status, previousLabel, previousDeploymentKey, callback) {
+      sent.push([this.deploymentKey, previousDeploymentKey]);
+      callback(failures-- > 0 ? new Error("no answer") : null);
+    }
+  }
+  const saved = [];
+  const recorded = [];
+  const resume = [];
+  const codePush = loadCodePush(fakeNative({
+    getConfiguration: async () => ({ appVersion: "1.0.0", ...config }),
+    getNewStatusReport: async () => report,
+    saveStatusReportForRetry: (value) => saved.push(value),
+    recordStatusReported: (value) => recorded.push(value),
+    ...(library && {
+      getLibraryValue: async (key) => library.has(key) ? library.get(key) : null,
+      setLibraryValue: async (key, value) => { library.set(key, value); return true; }
+    })
+  }), AcquisitionManager, { resume });
+  return { codePush, sent, saved, recorded, resume };
+}
+
+const newApp = { appVersion: "1.0.0" };
+const firstUpdate = { status: "DeploymentSucceeded", package: { label: "v1", deploymentKey: "sync-key" }, previousLabelOrAppVersion: "1.0.0" };
+
+test("a new store version is reported with the key given to sync()", async () => {
+  for (const [config, library] of [[{ deploymentKey: "app-key" }, new Map()], [{}, new Map()], [{}, undefined]]) {
+    const { codePush, sent, saved } = reportsOf({ config, library, report: newApp });
+    await codePush.sync({ deploymentKey: "sync-key" });
+    await settle();
+    assert.deepStrictEqual(sent.map(([key]) => key), ["sync-key"]);
+    assert.deepStrictEqual(saved, []);
+  }
+});
+
+test("an older native part reports a new store version with the key of the app", async () => {
+  const { codePush, sent } = reportsOf({ config: { deploymentKey: "app-key" }, report: newApp });
+  await codePush.sync({ deploymentKey: "sync-key" });
+  await settle();
+  assert.deepStrictEqual(sent, [["app-key", "app-key"]]);
+});
+
+test("a retry goes to the deployment of the first try", async () => {
+  for (const [config, firstKey, key] of [[{ deploymentKey: "app-key" }, undefined, "app-key"], [{ deploymentKey: "app-key" }, "sync-key", "sync-key"], [{}, "sync-key", "sync-key"]]) {
+    const { codePush, sent, resume } = reportsOf({ config, library: new Map(), report: newApp, failures: 1 });
+    await codePush.sync({ deploymentKey: firstKey });
+    await settle();
+    await codePush.sync({ deploymentKey: "staging" });
+    await resume[0]("active");
+    await settle();
+    assert.deepStrictEqual(sent, Array(2).fill([key, config.deploymentKey || key]));
+  }
+});
+
+test("a key that cannot be saved does not send the report again", async () => {
+  const { codePush, sent, saved, recorded } = reportsOf({
+    config: { deploymentKey: "app-key" }, report: newApp, library: { has: () => false, set() { throw new Error("no space"); } }
+  });
+  await codePush.sync({ deploymentKey: "sync-key" });
+  await settle();
+  assert.deepStrictEqual([sent.length, saved, recorded], [1, [], [newApp]]);
+});
+
+// What 9.1.0-beta.2 sends, for an app that gives no key to sync() and keeps the one of its configuration.
+test("an app without a key in sync() sends the same as before", async () => {
+  const library = new Map();
+  const bodies = [];
+  const update = { label: "v1", appVersion: "1.0.0", deploymentKey: "app-key", packageHash: "hash1" };
+  for (const report of [
+    { appVersion: "1.0.0" },
+    { status: "DeploymentSucceeded", package: update, previousLabelOrAppVersion: "1.0.0" },
+    { status: "DeploymentFailed", package: update },
+    { appVersion: "1.1.0", previousLabelOrAppVersion: "v1", previousDeploymentKey: "app-key" },
+    { appVersion: "1.2.0", previousLabelOrAppVersion: "1.1.0" }
+  ]) {
+    const codePush = loadCodePush(fakeNative({
+      getConfiguration: async () => ({ deploymentKey: "app-key", appVersion: report.appVersion || "1.0.0", clientUniqueId: "phone-1", serverUrl: "https://updates.test/" }),
+      getNewStatusReport: async () => report,
+      setLatestRollbackInfo: async () => {},
+      getLibraryValue: async (key) => library.has(key) ? library.get(key) : null,
+      setLibraryValue: async (key, value) => { library.set(key, value); return true; }
+    }), null, {
+      fetch: async (url, { method, body }) => {
+        if (method === "POST") bodies.push(body);
+        return { status: 200, text: async () => '{"update_info":{"is_available":false}}' };
+      }
+    });
+    await codePush.sync();
+    await settle();
+  }
+  assert.deepStrictEqual(bodies, [
+    '{"app_version":"1.0.0","deployment_key":"app-key","client_unique_id":"phone-1","previous_deployment_key":"app-key"}',
+    '{"app_version":"1.0.0","deployment_key":"app-key","client_unique_id":"phone-1","label":"v1","status":"DeploymentSucceeded","previous_label_or_app_version":"1.0.0","previous_deployment_key":"app-key"}',
+    '{"app_version":"1.0.0","deployment_key":"app-key","client_unique_id":"phone-1","label":"v1","status":"DeploymentFailed","previous_deployment_key":"app-key"}',
+    '{"app_version":"1.1.0","deployment_key":"app-key","client_unique_id":"phone-1","previous_label_or_app_version":"v1","previous_deployment_key":"app-key"}',
+    '{"app_version":"1.2.0","deployment_key":"app-key","client_unique_id":"phone-1","previous_label_or_app_version":"1.1.0","previous_deployment_key":"app-key"}'
+  ]);
+});
+
+test("a new store version is reported with the key of the app when sync() has none", async () => {
+  const { codePush, sent } = reportsOf({ config: { deploymentKey: "app-key" }, report: newApp });
+  await codePush.sync();
+  await settle();
+  assert.deepStrictEqual(sent, [["app-key", "app-key"]]);
+});
+
+test("the first update names the deployment that got the report of the store version", async () => {
+  const config = { deploymentKey: "app-key" };
+  for (const [keyAtFirst, previousKey] of [["sync-key", "sync-key"], [undefined, "app-key"]]) {
+    const library = new Map();
+    const first = reportsOf({ config, library, report: newApp });
+    await first.codePush.sync({ deploymentKey: keyAtFirst });
+    await settle();
+
+    const second = reportsOf({ config, library, report: firstUpdate });
+    await second.codePush.sync({ deploymentKey: "sync-key" });
+    await settle();
+    assert.deepStrictEqual(second.sent, [["sync-key", previousKey]]);
+  }
+});
+
+test("an older native part names the deployment of the app as before", async () => {
+  const { codePush, sent } = reportsOf({ config: { deploymentKey: "app-key" }, report: firstUpdate });
+  await codePush.sync({ deploymentKey: "sync-key" });
+  await settle();
+  assert.deepStrictEqual(sent, [["sync-key", "app-key"]]);
+});
+
+// ---- the component with ON_APP_RESUME
+
+function mount() {
+  const listeners = new Set();
+  const codePush = load("CodePush.js", {
+    "react": { Component: class {}, createRef: () => ({ current: null }) },
+    "react-native": {
+      NativeModules: { CodePush: fakeNative() },
+      AppState: { addEventListener: (event, run) => { listeners.add(run); return { remove: () => listeners.delete(run) }; } },
+      Platform: { OS: "android" }
+    },
+    "./code-push-sdk/acquisition-sdk": {
+      AcquisitionManager: class {
+        queryUpdateWithCurrentPackage(queryPackage, callback) { callback(null, { updateAppVersion: true, appVersion: "2.0.0" }); }
+      }
+    },
+    "hoist-non-react-statics": (component) => component,
+    "./AlertAdapter": {}
+  });
+  const mismatches = [];
+  const Component = codePush({ checkFrequency: codePush.CheckFrequency.ON_APP_RESUME })(class {});
+  const component = new Component({});
+  component.rootComponentRef.current = { codePushOnBinaryVersionMismatch: (update) => mismatches.push(update.appVersion) };
+  component.componentDidMount();
+  return { component, listeners, mismatches };
+}
+
+test("the check of ON_APP_RESUME calls codePushOnBinaryVersionMismatch too", async () => {
+  const { listeners, mismatches } = mount();
+  await settle();
+  assert.deepStrictEqual(mismatches, ["2.0.0"]);
+  listeners.forEach((run) => run("active"));
+  await settle();
+  assert.deepStrictEqual(mismatches, ["2.0.0", "2.0.0"]);
+});
+
+test("the listener of ON_APP_RESUME goes away with the component", async () => {
+  const { component, listeners } = mount();
+  await settle();
+  assert.strictEqual(listeners.size, 1);
+  component.componentWillUnmount && component.componentWillUnmount();
+  assert.strictEqual(listeners.size, 0);
+});
