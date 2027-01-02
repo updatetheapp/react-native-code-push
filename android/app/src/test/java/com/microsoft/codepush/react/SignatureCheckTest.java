@@ -290,8 +290,9 @@ public class SignatureCheckTest {
                     : "{\"deletedFiles\":[\"CodePush/old.png\"]}");
             Map<String, Boolean> seen = new TreeMap<>();
             duringTheCheck = () -> {
+                File workingFolder = new File(files.getRoot(), "CodePush/unzipped").listFiles()[0];
                 for (String name : new String[]{"CodePush/" + BUNDLE, "app.json"}) {
-                    seen.put(name, new File(files.getRoot(), "CodePush/unzipped/update/" + name).exists());
+                    seen.put(name, new File(workingFolder, "update/" + name).exists());
                 }
                 seen.put("folder of the update", new File(files.getRoot(), "CodePush/" + hash).exists());
             };

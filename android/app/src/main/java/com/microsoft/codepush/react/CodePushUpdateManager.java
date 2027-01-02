@@ -1,6 +1,7 @@
 package com.microsoft.codepush.react;
 
 import android.os.Build;
+import android.os.Process;
 
 import org.json.JSONObject;
 
@@ -14,7 +15,7 @@ import java.net.MalformedURLException;
 import java.net.URL;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.UUID;
 import java.util.zip.ZipException;
 
 import javax.net.ssl.HttpsURLConnection;
@@ -24,7 +25,10 @@ public class CodePushUpdateManager {
     // Held while the record of the pending update and the current package do not fit together.
     static final Object sInstallLock = new Object();
 
-    private static final AtomicInteger sRunningDownloads = new AtomicInteger();
+    // Held while the folder of an update is replaced, so that nobody reads it in between.
+    private static final Object sReplaceLock = new Object();
+
+    private static final long ONE_DAY_MILLIS = 24 * 60 * 60 * 1000L;
 
     private String mDocumentsDirectory;
     private boolean mVerifyUpdateHash = false;
@@ -32,22 +36,15 @@ public class CodePushUpdateManager {
     // Not private, so that a test does not wait a minute.
     int mDownloadTimeoutMillis = CodePushConstants.DOWNLOAD_TIMEOUT_MILLIS;
 
+    // Has a folder for each running process that this app may see. Not private for the tests.
+    File mProcFolder = new File("/proc");
+
     public CodePushUpdateManager(String documentsDirectory) {
         mDocumentsDirectory = documentsDirectory;
     }
 
-    private String getDownloadFilePath() {
-        return CodePushUtils.appendPathComponent(getCodePushPath(), CodePushConstants.DOWNLOAD_FILE_NAME);
-    }
-
     private String getUnzippedFolderPath() {
         return CodePushUtils.appendPathComponent(getCodePushPath(), CodePushConstants.UNZIPPED_FOLDER_NAME);
-    }
-
-    // A new update is built here, next to its unzipped files. It gets its own folder only when it is complete and
-    // checked. Inside the folder of the unzipped files, so that no hash of an update can be this name.
-    private String getUnfinishedUpdateFolderPath() {
-        return CodePushUtils.appendPathComponent(getUnzippedFolderPath(), "update");
     }
 
     private String getDocumentsDirectory() {
@@ -154,10 +151,12 @@ public class CodePushUpdateManager {
     public JSONObject getPackage(String packageHash) {
         String folderPath = getPackageFolderPath(packageHash);
         String packageFilePath = CodePushUtils.appendPathComponent(folderPath, CodePushConstants.PACKAGE_FILE_NAME);
-        try {
-            return CodePushUtils.getJsonObjectFromFile(packageFilePath);
-        } catch (IOException e) {
-            return null;
+        synchronized (sReplaceLock) {
+            try {
+                return CodePushUtils.getJsonObjectFromFile(packageFilePath);
+            } catch (IOException e) {
+                return null;
+            }
         }
     }
 
@@ -199,59 +198,96 @@ public class CodePushUpdateManager {
             throw new CodePushInvalidUpdateException("The update was refused. Public key was provided but \"" + newUpdateHash + "\" is not the hash of a signed update.");
         }
 
-        sRunningDownloads.incrementAndGet();
-        try {
-            downloadAndCheckPackage(updatePackage, expectedBundleFileName, progressCallback, stringPublicKey);
-        } catch (IOException | RuntimeException e) {
-            // Nothing of an update that was not verified may stay on the disk.
-            deleteUnfinishedDownload();
-            throw e;
-        } finally {
-            sRunningDownloads.decrementAndGet();
-        }
-    }
-
-    private void deleteUnfinishedDownload() {
-        FileUtils.deleteDirectoryAtPath(getUnzippedFolderPath());
-        FileUtils.deleteDirectoryAtPath(getDownloadFilePath());
-    }
-
-    // For a download whose process ended. React Native can also build a new instance during a download.
-    void deleteLeftoversOfEarlierProcess() {
-        if (sRunningDownloads.get() == 0) {
-            deleteUnfinishedDownload();
-        }
-    }
-
-    // The old folder can be the running update or the one to go back to. So it is moved away and not deleted first.
-    private void replaceUpdateFolder(String newFolderPath, String folderPath) throws IOException {
-        File folder = new File(folderPath);
-        File oldFolder = new File(getUnzippedFolderPath(), "replaced");
-        boolean isReplaced = folder.exists();
-        if (isReplaced && !folder.renameTo(oldFolder)) {
-            throw new IOException("Unable to replace " + folderPath);
-        }
-        if (!new File(newFolderPath).renameTo(folder)) {
-            if (isReplaced) {
-                oldFolder.renameTo(folder);
-            }
-            throw new IOException("Unable to move the update to " + folderPath);
-        }
-    }
-
-    private void downloadAndCheckPackage(JSONObject updatePackage, String expectedBundleFileName,
-                                         DownloadProgressCallback progressCallback,
-                                         String stringPublicKey) throws IOException {
         Object packageHash = updatePackage.opt(CodePushConstants.PACKAGE_HASH_KEY);
         if (!isUsablePackageHash(packageHash)) {
             // Not a CodePushInvalidUpdateException, because that one puts the update on the list of failed updates.
             throw new CodePushUnknownException("The update has no usable packageHash: " + packageHash);
         }
 
-        String newUpdateHash = (String) packageHash;
-        String newUpdateFolderPath = getUnfinishedUpdateFolderPath();
+        File workingFolder = createWorkingFolder();
+        try {
+            downloadAndCheckPackage(updatePackage, expectedBundleFileName, progressCallback, stringPublicKey, workingFolder);
+        } catch (IOException | RuntimeException e) {
+            // Nothing of an update that was not verified may stay on the disk.
+            deleteWorkingFolder(workingFolder);
+            throw e;
+        }
+        deleteWorkingFolder(workingFolder);
+    }
+
+    // Each download has its own folder. After a reload of the app an old download still runs next to the new one,
+    // and another process of the app can download too. The name has the process for the cleanup at the start.
+    private File createWorkingFolder() throws IOException {
+        File folder = new File(getUnzippedFolderPath(), Process.myPid() + "-" + UUID.randomUUID());
+        // Another download that ends can delete the empty folder above in between.
+        for (int i = 0; i < 10; i++) {
+            if (folder.mkdirs()) {
+                return folder;
+            }
+        }
+        throw new IOException("Unable to create the folder " + folder);
+    }
+
+    private void deleteWorkingFolder(File folder) {
+        FileUtils.deleteFileOrFolderSilently(folder);
+        // Only works when no other download has a folder in it.
+        new File(getUnzippedFolderPath()).delete();
+    }
+
+    // For a download whose process ended.
+    void deleteLeftoversOfEarlierProcess() {
+        // From an older version of the library, also the files in the folder below that are not working folders.
+        FileUtils.deleteDirectoryAtPath(CodePushUtils.appendPathComponent(getCodePushPath(), CodePushConstants.DOWNLOAD_FILE_NAME));
+
+        File[] folders = new File(getUnzippedFolderPath()).listFiles();
+        if (folders == null) {
+            return;
+        }
+        for (File folder : folders) {
+            if (!isPossiblyInUse(folder)) {
+                deleteWorkingFolder(folder);
+            }
+        }
+    }
+
+    private boolean isPossiblyInUse(File folder) {
+        String[] name = folder.getName().split("-", 2);
+        if (name.length < 2 || !name[0].matches("\\d+")) {
+            return false;
+        }
+        if (new File(mProcFolder, String.valueOf(Process.myPid())).exists()) {
+            return new File(mProcFolder, name[0]).exists();
+        }
+        return System.currentTimeMillis() - folder.lastModified() < ONE_DAY_MILLIS;
+    }
+
+    // The old folder can be the running update or the one to go back to. So it is moved away and not deleted first.
+    private void replaceUpdateFolder(File workingFolder, String folderPath) throws IOException {
+        File newFolder = new File(workingFolder, "update");
+        File folder = new File(folderPath);
+        synchronized (sReplaceLock) {
+            // More than one try, because another process has another lock. Its update is complete too.
+            for (int i = 0; i < 10; i++) {
+                File oldFolder = new File(workingFolder, "replaced" + i);
+                boolean isReplaced = folder.renameTo(oldFolder);
+                if (newFolder.renameTo(folder)) {
+                    return;
+                }
+                if (isReplaced) {
+                    oldFolder.renameTo(folder);
+                }
+            }
+        }
+        throw new IOException("Unable to move the update to " + folderPath);
+    }
+
+    private void downloadAndCheckPackage(JSONObject updatePackage, String expectedBundleFileName,
+                                         DownloadProgressCallback progressCallback,
+                                         String stringPublicKey, File workingFolder) throws IOException {
+        String newUpdateHash = updatePackage.optString(CodePushConstants.PACKAGE_HASH_KEY);
+        // The update is built here. It gets its own folder only when it is complete and checked.
+        String newUpdateFolderPath = new File(workingFolder, "update").getPath();
         String newUpdateMetadataPath = CodePushUtils.appendPathComponent(newUpdateFolderPath, CodePushConstants.PACKAGE_FILE_NAME);
-        deleteUnfinishedDownload();
 
         String downloadUrlString = updatePackage.optString(CodePushConstants.DOWNLOAD_URL_KEY, null);
         HttpURLConnection connection = null;
@@ -285,9 +321,7 @@ public class CodePushUpdateManager {
             long totalBytes = connection.getContentLength();
             long receivedBytes = 0;
 
-            File downloadFolder = new File(getCodePushPath());
-            downloadFolder.mkdirs();
-            downloadFile = new File(downloadFolder, CodePushConstants.DOWNLOAD_FILE_NAME);
+            downloadFile = new File(workingFolder, CodePushConstants.DOWNLOAD_FILE_NAME);
             fos = new FileOutputStream(downloadFile);
             bout = new BufferedOutputStream(fos, CodePushConstants.DOWNLOAD_BUFFER_SIZE);
             byte[] data = new byte[CodePushConstants.DOWNLOAD_BUFFER_SIZE];
@@ -336,7 +370,7 @@ public class CodePushUpdateManager {
 
         if (isZip) {
             // Unzip the downloaded file and then delete the zip
-            String unzippedFolderPath = CodePushUtils.appendPathComponent(getUnzippedFolderPath(), "content");
+            String unzippedFolderPath = new File(workingFolder, "content").getPath();
             try {
                 if (isLengthUnknown) {
                     FileUtils.checkZipIsWhole(downloadFile);
@@ -438,9 +472,7 @@ public class CodePushUpdateManager {
         // Save metadata to the folder.
         CodePushUtils.writeJsonToFile(updatePackage, newUpdateMetadataPath);
 
-        replaceUpdateFolder(newUpdateFolderPath, getPackageFolderPath(newUpdateHash));
-        // With the folder that was replaced.
-        FileUtils.deleteDirectoryAtPath(getUnzippedFolderPath());
+        replaceUpdateFolder(workingFolder, getPackageFolderPath(newUpdateHash));
     }
 
     public void installPackage(JSONObject updatePackage, boolean removePendingUpdate) {
