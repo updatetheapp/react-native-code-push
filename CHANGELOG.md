@@ -42,6 +42,16 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - The errors of a download no longer have the query of the address in them. It can contain a key, and an app can send the error to a crash reporter.
 - The iOS code no longer uses the calls that React Native has announced to remove (`RCTBridge.bundleURL` and `RCTRootView.h`). It has not been built with React Native 0.90. ([#63])
 
+### Fixed on Android and iOS
+
+- An update check without an answer is tried again after 15 seconds, and fails after 30. Before, it had one try of 60 seconds, and `sync()` answered `SYNC_IN_PROGRESS` for that time. The first try stays open, so a slow server can still answer. When one try gets 408, 429 or a status from 500 on, the check waits for the other one. The second try does not help yet when the dead connection uses HTTP/2, or when a phone cannot reach the first address of the server. Reports keep one try and 60 seconds. ([#61])
+- Android 17, app with target API level 37, update server in the local network: without the permission the check waited 60 seconds, and the error did not say why. Now it fails after 15 seconds, and the error names `ACCESS_LOCAL_NETWORK` as a possible reason. An address that starts with `10.`, or is in `100.64.0.0/10`, can also be in a VPN, which does not need the permission. Such a check keeps its second try, and the hint comes after 30 seconds. This works for an IP address and for a name that ends with `.local`. For any other name the error is the ordinary one. ([#66])
+- A start without a network logged "An unknown error occurred". Now one line says that the update server was not reached and that the app goes on with the version it has. `sync()` still gives `UNKNOWN_ERROR` and fails as before. ([#70])
+- An update was deleted at the next start when the server answered with a version range, such as `1.x`, and not with the version of the app. With `IMMEDIATE` the app could download it again and again. Now the update is saved with the version of the app, and its `appVersion` shows that one. Microsoft's server always answered with the version. The library trusts the server here: if your own server offers an update for `2.0.0` to an app 1.0, without `update_app_version`, the update now stays. ([#89])
+- With `ON_APP_RESUME`, the check when the app comes back did not call `codePushOnBinaryVersionMismatch`, and its listener stayed when the component was gone. ([#96])
+- The report of a new store version now goes to the deployment key given to `sync()`. Before, it went to the key in the configuration of the app, or nowhere when there was none. On an older native part it goes to the key of the app when there is one, as before. If a new store build has another key in its configuration, its first report now names the old key as the deployment before, so the old deployment no longer counts this phone. ([#96])
+- The typings have `ignoreFailedUpdates` and `updateAppVersion`. TypeScript then refuses a `@ts-expect-error` above `ignoreFailedUpdates`, and an own declaration of `updateAppVersion` as a required field. Remove them. ([#96])
+
 ### Native libraries
 
 - The system checks the signatures of updates. The pods JWT and Base64 (iOS) and nimbus-jose-jwt (Android) are gone. Updates that the CLI signed before still work, with the same keys. Android now refuses signatures with another algorithm than RS256, which is the only one that the CLI uses. If your own code uses one of the three libraries, add it to your app.
@@ -269,8 +279,11 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#57]: https://github.com/updatetheapp/react-native-code-push/issues/57
 [#59]: https://github.com/updatetheapp/react-native-code-push/issues/59
 [#60]: https://github.com/updatetheapp/react-native-code-push/issues/60
+[#61]: https://github.com/updatetheapp/react-native-code-push/issues/61
 [#63]: https://github.com/updatetheapp/react-native-code-push/issues/63
 [#65]: https://github.com/updatetheapp/react-native-code-push/issues/65
+[#66]: https://github.com/updatetheapp/react-native-code-push/issues/66
+[#70]: https://github.com/updatetheapp/react-native-code-push/issues/70
 [#71]: https://github.com/updatetheapp/react-native-code-push/issues/71
 [#72]: https://github.com/updatetheapp/react-native-code-push/issues/72
 [#77]: https://github.com/updatetheapp/react-native-code-push/issues/77
@@ -281,3 +294,5 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#86]: https://github.com/updatetheapp/react-native-code-push/issues/86
 [#87]: https://github.com/updatetheapp/react-native-code-push/issues/87
 [#88]: https://github.com/updatetheapp/react-native-code-push/issues/88
+[#89]: https://github.com/updatetheapp/react-native-code-push/issues/89
+[#96]: https://github.com/updatetheapp/react-native-code-push/issues/96

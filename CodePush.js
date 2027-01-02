@@ -83,6 +83,9 @@ async function checkForUpdate(deploymentKey = null, handleBinaryVersionMismatchC
     return null;
   } else {
     const remotePackage = { ...update, ...PackageMixins.remote(sdk.reportStatusDownload) };
+    // The server can answer with a range, such as 1.x. At each start the native code deletes an update whose
+    // appVersion is not exactly the version of the app. The server has already decided that this update fits.
+    remotePackage.appVersion = nativeConfig.appVersion;
     remotePackage.failedInstall = await NativeCodePush.isFailedUpdate(remotePackage.packageHash);
     remotePackage.deploymentKey = deploymentKey || nativeConfig.deploymentKey;
     return remotePackage;
@@ -186,17 +189,24 @@ async function notifyApplicationReadyInternal() {
 async function tryReportStatus(statusReport, retryOnAppResume) {
   const config = await getConfiguration();
   const previousLabelOrAppVersion = statusReport.previousLabelOrAppVersion;
-  const previousDeploymentKey = statusReport.previousDeploymentKey || config.deploymentKey;
   try {
+    if (statusReport.appVersion) {
+      // A retry keeps the key of the first try, because the server can have that report already.
+      deploymentKeyOfReport = deploymentKeyOfReport || chooseDeploymentKeyOfStoreVersion(config.deploymentKey);
+    }
+    const reportKey = statusReport.appVersion ? deploymentKeyOfReport : statusReport.package.deploymentKey;
+    const previousDeploymentKey = statusReport.previousDeploymentKey || await getDeploymentKeyOfStoreVersion() ||
+      config.deploymentKey || reportKey;
     if (statusReport.appVersion) {
       log(`Reporting binary update (${statusReport.appVersion})`);
 
-      if (!config.deploymentKey) {
+      if (!reportKey) {
         throw new Error("Deployment key is missed");
       }
 
-      const sdk = getPromisifiedSdk(requestFetchAdapter, config);
+      const sdk = getPromisifiedSdk(requestFetchAdapter, { ...config, deploymentKey: reportKey });
       await sdk.reportStatusDeploy(/* deployedPackage */ null, /* status */ null, previousLabelOrAppVersion, previousDeploymentKey);
+      await saveDeploymentKeyOfStoreVersion(reportKey);
     } else {
       const label = statusReport.package.label;
       if (statusReport.status === "DeploymentSucceeded") {
@@ -214,7 +224,11 @@ async function tryReportStatus(statusReport, retryOnAppResume) {
     NativeCodePush.recordStatusReported(statusReport);
     retryOnAppResume && retryOnAppResume.remove();
   } catch (e) {
-    log(`Report status failed: ${JSON.stringify(statusReport)}`);
+    if (!requestFetchAdapter.isNoAnswer(e)) {
+      log(`Report status failed: ${JSON.stringify(statusReport)}`);
+    } else if (!retryOnAppResume) {
+      log("The status report got no answer. It is kept and sent again later.");
+    }
     NativeCodePush.saveStatusReportForRetry(statusReport);
     // Try again when the app resumes
     if (!retryOnAppResume) {
@@ -228,6 +242,38 @@ async function tryReportStatus(statusReport, retryOnAppResume) {
         }
       });
     }
+  }
+}
+
+// The deployment key that the app gave to the last sync(), if it gave one.
+let deploymentKeyOfSync;
+
+// The one that the report of the store version goes to. The version is the same as long as the process lives.
+let deploymentKeyOfReport;
+
+// The deployment that got the report of the store version. The native part does not know it, and the first update
+// has to name it. An older native part has no place for it.
+const STORE_VERSION_KEY = "storeVersionDeploymentKey";
+
+async function getDeploymentKeyOfStoreVersion() {
+  return typeof NativeCodePush.getLibraryValue === "function" ? await NativeCodePush.getLibraryValue(STORE_VERSION_KEY) : null;
+}
+
+// Without a place for the key of sync(), the first update would name the wrong deployment. So the key of the app comes first.
+function chooseDeploymentKeyOfStoreVersion(deploymentKeyOfApp) {
+  return canSaveDeploymentKey() ? deploymentKeyOfSync || deploymentKeyOfApp : deploymentKeyOfApp || deploymentKeyOfSync;
+}
+
+function canSaveDeploymentKey() {
+  return typeof NativeCodePush.setLibraryValue === "function";
+}
+
+async function saveDeploymentKeyOfStoreVersion(deploymentKey) {
+  try {
+    canSaveDeploymentKey() && await NativeCodePush.setLibraryValue(STORE_VERSION_KEY, deploymentKey);
+  } catch (e) {
+    // The server has the report, so it must not be sent again.
+    log(`The deployment key of the report was not saved: ${e.message}`);
   }
 }
 
@@ -376,6 +422,7 @@ const sync = (() => {
  */
 async function syncInternal(options = {}, syncStatusChangeCallback, downloadProgressCallback, handleBinaryVersionMismatchCallback) {
   let resolvedInstallMode;
+  let isServerNotReached = false;
   const syncOptions = {
     deploymentKey: null,
     ignoreFailedUpdates: true,
@@ -421,12 +468,13 @@ async function syncInternal(options = {}, syncStatusChangeCallback, downloadProg
             }
             break;
           case CodePush.SyncStatus.UNKNOWN_ERROR:
-            log("An unknown error occurred.");
+            isServerNotReached || log("An unknown error occurred.");
             break;
         }
       };
 
   try {
+    deploymentKeyOfSync = syncOptions.deploymentKey;
     await CodePush.notifyApplicationReady();
 
     syncStatusChangeCallback(CodePush.SyncStatus.CHECKING_FOR_UPDATE);
@@ -518,8 +566,9 @@ async function syncInternal(options = {}, syncStatusChangeCallback, downloadProg
       return await doDownloadAndInstall();
     }
   } catch (error) {
+    isServerNotReached = requestFetchAdapter.isNoAnswer(error);
     syncStatusChangeCallback(CodePush.SyncStatus.UNKNOWN_ERROR);
-    log(error.message);
+    log(isServerNotReached ? `The update server was not reached (${error.message}). The app goes on with the version it has.` : error.message);
     throw error;
   }
 };
@@ -577,13 +626,17 @@ function codePushify(options = {}) {
           CodePush.sync(options, syncStatusCallback, downloadProgressCallback, handleBinaryVersionMismatchCallback);
 
           if (options.checkFrequency === CodePush.CheckFrequency.ON_APP_RESUME) {
-            ReactNative.AppState.addEventListener("change", (newState) => {
+            this.resumeListener = ReactNative.AppState.addEventListener("change", (newState) => {
               if (newState === "active") {
-                CodePush.sync(options, syncStatusCallback, downloadProgressCallback);
+                CodePush.sync(options, syncStatusCallback, downloadProgressCallback, handleBinaryVersionMismatchCallback);
               }
             });
           }
         }
+      }
+
+      componentWillUnmount() {
+        this.resumeListener && this.resumeListener.remove();
       }
 
       render() {
