@@ -100,6 +100,21 @@ export interface RemotePackage extends Package {
     downloadUrl: string;
 }
 
+export interface FailedUpdate {
+    /**
+     * Why the update failed. Null when an older version of the library saved it.
+     */
+    reason: "signature_missing" | "signature_wrong" | "hash_wrong" | "not_a_package" | "crashed" | "no_start" | null;
+    /**
+     * The time of the last failure, in milliseconds since 1970. Null when an older version of the library saved it.
+     */
+    time: number | null;
+    /**
+     * How often the update failed on this phone.
+     */
+    count: number;
+}
+
 export interface SyncOptions {
     /**
      * Specifies the deployment key you want to query for an update against. By default, this value is derived from the Info.plist
@@ -268,6 +283,21 @@ declare namespace CodePush {
      * @param updateState The state of the update you want to retrieve the metadata for. Defaults to UpdateState.RUNNING.
      */
     function getUpdateMetadata(updateState?: UpdateState) : Promise<LocalPackage|null>;
+
+    /**
+     * Tells why an update failed on this phone. Resolves to null when it did not fail, or when the app was built with an older version of the library.
+     *
+     * @param packageHash The hash of the update.
+     */
+    function getFailedUpdate(packageHash: string): Promise<FailedUpdate | null>;
+
+    /**
+     * Takes one update off the list of failed updates, so that it can be installed again.
+     * Resolves to false when the update is not on the list, was refused for its signature, or when the app was built with an older version of the library.
+     *
+     * @param packageHash The hash of the update.
+     */
+    function clearFailedUpdate(packageHash: string): Promise<boolean>;
 
     /**
      * Notifies the CodePush runtime that an installed update is considered successful.

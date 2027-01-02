@@ -3,15 +3,12 @@ package com.microsoft.codepush.react;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import com.facebook.react.bridge.JavaOnlyMap;
-import com.nimbusds.jose.JWSAlgorithm;
-import com.nimbusds.jose.JWSHeader;
-import com.nimbusds.jose.crypto.RSASSASigner;
-import com.nimbusds.jwt.JWTClaimsSet;
-import com.nimbusds.jwt.SignedJWT;
+import com.facebook.react.bridge.ReadableMap;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -35,6 +32,8 @@ import java.nio.file.Files;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.MessageDigest;
+import java.security.Signature;
+import java.security.interfaces.RSAPublicKey;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -45,10 +44,14 @@ import java.util.TreeMap;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
 /** With a public key in the build, only an update with a valid signature may reach the disk of the app. */
 public class SignatureCheckTest {
     private static final String BUNDLE = "index.android.bundle";
     private static final String SIGNATURE = "CodePush/.codepushrelease";
+    private static final String RS256 = "{\"alg\":\"RS256\",\"typ\":\"JWT\"}";
     private static final String OTHER_HASH = String.join("", Collections.nCopies(64, "b"));
 
     /** Runs when the public key is read, which is in the middle of the check. See the Base64 class of the tests. */
@@ -111,6 +114,28 @@ public class SignatureCheckTest {
         assertEquals("new", read(hash + "/CodePush/" + BUNDLE));
     }
 
+    /** Keys, signatures and zip files from before a library was updated. The private keys do not exist any more. */
+    @Test
+    public void anUpdateThatWasSignedBeforeIsAccepted() throws Exception {
+        for (String bits : Arrays.asList("2048", "4096")) {
+            String hash = new String(resource("android-" + bits + ".hash"));
+            String key = new String(resource("key-" + bits + ".pem"));
+
+            download(resource("android-" + bits + ".zip"), hash, key);
+
+            assertEquals(bits, "new", read(hash + "/CodePush/" + BUNDLE));
+            assertEquals(bits, "/CodePush/" + BUNDLE, manager.getPackage(hash).getString("bundlePath"));
+        }
+    }
+
+    @Test
+    public void anUpdateThatWasSignedBeforeIsRefusedWithAnotherKey() throws Exception {
+        String hash = new String(resource("android-2048.hash"));
+
+        assertThrows(CodePushInvalidUpdateException.class,
+                () -> download(resource("android-2048.zip"), hash, new String(resource("key-4096.pem"))));
+    }
+
     @Test
     public void aSignedDiffIsAccepted() throws Exception {
         Map<String, String> result = update("new");
@@ -154,6 +179,109 @@ public class SignatureCheckTest {
         String hash = hashOf(content);
 
         assertRefused(zip(sign(content, hash, foreign)), hash);
+    }
+
+    /** The signature comes with the update, so whoever sends the update chooses its text. */
+    @Test
+    public void aForgedSignatureIsRefused() throws Exception {
+        Map<String, String> content = update("new");
+        String hash = hashOf(content);
+        String[] good = jwt(RS256, claims(hash), ours, "SHA256withRSA").split("\\.");
+        String[] ofAnotherUpdate = jwt(RS256, claims(OTHER_HASH), ours, "SHA256withRSA").split("\\.");
+        String text = good[0] + "." + good[1];
+        String none = base64("{\"alg\":\"none\"}".getBytes()) + "." + good[1];
+        String hs256 = base64("{\"alg\":\"HS256\"}".getBytes()) + "." + good[1];
+        String foreignModulus = base64(((RSAPublicKey) foreign.getPublic()).getModulus().toByteArray());
+        byte[] changed = Base64.getUrlDecoder().decode(good[2]);
+        changed[changed.length - 1] ^= 1;
+
+        Map<String, String> forged = new TreeMap<>();
+        forged.put("empty", "");
+        forged.put("no JWT", "signature");
+        forged.put("no signature", text);
+        forged.put("empty signature", text + ".");
+        forged.put("algorithm none", none + ".");
+        forged.put("algorithm none with a signature", none + "." + good[2]);
+        forged.put("public key as the secret, text", hs256 + "." + hmac(publicKey().getBytes(), hs256));
+        forged.put("public key as the secret, bytes", hs256 + "." + hmac(ours.getPublic().getEncoded(), hs256));
+        forged.put("own key in the header", jwt("{\"alg\":\"RS256\",\"jwk\":{\"kty\":\"RSA\",\"e\":\"AQAB\",\"n\":\"" + foreignModulus + "\"}}",
+                claims(hash), foreign, "SHA256withRSA"));
+        forged.put("signature of another update", text + "." + ofAnotherUpdate[2]);
+        forged.put("everything of another update", String.join(".", ofAnotherUpdate));
+        forged.put("changed signature", text + "." + base64(changed));
+        forged.put("short signature", text + "." + base64(Arrays.copyOf(changed, 10)));
+        forged.put("zeros as the signature", text + "." + base64(new byte[256]));
+        forged.put("signature that is not Base64", text + ".!");
+        forged.put("other characters in the signature", text + ".+" + good[2]);
+        forged.put("a fourth part", text + "." + good[2] + "." + good[2]);
+        forged.put("a part in front", good[0] + "." + text + "." + good[2]);
+
+        for (Map.Entry<String, String> entry : forged.entrySet()) {
+            try {
+                assertRefused(zip(withSignature(content, entry.getValue())), hash);
+            } catch (AssertionError wrong) {
+                throw new AssertionError(entry.getKey(), wrong);
+            }
+        }
+        // The parts are right, so each refusal above has its own reason.
+        download(zip(withSignature(content, text + "." + good[2])), hash, publicKey());
+    }
+
+    /** A mistake in the key of the build must not open the app for every update. */
+    @Test
+    public void aPublicKeyThatCannotBeReadRefusesEveryUpdate() throws Exception {
+        Map<String, String> content = update("new");
+        String hash = hashOf(content);
+        byte[] good = ours.getPublic().getEncoded();
+        byte[] changed = good.clone();
+        changed[0] = 0;
+
+        Map<String, String> keys = new TreeMap<>();
+        keys.put("cut key", pem(Arrays.copyOf(good, good.length / 2)));
+        keys.put("key with a changed byte", pem(changed));
+        keys.put("EC key", pem(KeyPairGenerator.getInstance("EC").generateKeyPair().getPublic().getEncoded()));
+        keys.put("private key", pem(ours.getPrivate().getEncoded()));
+        keys.put("text", "the public key");
+        keys.put("only the first and the last line", pem(new byte[0]));
+
+        for (Map.Entry<String, String> key : keys.entrySet()) {
+            for (Map<String, String> sent : Arrays.asList(content, sign(content, hash, ours), sign(content, hash, foreign))) {
+                try {
+                    assertRefused(zip(sent), hash, key.getValue());
+                } catch (AssertionError wrong) {
+                    throw new AssertionError(key.getKey(), wrong);
+                }
+            }
+        }
+    }
+
+    /** The CLI signs with RS256 only. */
+    @Test
+    public void anotherAlgorithmIsRefusedAlsoWithTheRightKey() throws Exception {
+        Map<String, String> content = update("new");
+        String claims = claims(hashOf(content));
+
+        for (String signature : new String[]{
+                jwt("{\"alg\":\"RS384\"}", claims, ours, "SHA384withRSA"),
+                jwt("{\"alg\":\"RS512\"}", claims, ours, "SHA512withRSA"),
+                jwt(RS256, claims, ours, "SHA512withRSA"),
+                jwt(RS256, claims, ours, "SHA1withRSA"),
+                jwt("{\"alg\":\"RS512\"}", claims, ours, "SHA256withRSA"),
+                jwt("{\"alg\":\"none\"}", claims, ours, "SHA256withRSA"),
+                jwt("{}", claims, ours, "SHA256withRSA"),
+                jwt("{\"alg\":\"RS256\",\"crit\":[\"b64\"],\"b64\":false}", claims, ours, "SHA256withRSA")}) {
+            assertRefused(zip(withSignature(content, signature)), hashOf(content));
+        }
+    }
+
+    /** Signed with the key of the app, but not in the form of the CLI. */
+    @Test
+    public void aSignatureWithoutTheHashIsRefused() throws Exception {
+        Map<String, String> content = update("new");
+
+        for (String claims : new String[]{"{\"claimVersion\":\"1.0.0\"}", "{\"contentHash\":null}", "{\"contentHash\":\"\"}", "[]", "text", ""}) {
+            assertRefused(zip(withSignature(content, jwt(RS256, claims, ours, "SHA256withRSA"))), hashOf(content));
+        }
     }
 
     @Test
@@ -373,6 +501,52 @@ public class SignatureCheckTest {
         assertEquals("new", read(hash + "/CodePush/" + BUNDLE));
     }
 
+    /** The developer learns from the list, the log and the report why an update was refused. */
+    @Test
+    public void aRefusedUpdateIsKeptAndReportedWithItsReason() throws Exception {
+        Map<String, String> content = update("new");
+        Map<String, String> changed = sign(content, hashOf(content), ours);
+        changed.put("CodePush/" + BUNDLE, "changed");
+        Map<String, String> noBundle = new TreeMap<>();
+        noBundle.put("CodePush/image.png", "image");
+
+        assertRefusedWithReason("signature_missing", zip(content), hashOf(content));
+        assertRefusedWithReason("signature_missing", "plain".getBytes(), OTHER_HASH);
+        assertRefusedWithReason("signature_wrong", zip(sign(content, hashOf(content), foreign)), hashOf(content));
+        assertRefusedWithReason("hash_wrong", zip(changed), hashOf(content));
+        assertRefusedWithReason("not_a_package", zip(noBundle), hashOf(noBundle));
+    }
+
+    private void assertRefusedWithReason(String reason, byte[] body, String hash) throws Exception {
+        RunningApp app = startAppWithKey();
+        app.settings.removeFailedUpdates();
+
+        serve("Content-Length: " + body.length + "\r\n\r\n", body, url -> download(app.module, url, hash));
+
+        assertTrue(app.settings.isFailedHash(hash));
+        assertEquals(reason, app.settings.getFailedUpdates().getJSONObject(0).optString("failedReason"));
+        String words = SettingsManager.describeFailure(app.settings.getFailedUpdate(hash));
+        assertTrue(words, words.contains("refused") && !words.contains("rolled back"));
+        app.startAgain();
+        FakePromise promise = new FakePromise();
+        app.module.getNewStatusReport(promise.create());
+        ReadableMap report = (ReadableMap) promise.value;
+        assertEquals("DeploymentFailed", report.getString("status"));
+        assertEquals(hash, report.getMap("package").getString("packageHash"));
+        assertEquals(reason, report.getMap("package").getString("failedReason"));
+        app.module.recordStatusReported(report);
+        assertNull("Not counted for rollbackRetryOptions", app.settings.getLatestRollbackInfo());
+
+        // With ignoreFailedUpdates: false it can come again. One phone reports it once.
+        useTheKey(app);
+        serve("Content-Length: " + body.length + "\r\n\r\n", body, url -> download(app.module, url, hash));
+        assertNull(new CodePushTelemetryManager(app.context).getNextRollbackReport());
+        assertEquals(2, app.settings.getFailedUpdate(hash).optInt("failedCount"));
+        assertEquals(!reason.startsWith("signature"), app.settings.clearFailedUpdate(hash));
+        assertEquals(reason.startsWith("signature"), app.settings.isFailedHash(hash));
+        app.stop();
+    }
+
     /** The refusal is an error for JavaScript. An exception that leaves the task stops the app. */
     @Test
     public void anUpdateWithoutAHashIsRejected() throws Exception {
@@ -440,6 +614,11 @@ public class SignatureCheckTest {
     private RunningApp startAppWithKey() throws Exception {
         RunningApp app = new RunningApp(files.getRoot());
         app.download(installed);
+        useTheKey(app);
+        return app;
+    }
+
+    private void useTheKey(RunningApp app) {
         app.codePush = new CodePush("key", app.context) {
             @Override
             public String getPublicKey() {
@@ -452,7 +631,6 @@ public class SignatureCheckTest {
             }
         };
         app.createModule();
-        return app;
     }
 
     private static void download(CodePushNativeModule module, String url, String hash) {
@@ -473,9 +651,13 @@ public class SignatureCheckTest {
     }
 
     private void assertRefused(byte[] body, String hash) throws Exception {
+        assertRefused(body, hash, publicKey());
+    }
+
+    private void assertRefused(byte[] body, String hash, String key) throws Exception {
         Map<String, String> before = snapshot();
 
-        assertThrows(CodePushInvalidUpdateException.class, () -> download(body, hash, publicKey()));
+        assertThrows(CodePushInvalidUpdateException.class, () -> download(body, hash, key));
 
         assertEquals("nothing may be left on the disk", before, snapshot());
         assertEquals(installed, manager.getCurrentPackageHash());
@@ -496,6 +678,12 @@ public class SignatureCheckTest {
             } else {
                 content.put(file.getPath(), new String(Files.readAllBytes(file.toPath())));
             }
+        }
+    }
+
+    private static byte[] resource(String name) throws IOException {
+        try (InputStream stream = SignatureCheckTest.class.getResourceAsStream("/signed-before-9.1.0/" + name)) {
+            return stream.readAllBytes();
         }
     }
 
@@ -543,17 +731,44 @@ public class SignatureCheckTest {
     }
 
     private static Map<String, String> sign(Map<String, String> content, String hash, KeyPair key) throws Exception {
-        SignedJWT jwt = new SignedJWT(new JWSHeader(JWSAlgorithm.RS256),
-                new JWTClaimsSet.Builder().claim("claimVersion", "1.0.0").claim("contentHash", hash).build());
-        jwt.sign(new RSASSASigner(key.getPrivate()));
+        return withSignature(content, jwt(RS256, claims(hash), key, "SHA256withRSA"));
+    }
+
+    private static Map<String, String> withSignature(Map<String, String> content, String signature) {
         Map<String, String> signed = new TreeMap<>(content);
-        signed.put(SIGNATURE, jwt.serialize());
+        signed.put(SIGNATURE, signature);
         return signed;
     }
 
+    private static String claims(String hash) {
+        return "{\"claimVersion\":\"1.0.0\",\"contentHash\":\"" + hash + "\",\"iat\":1798855019}";
+    }
+
+    private static String jwt(String header, String claims, KeyPair key, String algorithm) throws Exception {
+        String text = base64(header.getBytes()) + "." + base64(claims.getBytes());
+        Signature signature = Signature.getInstance(algorithm);
+        signature.initSign(key.getPrivate());
+        signature.update(text.getBytes());
+        return text + "." + base64(signature.sign());
+    }
+
+    private static String hmac(byte[] secret, String text) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(secret, "HmacSHA256"));
+        return base64(mac.doFinal(text.getBytes()));
+    }
+
+    private static String base64(byte[] bytes) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
     private static String publicKey() {
+        return pem(ours.getPublic().getEncoded());
+    }
+
+    private static String pem(byte[] key) {
         return "-----BEGIN PUBLIC KEY-----\n"
-                + Base64.getMimeEncoder(64, "\n".getBytes()).encodeToString(ours.getPublic().getEncoded())
+                + Base64.getMimeEncoder(64, "\n".getBytes()).encodeToString(key)
                 + "\n-----END PUBLIC KEY-----";
     }
 

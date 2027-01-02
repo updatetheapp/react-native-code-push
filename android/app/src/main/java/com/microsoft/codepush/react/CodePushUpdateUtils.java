@@ -3,12 +3,6 @@ package com.microsoft.codepush.react;
 import android.content.Context;
 import android.util.Base64;
 
-import com.nimbusds.jose.JWSVerifier;
-import com.nimbusds.jose.crypto.RSASSAVerifier;
-import com.nimbusds.jwt.SignedJWT;
-
-import java.security.interfaces.*;
-
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -24,9 +18,12 @@ import java.security.KeyFactory;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.PublicKey;
+import java.security.Signature;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Map;
 
 public class CodePushUpdateUtils {
@@ -55,7 +52,8 @@ public class CodePushUpdateUtils {
     public static void verifyBundleIsSigned(String relativeBundlePath) {
         for (String name : relativeBundlePath.split("/")) {
             if (isHashIgnored(name) || isHashIgnored(name + "/")) {
-                throw new CodePushInvalidUpdateException("The update was refused. The JS bundle \"" + relativeBundlePath + "\" is not covered by the signature.");
+                throw new CodePushInvalidUpdateException("The update was refused. The JS bundle \"" + relativeBundlePath + "\" is not covered by the signature.",
+                        CodePushInvalidUpdateException.SIGNATURE_WRONG);
             }
         }
     }
@@ -199,7 +197,8 @@ public class CodePushUpdateUtils {
 
         CodePushUtils.log("Expected hash: " + expectedHash + ", actual hash: " + updateContentsManifestHash);
         if (!expectedHash.equals(updateContentsManifestHash)) {
-            throw new CodePushInvalidUpdateException("The update contents failed the data integrity check.");
+            throw new CodePushInvalidUpdateException("The update contents failed the data integrity check.",
+                    CodePushInvalidUpdateException.HASH_WRONG);
         }
 
         CodePushUtils.log("The update contents succeeded the data integrity check.");
@@ -211,28 +210,59 @@ public class CodePushUpdateUtils {
             String hash = computeHash(new FileInputStream(filePath));
             if (!hash.equals(expectedHash)) {
                 throw new CodePushInvalidUpdateException("The update contents failed the data integrity check. Expected hash: "
-                        + expectedHash + ", actual hash: " + hash);
+                        + expectedHash + ", actual hash: " + hash, CodePushInvalidUpdateException.HASH_WRONG);
             }
         } catch (FileNotFoundException e) {
             throw new CodePushUnknownException("Unable to compute hash of update contents.", e);
         }
     }
 
+    /**
+     * The CLI signs with RS256 only, so the check is always RS256, whatever the header says. The header and the claims
+     * are read after the check: until then they can come from anybody.
+     */
     public static Map<String, Object> verifyAndDecodeJWT(String jwt, PublicKey publicKey) {
         try {
-            SignedJWT signedJWT = SignedJWT.parse(jwt);
-            JWSVerifier verifier = new RSASSAVerifier((RSAPublicKey) publicKey);
-            if (signedJWT.verify(verifier)) {
-                Map<String, Object> claims = signedJWT.getJWTClaimsSet().getClaims();
-                CodePushUtils.log("JWT verification succeeded, payload content: " + claims.toString());
-                return claims;
+            // Base64 of Android skips characters that it does not know, so they are refused here.
+            jwt = jwt.trim();
+            if (!jwt.matches("[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+")) {
+                CodePushUtils.log("The signature is not a JWT.");
+                return null;
             }
-            return null;
+            String[] parts = jwt.split("\\.");
+
+            Signature signature = Signature.getInstance("SHA256withRSA");
+            signature.initVerify(publicKey);
+            signature.update((parts[0] + "." + parts[1]).getBytes("UTF-8"));
+            if (!signature.verify(decodeBase64Url(parts[2]))) {
+                CodePushUtils.log("The signature was not made with the private key of this app.");
+                return null;
+            }
+
+            JSONObject header = new JSONObject(new String(decodeBase64Url(parts[0]), "UTF-8"));
+            // "crit" names parts of the header that a reader has to understand. There are none here.
+            if (!"RS256".equals(header.opt("alg")) || header.has("crit")) {
+                CodePushUtils.log("The signature is not a JWT with the algorithm RS256.");
+                return null;
+            }
+
+            JSONObject payload = new JSONObject(new String(decodeBase64Url(parts[1]), "UTF-8"));
+            Map<String, Object> claims = new HashMap<>();
+            for (Iterator<String> names = payload.keys(); names.hasNext(); ) {
+                String name = names.next();
+                claims.put(name, payload.isNull(name) ? null : payload.get(name));
+            }
+            CodePushUtils.log("JWT verification succeeded, payload content: " + claims.toString());
+            return claims;
         } catch (Exception ex) {
             CodePushUtils.log(ex.getMessage());
             CodePushUtils.log(ex.getStackTrace().toString());
             return null;
         }
+    }
+
+    private static byte[] decodeBase64Url(String text) {
+        return Base64.decode(text.getBytes(), Base64.URL_SAFE);
     }
 
     public static PublicKey parsePublicKey(String stringPublicKey) {
@@ -278,26 +308,31 @@ public class CodePushUpdateUtils {
 
         final PublicKey publicKey = parsePublicKey(stringPublicKey);
         if (publicKey == null) {
-            throw new CodePushInvalidUpdateException("The update could not be verified because no public key was found.");
+            throw new CodePushInvalidUpdateException("The update could not be verified because no public key was found.",
+                    CodePushInvalidUpdateException.SIGNATURE_WRONG);
         }
 
         final String signature = getSignature(folderPath);
         if (signature == null) {
-            throw new CodePushInvalidUpdateException("The update could not be verified because no signature was found.");
+            throw new CodePushInvalidUpdateException("The update could not be verified because no signature was found.",
+                    CodePushInvalidUpdateException.SIGNATURE_MISSING);
         }
 
         final Map<String, Object> claims = verifyAndDecodeJWT(signature, publicKey);
         if (claims == null) {
-            throw new CodePushInvalidUpdateException("The update could not be verified because it was not signed by a trusted party.");
+            throw new CodePushInvalidUpdateException("The update could not be verified because it was not signed by a trusted party.",
+                    CodePushInvalidUpdateException.SIGNATURE_WRONG);
         }
 
         final String contentHash = (String) claims.get("contentHash");
         if (contentHash == null) {
-            throw new CodePushInvalidUpdateException("The update could not be verified because the signature did not specify a content hash.");
+            throw new CodePushInvalidUpdateException("The update could not be verified because the signature did not specify a content hash.",
+                    CodePushInvalidUpdateException.SIGNATURE_WRONG);
         }
 
         if (!contentHash.equals(packageHash)) {
-            throw new CodePushInvalidUpdateException("The update contents failed the code signing check.");
+            throw new CodePushInvalidUpdateException("The update contents failed the code signing check.",
+                    CodePushInvalidUpdateException.SIGNATURE_WRONG);
         }
 
         CodePushUtils.log("The update contents succeeded the code signing check.");
