@@ -22,6 +22,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - A restart in the moment in which the answer to an update check arrives could crash the app. This is fixed for apps that use the `fetch` of React Native. An app with its own `fetch`, also the one that Expo 58 installs, still sends the check through that one. ([#51])
 - A good update could be blocked for ever when the library went back to the version before during the download, and the server had sent only the changed files. Now the download fails, and the next check loads the update. ([#77])
 - A refused update left its files on the disk. Now nothing stays, and what earlier versions left is removed at the next start. ([#57])
+- The phone now keeps why an update failed: `signature_missing`, `signature_wrong`, `hash_wrong` (the content is not the one that the server named, or cannot be used) or `crashed`. Each later check that finds the same update says it in the log. JavaScript still adds the line "previously rolled back". The server is not told yet. ([#71])
 
 ### Works differently now
 
@@ -242,5 +243,6 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#59]: https://github.com/updatetheapp/react-native-code-push/issues/59
 [#60]: https://github.com/updatetheapp/react-native-code-push/issues/60
 [#65]: https://github.com/updatetheapp/react-native-code-push/issues/65
+[#71]: https://github.com/updatetheapp/react-native-code-push/issues/71
 [#72]: https://github.com/updatetheapp/react-native-code-push/issues/72
 [#77]: https://github.com/updatetheapp/react-native-code-push/issues/77

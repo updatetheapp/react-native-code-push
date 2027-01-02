@@ -87,6 +87,7 @@ static NSString *const AppVersionKey = @"appVersion";
 static NSString *const BinaryBundleDateKey = @"binaryDate";
 static NSString *const PackageHashKey = @"packageHash";
 static NSString *const PackageIsPendingKey = @"isPending";
+static NSString *const RefusalReasonKey = @"refusalReason";
 
 #pragma mark - Static variables
 
@@ -876,27 +877,27 @@ static NSString *const LatestRollbackCountKey = @"count";
  */
 + (BOOL)isFailedHash:(NSString*)packageHash
 {
-    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-    NSMutableArray *failedUpdates = [preferences objectForKey:FailedUpdatesKey];
-    if (failedUpdates == nil || packageHash == nil) {
-        return NO;
-    } else {
-        for (NSDictionary *failedPackage in failedUpdates)
-        {
-            // Type check is needed for backwards compatibility, where we used to just store
-            // the failed package hash instead of the metadata. This only impacts "dev"
-            // scenarios, since in production we clear out old information whenever a new
-            // binary is applied.
-            if ([failedPackage isKindOfClass:[NSDictionary class]]) {
-                NSString *failedPackageHash = [failedPackage objectForKey:PackageHashKey];
-                if ([packageHash isEqualToString:failedPackageHash]) {
-                    return YES;
-                }
-            }
-        }
+    return [self failedUpdateWithHash:packageHash] != nil;
+}
 
-        return NO;
++ (NSDictionary *)failedUpdateWithHash:(NSString *)packageHash
+{
+    for (NSDictionary *failedPackage in [[NSUserDefaults standardUserDefaults] arrayForKey:FailedUpdatesKey]) {
+        // Type check is needed for backwards compatibility, where we used to just store
+        // the failed package hash instead of the metadata. This only impacts "dev"
+        // scenarios, since in production we clear out old information whenever a new
+        // binary is applied.
+        if ([failedPackage isKindOfClass:[NSDictionary class]] && packageHash && [packageHash isEqualToString:failedPackage[PackageHashKey]]) {
+            return failedPackage;
+        }
     }
+    return nil;
+}
+
+// Versions of the library before 9.1.0 wrote no reason.
++ (NSString *)refusalReasonOfFailedUpdate:(NSDictionary *)failedUpdate
+{
+    return failedUpdate[RefusalReasonKey] ?: CodePushRefusalCrashed;
 }
 
 /*
@@ -980,26 +981,31 @@ static NSString *const LatestRollbackCountKey = @"count";
  */
 + (void)saveFailedUpdate:(NSDictionary *)failedPackage
 {
-    if (![failedPackage[PackageHashKey] isKindOfClass:[NSString class]]) {
+    [self saveFailedUpdate:failedPackage refusalReason:CodePushRefusalCrashed];
+}
+
+/*
+ * An update can be refused and, after a second try, crash. The last end counts.
+ */
++ (void)saveFailedUpdate:(NSDictionary *)failedPackage
+           refusalReason:(NSString *)refusalReason
+{
+    NSString *packageHash = failedPackage[PackageHashKey];
+    if (![packageHash isKindOfClass:[NSString class]]) {
         // The list is searched by hash, so there is nothing to remember. NSNull would stop the app here.
         return;
     }
 
-    if ([[self class] isFailedHash:[failedPackage objectForKey:PackageHashKey]]) {
-        return;
-    }
-    
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-    NSMutableArray *failedUpdates = [preferences objectForKey:FailedUpdatesKey];
-    if (failedUpdates == nil) {
-        failedUpdates = [[NSMutableArray alloc] init];
-    } else {
-        // The NSUserDefaults sytem always returns immutable
-        // objects, regardless if you stored something mutable.
-        failedUpdates = [failedUpdates mutableCopy];
+    NSMutableArray *failedUpdates = [NSMutableArray arrayWithArray:[preferences arrayForKey:FailedUpdatesKey]];
+    NSDictionary *oldEntry = [self failedUpdateWithHash:packageHash];
+    if (oldEntry) {
+        [failedUpdates removeObject:oldEntry];
     }
 
-    [failedUpdates addObject:[CodePushPackage removeNullFields:failedPackage]];
+    NSMutableDictionary *entry = [[CodePushPackage removeNullFields:failedPackage] mutableCopy];
+    entry[RefusalReasonKey] = refusalReason;
+    [failedUpdates addObject:entry];
     [preferences setObject:failedUpdates forKey:FailedUpdatesKey];
     [preferences synchronize];
 }
@@ -1224,7 +1230,7 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
         // The download failed
         failCallback:^(NSError *err) {
             if ([CodePushErrorUtils isCodePushError:err]) {
-                [CodePush saveFailedUpdate:mutableUpdatePackage];
+                [CodePush saveFailedUpdate:mutableUpdatePackage refusalReason:[CodePushErrorUtils refusalReasonOfError:err]];
             }
             reject([NSString stringWithFormat: @"%lu", (long)err.code], err.localizedDescription, err);
         }];
@@ -1433,8 +1439,30 @@ RCT_EXPORT_METHOD(isFailedUpdate:(NSString *)packageHash
                          resolve:(RCTPromiseResolveBlock)resolve
                           reject:(RCTPromiseRejectBlock)reject)
 {
-    BOOL isFailedHash = [[self class] isFailedHash:packageHash];
-    resolve(@(isFailedHash));
+    NSDictionary *failedUpdate = [[self class] failedUpdateWithHash:packageHash];
+    if (failedUpdate) {
+        // JavaScript only says that the update was rolled back before, and that is not true for a refused one.
+        NSDictionary *explanations = @{
+            CodePushRefusalNoSignature: @"it was refused, because it has no signature and this app has a public key",
+            CodePushRefusalWrongSignature: @"it was refused, because its signature does not fit the public key of this app",
+            CodePushRefusalWrongHash: @"it was refused, because its content is not the one that the server named or cannot be used",
+            CodePushRefusalCrashed: @"it was rolled back, because it ended before it reported ready" };
+        NSString *refusalReason = [[self class] refusalReasonOfFailedUpdate:failedUpdate];
+        CPLog(@"The update %@ failed before: %@.", failedUpdate[@"label"] ?: packageHash, explanations[refusalReason] ?: refusalReason);
+    }
+    resolve(@(failedUpdate != nil));
+}
+
+/*
+ * Why an update is on the list of failed updates, see CodePushRefusal... in CodePush.h. It is null for an update that
+ * is not on the list. JavaScript of an earlier version does not call this.
+ */
+RCT_EXPORT_METHOD(getUpdateRefusalReason:(NSString *)packageHash
+                                 resolve:(RCTPromiseResolveBlock)resolve
+                                  reject:(RCTPromiseRejectBlock)reject)
+{
+    NSDictionary *failedUpdate = [[self class] failedUpdateWithHash:packageHash];
+    resolve(failedUpdate ? [[self class] refusalReasonOfFailedUpdate:failedUpdate] : nil);
 }
 
 RCT_EXPORT_METHOD(setLatestRollbackInfo:(NSString *)packageHash

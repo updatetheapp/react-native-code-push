@@ -633,3 +633,82 @@ TEST(nothingIsRemovedWhenTheStatusFileCannotBeRead)
     [NSFileManager.defaultManager setAttributes:@{ NSFilePosixPermissions: @0644 } ofItemAtPath:file(@"codepush.json") error:nil];
     CHECK([runningBundle() isEqualToString:@"first"], @"Runs %@", runningBundle());
 }
+
+#pragma mark - Why an update was refused
+
+static NSString *refusalReason(NSString *hash)
+{
+    __block NSString *reason = @"the method did not answer";
+    call(^{ [module getUpdateRefusalReason:hash resolve:^(id result) { reason = result; } reject:ignoreError]; });
+    return reason;
+}
+
+static void checkReason(NSString *reason, NSData *body, NSString *hash)
+{
+    checkRefused(reason, body, hash);
+    CHECK([refusalReason(hash) isEqualToString:reason], @"%@ instead of %@", refusalReason(hash), reason);
+}
+
+TEST(phoneKeepsTheReasonOfARefusalWithAKey)
+{
+    begin(YES);
+    Files *content = update(@"new");
+    checkReason(@"signature_missing", zip(content), hashOf(content));
+    checkReason(@"signature_missing", utf8(@"new"), OtherHash);
+    checkReason(@"signature_wrong", zip(sign(content, newKey())), hashOf(content));
+    checkReason(@"signature_wrong", zip(with(content, @{ Signature: @"rubbish" })), hashOf(content));
+    checkReason(@"hash_wrong", zip(sign(content, ourKey())), OtherHash);
+    checkReason(@"hash_wrong", zipWithLinks(@[@[@"CodePush/link", @"/"]], sign(content, ourKey())), hashOf(content));
+}
+
+TEST(phoneKeepsTheReasonOfARefusalWithoutAKey)
+{
+    begin(NO);
+    setOption(@YES);
+    checkReason(@"hash_wrong", zip(update(@"new")), OtherHash);
+    checkReason(@"hash_wrong", utf8(@"new"), OtherHash);
+    checkReason(@"hash_wrong", zip(@{ @"readme": @"x" }), OtherHash);
+    checkReason(@"hash_wrong", zip(diff(update(@"new"), @"[]")), OtherHash);
+}
+
+TEST(reasonIsInTheLogOfTheNextStart)
+{
+    NSString *hash = hashOf(update(@"new"));
+    if (launchNumber() == 0) {
+        begin(YES);
+        checkRefused(@"unsigned", zip(update(@"new")), hash);
+        launchAgain(UIApplicationStateActive);
+    }
+    __block id isFailed;
+    NSString *log = logOf(^{ call(^{ [module isFailedUpdate:hash resolve:^(id result) { isFailed = result; } reject:ignoreError]; }); });
+    CHECK([isFailed isEqual:@YES], @"The answer for JavaScript is %@", isFailed);
+    CHECK([log containsString:@"refused"] && [log containsString:@"no signature"], @"Log: %@", log);
+}
+
+// The same list has the updates that were rolled back.
+TEST(updateThatWasRolledBackCrashed)
+{
+    begin(NO);
+    [CodePush saveFailedUpdate:with(package(@"update"), @{ @"refusalReason": @"from the server" })];
+    CHECK([CodePush isFailedHash:@"update"] && [refusalReason(@"update") isEqualToString:@"crashed"], @"Reason: %@", refusalReason(@"update"));
+    NSString *log = logOf(^{ call(^{ [module isFailedUpdate:@"update" resolve:ignoreResult reject:ignoreError]; }); });
+    CHECK([log containsString:@"rolled back"] && ![log containsString:@"refused"], @"Log: %@", log);
+    // An entry of an earlier version.
+    [NSUserDefaults.standardUserDefaults setObject:@[package(@"old")] forKey:@"CODE_PUSH_FAILED_UPDATES"];
+    CHECK([refusalReason(@"old") isEqualToString:@"crashed"], @"Reason of the old entry: %@", refusalReason(@"old"));
+    CHECK(!refusalReason(@"unknown") && !refusalReason(nil), @"There is a reason for an update that did not fail");
+}
+
+// An update can be loaded again, see rollbackRetryOptions in JavaScript. The last end counts.
+TEST(lastReasonCounts)
+{
+    begin(NO);
+    setOption(@YES);
+    [CodePush saveFailedUpdate:package(OtherHash)];
+    serverChunks = @[utf8(@"new")];
+    CHECK(download(OtherHash, NO), @"Accepted");
+    CHECK([refusalReason(OtherHash) isEqualToString:@"hash_wrong"], @"After the refusal: %@", refusalReason(OtherHash));
+    [CodePush saveFailedUpdate:package(OtherHash)];
+    CHECK([refusalReason(OtherHash) isEqualToString:@"crashed"], @"After the rollback: %@", refusalReason(OtherHash));
+    CHECK([NSUserDefaults.standardUserDefaults arrayForKey:@"CODE_PUSH_FAILED_UPDATES"].count == 1, @"It is on the list twice");
+}
