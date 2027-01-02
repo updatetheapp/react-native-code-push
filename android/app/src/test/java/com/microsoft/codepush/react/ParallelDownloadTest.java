@@ -408,6 +408,33 @@ public class ParallelDownloadTest {
         assertFalse("clearUpdates() did not wait for the move", isDeletedInBetween);
     }
 
+    // A download that still has its marker takes a missing file for a wrong update.
+    @Test
+    public void clearUpdatesRemovesTheMarkersOfAllDownloadsBeforeAnyFile() throws Exception {
+        List<File> workingFolders = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            workingFolders.add(workingFolderWithFiles("working" + i, 100));
+        }
+        Future<?> clear = pool.submit(() -> manager.clearUpdates());
+
+        // A marker never comes back. So one that is there after the first file is gone was deleted too late.
+        waitUntil(() -> {
+            for (File folder : workingFolders) {
+                if (countFiles(new File(folder, "update")) < 100) {
+                    return true;
+                }
+            }
+            return false;
+        });
+        int markers = 0;
+        for (File folder : workingFolders) {
+            markers += new File(folder, "in-use").exists() ? 1 : 0;
+        }
+        clear.get(20, TimeUnit.SECONDS);
+
+        assertEquals(0, markers);
+    }
+
     private File workingFolderWithFiles(String name, int count) throws IOException {
         File folder = new File(files.getRoot(), "CodePush/unzipped/" + name);
         assertTrue(new File(folder, "update").mkdirs());
