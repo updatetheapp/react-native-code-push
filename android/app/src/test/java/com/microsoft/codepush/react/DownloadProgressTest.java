@@ -63,12 +63,13 @@ public class DownloadProgressTest {
     private void download(boolean reloadBeforeTheEnd) {
         app.manager = new CodePushUpdateManager(files.getRoot().getPath()) {
             @Override
-            public void downloadPackage(JSONObject updatePackage, String expectedBundleFileName,
-                                        DownloadProgressCallback progressCallback, String stringPublicKey) {
+            public String downloadPackage(JSONObject updatePackage, String expectedBundleFileName,
+                                          DownloadProgressCallback progressCallback, String stringPublicKey) {
                 if (reloadBeforeTheEnd) {
                     app.module.invalidate();
                 }
                 progressCallback.call(new DownloadProgress(10, 10));
+                return null;
             }
         };
         app.createModule();

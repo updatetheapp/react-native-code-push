@@ -57,8 +57,8 @@ public class SignatureCheckTest {
     /** Runs when the public key is read, which is in the middle of the check. See the Base64 class of the tests. */
     public static Runnable duringTheCheck = () -> { };
 
-    private static KeyPair ours;
-    private static KeyPair foreign;
+    static KeyPair ours;
+    static KeyPair foreign;
 
     @Rule
     public final TemporaryFolder files = new TemporaryFolder();
@@ -730,7 +730,7 @@ public class SignatureCheckTest {
         return content;
     }
 
-    private static Map<String, String> sign(Map<String, String> content, String hash, KeyPair key) throws Exception {
+    static Map<String, String> sign(Map<String, String> content, String hash, KeyPair key) throws Exception {
         return withSignature(content, jwt(RS256, claims(hash), key, "SHA256withRSA"));
     }
 
@@ -762,7 +762,7 @@ public class SignatureCheckTest {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
-    private static String publicKey() {
+    static String publicKey() {
         return pem(ours.getPublic().getEncoded());
     }
 
@@ -773,7 +773,7 @@ public class SignatureCheckTest {
     }
 
     /** The hash as the CLI builds it. */
-    private static String hashOf(Map<String, String> content) throws Exception {
+    static String hashOf(Map<String, String> content) throws Exception {
         List<String> manifest = new ArrayList<>();
         for (Map.Entry<String, String> file : content.entrySet()) {
             if (!file.getKey().equals(SIGNATURE)) {

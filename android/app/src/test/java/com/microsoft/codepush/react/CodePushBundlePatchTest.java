@@ -206,6 +206,18 @@ public class CodePushBundlePatchTest {
         assertFalse(record().exists());
     }
 
+    // Two downloads can run at the same time. Without its record a broken patch would be tried again.
+    @Test
+    public void aSuccessKeepsTheRecordOfAnotherUpdate() throws Exception {
+        CodePushBundlePatch patch = start(entry(1, "installed", "a"));
+        findAgain("next").startTry(60_000);
+
+        patch.succeeded();
+
+        assertEquals("applied", patch.getResult());
+        assertNothingToTry("interrupted", findAgain("next"));
+    }
+
     @Test
     public void theResultSaysWhereAnExceptionCameFrom() throws Exception {
         IOException problem = new IOException();

@@ -49,6 +49,10 @@ public class CodePushUpdateManager {
 
     // Not private, so that a test does not wait a minute.
     int mDownloadTimeoutMillis = CodePushConstants.DOWNLOAD_TIMEOUT_MILLIS;
+    long mMaxPatchMillis = CodePushBundlePatch.MAX_TRY_MILLIS;
+
+    // Null when nobody can read it. Then no patch fits it.
+    private CodePushBundlePatch.BinaryBundle mBinaryBundle = null;
 
     public CodePushUpdateManager(String documentsDirectory) {
         mDocumentsDirectory = documentsDirectory;
@@ -203,6 +207,10 @@ public class CodePushUpdateManager {
         }
     }
 
+    void setBinaryBundle(CodePushBundlePatch.BinaryBundle binaryBundle) {
+        mBinaryBundle = binaryBundle;
+    }
+
     void setVerifyUpdateHash(boolean verifyUpdateHash) {
         mVerifyUpdateHash = verifyUpdateHash;
     }
@@ -227,14 +235,16 @@ public class CodePushUpdateManager {
         return packageHash instanceof String
                 && !((String) packageHash).contains("/")
                 && !((String) packageHash).contains("\0")
-                // FileUtils.writeStringToFile writes the status file under the name with ".new" first.
+                // FileUtils.writeStringToFile writes a file under the name with ".new" first.
                 && !Arrays.asList("", ".", "..", CodePushConstants.STATUS_FILE, CodePushConstants.STATUS_FILE + ".new",
+                        CodePushBundlePatch.TRIED_FILE_NAME, CodePushBundlePatch.TRIED_FILE_NAME + ".new",
                         CodePushConstants.DOWNLOAD_FILE_NAME, CodePushConstants.UNZIPPED_FOLDER_NAME).contains(packageHash);
     }
 
-    public void downloadPackage(JSONObject updatePackage, String expectedBundleFileName,
-                                DownloadProgressCallback progressCallback,
-                                String stringPublicKey) throws IOException {
+    /** Returns the result of the patch of the bundle, or null when the server sent none. */
+    public String downloadPackage(JSONObject updatePackage, String expectedBundleFileName,
+                                  DownloadProgressCallback progressCallback,
+                                  String stringPublicKey) throws IOException {
         // The hash comes from the server and names the folder, so it must not lead into another update.
         String newUpdateHash = updatePackage.optString(CodePushConstants.PACKAGE_HASH_KEY, "");
         if (stringPublicKey != null && !CodePushUpdateUtils.isContentHash(newUpdateHash)) {
@@ -248,11 +258,49 @@ public class CodePushUpdateManager {
             throw new CodePushUnknownException("The update has no usable packageHash: " + packageHash);
         }
 
+        // Out of the package first, because that one is saved with the update.
+        Object patches = updatePackage.remove(CodePushBundlePatch.PATCHES_KEY);
+        CodePushBundlePatch patch = patches == null ? null : findPatch(patches, newUpdateHash, expectedBundleFileName);
+        if (patch != null && patch.url != null) {
+            try {
+                downloadInWorkingFolder(updatePackage, expectedBundleFileName, progressCallback, stringPublicKey, patch);
+                patch.succeeded();
+                return patch.getResult();
+            } catch (IOException | RuntimeException | VirtualMachineError e) {
+                // Also when the update was refused. Only the full update can say that the update itself is wrong.
+                patch.failed(e);
+                // Of the patch. The full update can be a bundle without a folder.
+                updatePackage.remove(CodePushConstants.RELATIVE_BUNDLE_PATH_KEY);
+            }
+        }
+        downloadInWorkingFolder(updatePackage, expectedBundleFileName, progressCallback, stringPublicKey, null);
+        return patch == null ? null : patch.getResult();
+    }
+
+    private CodePushBundlePatch findPatch(Object patches, String updateHash, String bundleFileName) {
+        String currentBundle = null;
+        try {
+            currentBundle = getCurrentPackageBundlePath(bundleFileName);
+        } catch (RuntimeException e) {
+            // The full update does not need the installed one.
+            CodePushUtils.log(e);
+        }
+        return CodePushBundlePatch.find(patches, updateHash, getCodePushPath(),
+                currentBundle == null ? null : new File(currentBundle), mBinaryBundle);
+    }
+
+    // With a patch the update comes from the address of the patch.
+    private void downloadInWorkingFolder(JSONObject updatePackage, String expectedBundleFileName,
+                                         DownloadProgressCallback progressCallback,
+                                         String stringPublicKey, CodePushBundlePatch patch) throws IOException {
         File workingFolder = createWorkingFolder();
         try {
             new File(workingFolder, IN_USE_FILE_NAME).createNewFile();
-            downloadAndCheckPackage(updatePackage, expectedBundleFileName, progressCallback, stringPublicKey, workingFolder);
-        } catch (IOException | RuntimeException e) {
+            if (patch != null) {
+                patch.startTry(mMaxPatchMillis);
+            }
+            downloadAndCheckPackage(updatePackage, expectedBundleFileName, progressCallback, stringPublicKey, workingFolder, patch);
+        } catch (IOException | RuntimeException | VirtualMachineError e) {
             boolean isFolderRemoved = !new File(workingFolder, IN_USE_FILE_NAME).exists();
             // Nothing of an update that was not verified may stay on the disk.
             deleteWorkingFolder(workingFolder);
@@ -374,13 +422,14 @@ public class CodePushUpdateManager {
 
     private void downloadAndCheckPackage(JSONObject updatePackage, String expectedBundleFileName,
                                          DownloadProgressCallback progressCallback,
-                                         String stringPublicKey, File workingFolder) throws IOException {
+                                         String stringPublicKey, File workingFolder,
+                                         CodePushBundlePatch patch) throws IOException {
         String newUpdateHash = updatePackage.optString(CodePushConstants.PACKAGE_HASH_KEY);
         // The update is built here. It gets its own folder only when it is complete and checked.
         String newUpdateFolderPath = new File(workingFolder, "update").getPath();
         String newUpdateMetadataPath = CodePushUtils.appendPathComponent(newUpdateFolderPath, CodePushConstants.PACKAGE_FILE_NAME);
 
-        String downloadUrlString = updatePackage.optString(CodePushConstants.DOWNLOAD_URL_KEY, null);
+        String downloadUrlString = patch != null ? patch.url : updatePackage.optString(CodePushConstants.DOWNLOAD_URL_KEY, null);
         HttpURLConnection connection = null;
         BufferedInputStream bin = null;
         FileOutputStream fos = null;
@@ -388,6 +437,8 @@ public class CodePushUpdateManager {
         File downloadFile = null;
         boolean isZip = false;
         boolean isLengthUnknown = false;
+        // An app can take the completed event for the end of the download, but after a patch the full update can follow.
+        DownloadProgress heldBackProgress = null;
 
         // Download the file while checking if it is a zip and notifying client of progress.
         try {
@@ -425,6 +476,9 @@ public class CodePushUpdateManager {
 
             int numBytesRead = 0;
             while ((numBytesRead = bin.read(data, 0, CodePushConstants.DOWNLOAD_BUFFER_SIZE)) >= 0) {
+                if (patch != null) {
+                    patch.checkTime();
+                }
                 if (receivedBytes < 4) {
                     for (int i = 0; i < numBytesRead; i++) {
                         int headerOffset = (int) (receivedBytes) + i;
@@ -438,7 +492,12 @@ public class CodePushUpdateManager {
 
                 receivedBytes += numBytesRead;
                 bout.write(data, 0, numBytesRead);
-                progressCallback.call(new DownloadProgress(totalBytes, receivedBytes));
+                DownloadProgress progress = new DownloadProgress(totalBytes, receivedBytes);
+                if (patch != null && progress.isCompleted()) {
+                    heldBackProgress = progress;
+                } else {
+                    progressCallback.call(progress);
+                }
             }
 
             // The length is -1 when the server or a proxy does not send it.
@@ -470,6 +529,10 @@ public class CodePushUpdateManager {
             throw new IOException("Received a web page and not an update from " + withoutParameters(downloadUrlString));
         }
 
+        if (patch != null && !isZip) {
+            throw new IOException("Received no zip file from " + withoutParameters(downloadUrlString));
+        }
+
         if (isZip) {
             // Unzip the downloaded file and then delete the zip
             String unzippedFolderPath = new File(workingFolder, "content").getPath();
@@ -484,6 +547,10 @@ public class CodePushUpdateManager {
                 throw e;
             }
             FileUtils.deleteFileOrFolderSilently(downloadFile);
+
+            if (patch != null) {
+                patch.apply(new File(unzippedFolderPath), workingFolder, expectedBundleFileName);
+            }
 
             // Merge contents with current update based on the manifest
             String diffManifestFilePath = CodePushUtils.appendPathComponent(unzippedFolderPath,
@@ -555,7 +622,8 @@ public class CodePushUpdateManager {
                         );
                         CodePushUpdateUtils.verifyFolderHash(newUpdateFolderPath, newUpdateHash);
                     } else {
-                        if (isDiffUpdate) {
+                        // A server that makes patches knows the hash of the content. The full update is still there.
+                        if (isDiffUpdate || patch != null) {
                             CodePushUpdateUtils.verifyFolderHash(newUpdateFolderPath, newUpdateHash);
                         } else {
                             checkHashOfFullUpdate(() -> CodePushUpdateUtils.verifyFolderHash(newUpdateFolderPath, newUpdateHash));
@@ -580,6 +648,10 @@ public class CodePushUpdateManager {
         CodePushUtils.writeJsonToFile(updatePackage, newUpdateMetadataPath);
 
         replaceUpdateFolder(workingFolder, getPackageFolderPath(newUpdateHash));
+
+        if (heldBackProgress != null) {
+            progressCallback.call(heldBackProgress);
+        }
     }
 
     public void installPackage(JSONObject updatePackage, boolean removePendingUpdate) {

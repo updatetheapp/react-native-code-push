@@ -3,8 +3,10 @@ package com.microsoft.codepush.react;
 import com.facebook.react.bridge.JavaOnlyMap;
 import com.facebook.react.common.LifecycleState;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 
 // The library in one process of an app of version 1.0.0. startAgain() stands for the next process.
@@ -19,6 +21,10 @@ class RunningApp {
     int restarts = 0;
     // False as long as nobody unlocked the phone since it started.
     boolean isStorageUnlocked = true;
+    String publicKey = null;
+    // Without a start of the bundle the library does not know the name.
+    String bundleName = null;
+    int binaryBundleReads = 0;
 
     RunningApp(File files) {
         this.files = files;
@@ -51,6 +57,22 @@ class RunningApp {
 
             boolean isStorageUnlocked() {
                 return isStorageUnlocked;
+            }
+
+            @Override
+            public String getPublicKey() {
+                return publicKey;
+            }
+
+            @Override
+            public String getAssetsBundleFileName() {
+                return bundleName != null ? bundleName : super.getAssetsBundleFileName();
+            }
+
+            @Override
+            InputStream openBinaryBundle() throws IOException {
+                binaryBundleReads++;
+                return new ByteArrayInputStream("binary".getBytes());
             }
         };
         restarts = 0;

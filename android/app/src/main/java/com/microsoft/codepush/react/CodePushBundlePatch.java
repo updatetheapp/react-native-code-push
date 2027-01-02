@@ -266,7 +266,15 @@ class CodePushBundlePatch {
     /** After all checks of the update. */
     void succeeded() {
         mResult = APPLIED;
-        mTriedFile.delete();
+        try {
+            // Another download can have written its own record in the meantime.
+            if (resultOfEarlierTry(mTriedFile, mUpdateHash) != null) {
+                mTriedFile.delete();
+            }
+        } catch (IOException e) {
+            // The update is complete. At worst its next download takes the full update.
+            CodePushUtils.log(e);
+        }
     }
 
     /** The full update follows. */

@@ -120,7 +120,7 @@ public class NativeModuleErrorsTest {
         }
 
         @Override
-        public void downloadPackage(JSONObject updatePackage, String expectedBundleFileName,
+        public String downloadPackage(JSONObject updatePackage, String expectedBundleFileName,
                                     DownloadProgressCallback progressCallback, String stringPublicKey) {
             throw unexpected;
         }
