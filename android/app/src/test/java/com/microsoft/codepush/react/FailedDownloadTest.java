@@ -29,6 +29,7 @@ import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -42,6 +43,8 @@ public class FailedDownloadTest {
 
     private ServerSocket server;
     private volatile byte[] answer;
+    // Runs when the server has the request, before it answers.
+    private volatile Runnable duringTheDownload = () -> { };
     private RunningApp app;
 
     // Not an exception, so that no code of the library handles it.
@@ -174,6 +177,92 @@ public class FailedDownloadTest {
         assertEquals(expected, found);
         assertEquals(hash, app.manager.getPackage(hash).optString("packageHash"));
         assertNoLeftovers();
+    }
+
+    // The server sends the files that changed since update "two". They do not fit to another version.
+    @Test
+    public void changedFilesAreNotBlockedWhenAnotherUpdateIsInstalledInBetween() throws Exception {
+        assertChangedFilesAreNotBlocked(this::installUpdateThree);
+    }
+
+    @Test
+    public void changedFilesAreNotBlockedAfterARollbackInBetween() throws Exception {
+        assertChangedFilesAreNotBlocked(() -> app.manager.rollbackPackage("two"));
+    }
+
+    @Test
+    public void changedFilesAreNotBlockedAfterClearUpdatesInBetween() throws Exception {
+        assertChangedFilesAreNotBlocked(() -> app.codePush.clearUpdates());
+    }
+
+    // A rollback deletes the files first and then writes which update is the current one.
+    @Test
+    public void changedFilesAreNotBlockedInTheMiddleOfARollback() throws Exception {
+        Thread downloading = Thread.currentThread();
+        CountDownLatch areFilesDeleted = new CountDownLatch(1);
+        Thread rollback = new Thread(() -> {
+            synchronized (CodePushUpdateManager.sInstallLock) {
+                FileUtils.deleteDirectoryAtPath(new File(files.getRoot(), "CodePush/two").getPath());
+                areFilesDeleted.countDown();
+                long end = System.currentTimeMillis() + 1000;
+                while (downloading.getState() != Thread.State.BLOCKED && System.currentTimeMillis() < end) {
+                    Thread.yield();
+                }
+                app.manager.rollbackPackage("two");
+            }
+        });
+
+        assertChangedFilesAreNotBlocked(() -> {
+            rollback.start();
+            try {
+                areFilesDeleted.await();
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        rollback.join();
+    }
+
+    private void assertChangedFilesAreNotBlocked(Runnable change) throws Exception {
+        app.write("CodePush/two/image.png", "image");
+        String hash = hashOf("new", "image");
+        answer = ok(zip(BUNDLE, "new", "hotcodepush.json", "{\"deletedFiles\":[]}"));
+        duringTheDownload = change;
+
+        Throwable error = download(hash).error;
+
+        assertNotNull(error);
+        assertFalse(error.toString(), error instanceof CodePushInvalidUpdateException);
+        assertFalse(app.settings.isFailedHash(hash));
+        assertFalse(new File(files.getRoot(), "CodePush/" + hash).exists());
+        assertNoLeftovers();
+
+        // The next check. The server knows the version that is installed now, and sends all files.
+        duringTheDownload = () -> { };
+        answer = ok(zip(BUNDLE, "new", "image.png", "image"));
+        assertNull(download(hash).error);
+        assertEquals("image", read(hash + "/image.png"));
+    }
+
+    @Test
+    public void aFullUpdateInstallsAlsoWhenAnotherOneIsInstalledInBetween() throws Exception {
+        String hash = hashOf("new", "image");
+        answer = ok(zip(BUNDLE, "new", "image.png", "image"));
+        duringTheDownload = this::installUpdateThree;
+
+        assertNull(download(hash).error);
+
+        assertEquals("three", app.manager.getCurrentPackageHash());
+        assertEquals("image", read(hash + "/image.png"));
+    }
+
+    private void installUpdateThree() {
+        try {
+            app.download("three");
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+        app.install("three", CodePushInstallMode.ON_NEXT_RESTART, 0);
     }
 
     // A fault of the server or of the release. The same manifest would come again with each check.
@@ -400,6 +489,7 @@ public class FailedDownloadTest {
         while (true) {
             try (Socket socket = server.accept()) {
                 socket.getInputStream().read(new byte[4096]);
+                duringTheDownload.run();
                 socket.getOutputStream().write(answer);
             } catch (IOException e) {
                 // The test ended.

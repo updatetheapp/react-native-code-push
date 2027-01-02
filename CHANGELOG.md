@@ -18,6 +18,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - `clearUpdates()` in the moment in which a download ends could leave half of the update, and the app could install it. Now one of the two waits for the other.
 - An update with only the changed files was downloaded again at each check when its `hotcodepush.json` had JSON of the wrong type, for example a list instead of an object, or a number in the list of deleted files. Now it counts as a failed update and is downloaded once, as on iOS. Without the field `deletedFiles` it is installed. A file that is no JSON stays a failed download, and the next check tries again.
 - After a reload without this library, an update that still waited for a restart was reported as installed. Now only the update that runs is reported. ([#44])
+- A good update was blocked when the server sent only the changed files and the installed version changed during the download, for example after a rollback. The files were put on top of the wrong version. Now this is a failed download, and the next check tries again. ([#98])
 
 ### Fixed on iOS
 
@@ -288,3 +289,4 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#88]: https://github.com/updatetheapp/react-native-code-push/issues/88
 [#89]: https://github.com/updatetheapp/react-native-code-push/issues/89
 [#96]: https://github.com/updatetheapp/react-native-code-push/issues/96
+[#98]: https://github.com/updatetheapp/react-native-code-push/issues/98
