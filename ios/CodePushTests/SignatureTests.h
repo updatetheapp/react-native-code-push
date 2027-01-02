@@ -344,6 +344,20 @@ TEST(updateWithoutAValidSignatureIsRefused)
     })), hashOf(content));
 }
 
+// The CLI signs with RS256 only.
+TEST(anotherAlgorithmIsRefusedAlsoWithTheRightKey)
+{
+    begin(YES);
+    Files *content = update(@"new");
+    for (NSArray *names in @[@[@"RS512", @"RS512"], @[@"RS256", @"RS512"], @[@"RS512", @"RS256"], @[@"none", @"RS256"]]) {
+        SecKeyAlgorithm used = [names[1] isEqual:@"RS512"] ? kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA512 : kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA256;
+        Files *signedContent = signWith(content, names[0], ^(NSData *text) {
+            return (NSData *)CFBridgingRelease(SecKeyCreateSignature((__bridge SecKeyRef)ourKey(), used, (__bridge CFDataRef)text, NULL));
+        });
+        checkRefused([names componentsJoinedByString:@" in the header, signed with "], zip(signedContent), hashOf(content));
+    }
+}
+
 TEST(changedUpdateIsRefused)
 {
     begin(YES);
