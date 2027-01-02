@@ -5,7 +5,9 @@ const packageJson = require("./package.json");
 const SDK_VERSION = "4.2.3";
 
 // On Android fetch has no limit of its own. A dead connection would keep sync() busy until the process ends.
-const REQUEST_TIMEOUT_MILLIS = 60 * 1000;
+// One limit for each try. Only the update check has a second one, because the server can count a report twice.
+const REPORT_LIMITS_MILLIS = [60 * 1000];
+const CHECK_LIMITS_MILLIS = [15 * 1000, 15 * 1000];
 
 module.exports = {
   async request(verb, url, requestBody, callback) {
@@ -26,8 +28,7 @@ module.exports = {
       requestBody = JSON.stringify(requestBody);
     }
 
-    const abortController = createAbortController();
-    const send = async () => {
+    const send = async (abortController) => {
       if (Platform.OS === "ios" && getHttpMethodName(verb) === "GET" && isFetchOfReactNative()) {
         return await getText(url, headers, abortController);
       }
@@ -42,24 +43,56 @@ module.exports = {
       return { statusCode: response.status, body: needsBody(verb) ? await response.text() : "" };
     };
 
-    let timeout;
-    // Not only the signal, because an app can have its own fetch that ignores it.
-    const timeLimit = new Promise((resolve, reject) => {
-      timeout = setTimeout(() => {
-        reject(new Error(`The server did not answer within ${REQUEST_TIMEOUT_MILLIS / 1000} seconds.`));
-        abortController && abortController.abort();
-      }, REQUEST_TIMEOUT_MILLIS);
-    });
-
     try {
-      callback(null, await Promise.race([send(), timeLimit]));
+      callback(null, await sendInTime(send, getHttpMethodName(verb) === "GET" ? CHECK_LIMITS_MILLIS : REPORT_LIMITS_MILLIS));
     } catch (err) {
       callback(err);
-    } finally {
-      clearTimeout(timeout);
     }
   }
 };
+
+// Starts the next try when the time of the last one is over. The earlier one stays open until there is an answer or
+// no time left: the server can be slow and not dead, and while it is open the next try does not get its connection.
+function sendInTime(send, limits) {
+  return new Promise((resolve, reject) => {
+    const running = new Set();
+    let timeout;
+    let isOver = false;
+
+    const end = (settle, result) => {
+      if (isOver) return;
+      isOver = true;
+      clearTimeout(timeout);
+      settle(result);
+      running.forEach(({ abortController }) => abortController && abortController.abort());
+    };
+
+    const startTry = (number) => {
+      const attempt = { abortController: createAbortController() };
+      running.add(attempt);
+      send(attempt.abortController).then((answer) => {
+        running.delete(attempt);
+        end(resolve, answer);
+      }, (error) => {
+        running.delete(attempt);
+        running.size === 0 && end(reject, error);
+      });
+
+      // Not only the signal, because an app can have its own fetch that ignores it.
+      timeout = setTimeout(() => {
+        const isLast = number === limits.length;
+        if (isLast) {
+          const seconds = limits.slice(0, number).reduce((sum, limit) => sum + limit, 0) / 1000;
+          end(reject, new Error(`The server did not answer within ${seconds} seconds.`));
+        } else {
+          startTry(number + 1);
+        }
+      }, limits[number - 1]);
+    };
+
+    startTry(1);
+  });
+}
 
 // React Native takes its fetch from whatwg-fetch, which marks it. An app can have its own fetch, for example with
 // its own certificates, and then the update check must go through that one.
