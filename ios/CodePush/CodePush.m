@@ -101,6 +101,9 @@ static BOOL testConfigurationFlag = NO;
 static BOOL isAppLaunch = YES;
 static BOOL pendingUpdateStartIsRegistered = NO;
 
+// How many reloads there were when a module took its start, to tell a second host from a reload.
+static NSUInteger numberOfReloadsAtStart = NSNotFound;
+
 // Whether React Native has shown content since the bundle was chosen the last time.
 static BOOL contentDidAppear = NO;
 
@@ -595,7 +598,13 @@ static NSString *const LatestRollbackCountKey = @"count";
     // The bundle of the store also runs when the files of the update cannot be read now. Then the update does not start.
     if (pendingUpdate && !isRunningBinaryVersion) {
         _isFirstRunAfterUpdate = YES;
-        if (!pendingUpdateStartIsRegistered) {
+        // Without a reload since the last module, this one belongs to a second React Native host. The update did not
+        // start again and did not crash.
+        BOOL isSecondHost = [pendingUpdate[PendingUpdateIsLoadingKey] boolValue] && numberOfReloadsAtStart == numberOfReloads;
+        if (isSecondHost) {
+            CPLog(@"A second React Native instance started before the update called notifyAppReady. If the app should have only one, remove the RCTBridge that is left in its AppDelegate.");
+        }
+        if (!pendingUpdateStartIsRegistered && !isSecondHost) {
             if ([CodePush registerStartOfPendingUpdate]) {
                 [self undoStartIfAnotherUpdateRuns:pendingUpdate];
             } else {
@@ -603,6 +612,7 @@ static NSString *const LatestRollbackCountKey = @"count";
             }
         }
         pendingUpdateStartIsRegistered = NO;
+        numberOfReloadsAtStart = numberOfReloads;
     }
 }
 

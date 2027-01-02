@@ -25,6 +25,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - The phone now keeps why an update failed: `signature_missing`, `signature_wrong`, `hash_wrong` (the content is not the one that the server named, or cannot be used) or `crashed`. Each later check that finds the same update says it in the log. JavaScript still adds the line "previously rolled back". The server is not told yet. ([#71])
 - A broken update could stay without a rollback, or a good one could be blocked, when another bundle ran than that of the installed update. This happens when the app gives React Native a bundle URL that it read once and something else reloads the app, or when the files of the update cannot be read at a start. ([#43])
 - An update that still waited for the restart could be reported to the server as installed. ([#44])
+- In an app with two React Native hosts, a good update was rolled back when the second host started before the update reported ready. An old `RCTBridge` that is left in the AppDelegate counts as a host too, and the log now names it. ([#46])
 
 ### Works differently now
 

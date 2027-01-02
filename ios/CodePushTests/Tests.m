@@ -1815,6 +1815,47 @@ TEST(updateThatRunsWithoutAScreenIsConfirmed)
     CHECK([runningBundle() isEqualToString:@"good"], @"Runs %@", runningBundle());
 }
 
+#pragma mark - Two hosts
+
+// Both start in the same launch. The second one starts before the update reports ready.
+TEST(secondHostIsNotANewStartOfTheUpdate)
+{
+    if (launchNumber() == 0) {
+        install(@"good", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    [CodePush bundleURL];
+    NSString *log = logOf(^{ startModule(); });
+    CHECK([log containsString:@"second React Native"], @"Log: %@", log);
+    settle();
+    CHECK(reloads == 0, @"%d restarts", reloads);
+    checkThatItStays(@"good");
+    confirm();
+    CHECK(!pendingUpdate(), @"The update is not confirmed");
+}
+
+TEST(secondHostAfterARestartIsNotANewStartOfTheUpdate)
+{
+    install(@"good", CodePushInstallModeOnNextRestart);
+    restart(NO);
+    startModule();
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    checkThatItStays(@"good");
+}
+
+TEST(reloadBeforeTheReportStillRollsBack)
+{
+    if (launchNumber() == 0) {
+        install(@"broken", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    RCTTriggerReloadCommandListeners(@"by someone else");
+    settle();
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
+}
+
 #pragma mark - Another bundle than that of the installed update
 
 // React Native got the URL once, so a reload by someone else runs the same bundle again.
