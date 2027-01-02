@@ -162,6 +162,38 @@ test("an error of the server or of the network gets no second try", async () => 
   }
 });
 
+test("a refusal that can pass waits for the other try", async () => {
+  for (const status of [500, 503, 408, 429]) {
+    for (const [refused, other] of [[0, 1], [1, 0]]) {
+      for (const [end, result] of [
+        [({ tries }) => tries[other].answer(200), 200],
+        [({ tries }) => tries[other].answer(404), 404],
+        [({ tries }) => tries[other].fail(new Error("Network request failed")), status],
+        [({ run }) => run(), status]
+      ]) {
+        const app = check();
+        await app.run();
+        app.tries[refused].answer(status);
+        await new Promise(setImmediate);
+        assert.deepStrictEqual(app.calls, []);
+        await end(app);
+        await app.done;
+        assert.deepStrictEqual([app.calls, waiting(app.timers)], [[result], 0]);
+      }
+    }
+  }
+});
+
+test("any other answer ends both tries at once", async () => {
+  for (const status of [200, 302, 404]) {
+    const { calls, tries, done, run } = check();
+    await run();
+    tries[1].answer(status);
+    await done;
+    assert.deepStrictEqual([calls, tries[0].signal.aborted], [[status], true]);
+  }
+});
+
 test("a server that never answers the first connection answers the second one", async () => {
   let connections = 0;
   const server = http.createServer((request, response) => { if (connections > 1) response.end("body"); });
@@ -194,16 +226,36 @@ function phone({ version = 37, granted = false, os = "android" } = {}) {
   };
 }
 
+const HINT = " If it is in the Wi-Fi or Ethernet network of the phone, the app needs the permission ACCESS_LOCAL_NETWORK, which it does not have.";
+
 test("Android 17: a local server without the permission fails after 15 seconds and the error names it", async () => {
-  for (const host of ["10.0.2.2:3000", "192.168.1.5", "172.20.0.1", "169.254.1.1", "100.64.0.1", "mac.local:3000", "[fe80::1]:3000", "[fd00::1]", "user:pass@10.0.0.1"]) {
+  for (const host of ["192.168.1.5", "172.20.0.1", "169.254.1.1", "mac.local:3000", "[fe80::1]:3000", "[fd00::1]", "user:pass@192.168.0.1"]) {
     const { asked, modules } = phone();
     const { tries, calls, done, run } = check({ url: `http://${host}/check`, modules });
     await run();
     await done;
     assert.strictEqual(tries.length, 1, host);
-    assert.match(calls[0], /ACCESS_LOCAL_NETWORK.*within 15 seconds/, host);
+    assert.deepStrictEqual(calls, ["The server did not answer within 15 seconds." + HINT], host);
     assert.deepStrictEqual([...new Set(asked)], ["android.permission.ACCESS_LOCAL_NETWORK"]);
   }
+});
+
+test("Android 17: an address that can be in a VPN keeps its second try, and the hint comes after it", async () => {
+  for (const host of ["10.0.2.2:3000", "10.20.0.5", "100.64.0.1", "100.101.1.1"]) {
+    const { calls, tries, done, run } = check({ url: `http://${host}/check`, modules: phone().modules });
+    await run();
+    assert.deepStrictEqual([calls, tries.length], [[], 2], host);
+    await run();
+    await done;
+    assert.deepStrictEqual(calls, ["The server did not answer within 30 seconds." + HINT], host);
+  }
+});
+
+test("an error that comes at once does not name the permission", async () => {
+  const { calls, tries, done } = check({ url: "http://192.168.1.5/", modules: phone().modules });
+  tries[0].fail(new Error("Network request failed"));
+  await done;
+  assert.deepStrictEqual(calls, ["Network request failed"]);
 });
 
 test("the permission is not named and there is a second try in every other case", async () => {
@@ -226,8 +278,9 @@ test("the permission is not named and there is a second try in every other case"
 });
 
 test("a permission that cannot be read does not change the error", async () => {
-  const { calls, tries, done } = check({ url: "http://10.0.2.2/", modules: { "react-native": { Platform: { OS: "android", Version: 37 } } } });
-  tries[0].fail(new Error("Network request failed"));
+  const { calls, done, run } = check({ url: "http://192.168.1.5/", modules: { "react-native": { Platform: { OS: "android", Version: 37 } } } });
+  await run();
+  await run();
   await done;
-  assert.deepStrictEqual(calls, ["Network request failed"]);
+  assert.deepStrictEqual(calls, ["The server did not answer within 30 seconds."]);
 });

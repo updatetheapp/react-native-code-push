@@ -10,6 +10,8 @@ const REPORT_LIMITS_MILLIS = [60 * 1000];
 const CHECK_LIMITS_MILLIS = [15 * 1000, 15 * 1000];
 
 const LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK";
+const LOCAL_NETWORK_HINT = " If it is in the Wi-Fi or Ethernet network of the phone, the app needs the permission " +
+  "ACCESS_LOCAL_NETWORK, which it does not have.";
 
 // The errors of requests that got no answer from the server.
 const noAnswerErrors = new WeakSet();
@@ -64,10 +66,7 @@ module.exports = {
 async function getAnswer(send, url, limits) {
   try {
     return await sendInTime(send, url, limits);
-  } catch (err) {
-    const error = await isLocalNetworkForbidden(url)
-      ? new Error(`The app does not have the permission ACCESS_LOCAL_NETWORK. Android 17 needs it for a server in the local network. ${err && err.message}`)
-      : err;
+  } catch (error) {
     // An app can have its own fetch, which can fail with anything. A WeakSet takes only objects.
     if (Object(error) === error) noAnswerErrors.add(error);
     throw error;
@@ -79,6 +78,7 @@ async function getAnswer(send, url, limits) {
 function sendInTime(send, url, limits) {
   return new Promise((resolve, reject) => {
     const running = new Set();
+    let refusal;
     let timeout;
     let isOver = false;
 
@@ -95,27 +95,38 @@ function sendInTime(send, url, limits) {
       running.add(attempt);
       send(attempt.abortController).then((answer) => {
         running.delete(attempt);
-        end(resolve, answer);
+        if (running.size > 0 && canPass(answer.statusCode)) {
+          refusal = answer;
+        } else {
+          end(resolve, answer);
+        }
       }, (error) => {
         running.delete(attempt);
-        running.size === 0 && end(reject, error);
+        if (running.size === 0) refusal ? end(resolve, refusal) : end(reject, error);
       });
 
       // Not only the signal, because an app can have its own fetch that ignores it.
       timeout = setTimeout(async () => {
-        const isLast = number === limits.length || await isLocalNetworkForbidden(url);
+        const isForbidden = await isLocalNetworkForbidden(url);
         if (isOver) return;
-        if (isLast) {
-          const seconds = limits.slice(0, number).reduce((sum, limit) => sum + limit, 0) / 1000;
-          end(reject, new Error(`The server did not answer within ${seconds} seconds.`));
-        } else {
+        if (number < limits.length && !(isForbidden && !canBeInVpn(url))) {
           startTry(number + 1);
+        } else if (refusal) {
+          end(resolve, refusal);
+        } else {
+          const seconds = limits.slice(0, number).reduce((sum, limit) => sum + limit, 0) / 1000;
+          end(reject, new Error(`The server did not answer within ${seconds} seconds.${isForbidden ? LOCAL_NETWORK_HINT : ""}`));
         }
       }, limits[number - 1]);
     };
 
     startTry(1);
   });
+}
+
+// A server that is too busy for one try can still answer the other one.
+function canPass(statusCode) {
+  return statusCode >= 500 || statusCode === 408 || statusCode === 429;
 }
 
 // Android 17 lets a connection into the local network run into a timeout when the app targets API level 37 and the
@@ -132,16 +143,29 @@ async function isLocalNetworkForbidden(url) {
 
 // Only what the address itself says. A name that leads to a local address is not seen.
 function isLocalAddress(url) {
-  const [, host] = /^https?:\/\/(?:[^/?#@]*@)?(\[[^\]]*\]|[^/:?#]*)/i.exec(url) || [];
-  if (!host) return false;
-  if (/\.local$/i.test(host) || /^\[(fe[89ab]|f[cd])/i.test(host)) return true;
-
-  const [, first, second] = (/^(\d+)\.(\d+)\.\d+\.\d+$/.exec(host) || []).map(Number);
-  return first === 10 ||
+  const host = getHost(url);
+  const [first, second] = getIpv4(host);
+  return canBeInVpn(url) ||
     first === 192 && second === 168 ||
     first === 172 && second >= 16 && second <= 31 ||
     first === 169 && second === 254 ||
-    first === 100 && second >= 64 && second <= 127;
+    /\.local$/i.test(host) ||
+    /^\[(fe[89ab]|f[cd])/i.test(host);
+}
+
+// A VPN does not need the permission, and the address does not say if there is one. Most use these two ranges.
+function canBeInVpn(url) {
+  const [first, second] = getIpv4(getHost(url));
+  return first === 10 || first === 100 && second >= 64 && second <= 127;
+}
+
+function getHost(url) {
+  const [, host = ""] = /^https?:\/\/(?:[^/?#@]*@)?(\[[^\]]*\]|[^/:?#]*)/i.exec(url) || [];
+  return host;
+}
+
+function getIpv4(host) {
+  return /^\d+\.\d+\.\d+\.\d+$/.test(host) ? host.split(".").map(Number) : [];
 }
 
 // React Native takes its fetch from whatwg-fetch, which marks it. An app can have its own fetch, for example with
