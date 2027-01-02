@@ -32,6 +32,15 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - A web page, for example the login page of a Wi-Fi network, was installed as an update, or it blocked the update in an app with a public key. Now it is an error of the connection, like every answer other than status 200, and the next check tries again. ([#87])
 - The iOS code no longer uses the calls that React Native has announced to remove (`RCTBridge.bundleURL` and `RCTRootView.h`). It has not been built with React Native 0.90. ([#63])
 
+### Native libraries
+
+- The system checks the signatures of updates. The pods JWT and Base64 (iOS) and nimbus-jose-jwt (Android) are gone. Updates that the CLI signed before still work, with the same keys. Android now refuses signatures with another algorithm than RS256, which is the only one that the CLI uses. If your own code uses one of the three libraries, add it to your app.
+
+### Packages
+
+- The install brings 3 packages, before it was 155, and `npm audit` shows no warning. The scripts for `react-native link` are gone, current React Native does not have this command. ([#80])
+- If your app imports `code-push` itself, add it to your own `package.json`. The library no longer installs it. ([#80])
+
 ### Works differently now
 
 - Android 11 and newer: an update that hangs without a crash starts four times before the rollback, when the user closes it each time. It can be five times, when Android does not clearly say why one of them ended. Before, it started twice. Android 10 and older do not say why an app ended, so nothing changes there: one retry. ([#60])
@@ -255,6 +264,7 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#71]: https://github.com/updatetheapp/react-native-code-push/issues/71
 [#72]: https://github.com/updatetheapp/react-native-code-push/issues/72
 [#77]: https://github.com/updatetheapp/react-native-code-push/issues/77
+[#80]: https://github.com/updatetheapp/react-native-code-push/issues/80
 [#84]: https://github.com/updatetheapp/react-native-code-push/issues/84
 [#85]: https://github.com/updatetheapp/react-native-code-push/issues/85
 [#86]: https://github.com/updatetheapp/react-native-code-push/issues/86

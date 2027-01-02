@@ -1,6 +1,6 @@
 #import "CodePush.h"
 #include <CommonCrypto/CommonDigest.h>
-#import "JWT.h"
+#import <Security/Security.h>
 
 @implementation CodePushUpdateUtils
 
@@ -379,21 +379,84 @@ NSString * const IgnoreCodePushMetadata = @".codepushrelease";
     }
 }
 
+// Base64 and its form for URLs. Line breaks, spaces and padding do not count: a key in Info.plist can be indented.
++ (NSData *)dataFromBase64:(NSString *)text
+{
+    NSCharacterSet *others = [[NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"] invertedSet];
+    text = [text stringByReplacingOccurrencesOfString:@"-" withString:@"+"];
+    text = [text stringByReplacingOccurrencesOfString:@"_" withString:@"/"];
+    text = [[text componentsSeparatedByCharactersInSet:others] componentsJoinedByString:@""];
+    NSUInteger padding = (4 - text.length % 4) % 4;
+    return [[NSData alloc] initWithBase64EncodedString:[text stringByPaddingToLength:text.length + padding withString:@"=" startingAtIndex:0] options:0];
+}
+
+// "openssl rsa -pubout" writes the RSA key inside a structure that names the algorithm. The system wants only the key.
++ (NSData *)rsaKeyFromPublicKey:(NSData *)publicKey
+{
+    const uint8_t algorithm[] = { 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00 };
+    // The algorithm follows the tag and the length of the structure, and this length has one to five bytes.
+    NSRange range = [publicKey rangeOfData:[NSData dataWithBytes:algorithm length:sizeof(algorithm)]
+                                   options:0
+                                     range:NSMakeRange(0, MIN(publicKey.length, sizeof(algorithm) + 6))];
+    if (range.location == NSNotFound) {
+        return publicKey;
+    }
+
+    // Then a bit string: the tag 3, the length, a zero and the key. A first byte above 0x80 counts the bytes of the length.
+    const uint8_t *bytes = publicKey.bytes;
+    NSUInteger position = NSMaxRange(range);
+    if (position + 1 >= publicKey.length || bytes[position] != 0x03) {
+        return nil;
+    }
+    uint8_t length = bytes[position + 1];
+    position += 2 + (length > 0x80 ? length - 0x80 : 0);
+    if (position >= publicKey.length || bytes[position] != 0) {
+        return nil;
+    }
+    return [publicKey subdataWithRange:NSMakeRange(position + 1, publicKey.length - position - 1)];
+}
+
 + (NSDictionary *) verifyAndDecodeJWT:(NSString *)jwt
      withPublicKey:(NSString *)publicKey
              error:(NSError **)error
 {
-    id <JWTAlgorithmDataHolderProtocol> verifyDataHolder = [JWTAlgorithmRSFamilyDataHolder new].keyExtractorType([JWTCryptoKeyExtractor publicKeyWithPEMBase64].type).algorithmName(@"RS256").secret(publicKey);
-    
-    JWTCodingBuilder *verifyBuilder = [JWTDecodingBuilder decodeMessage:jwt].addHolder(verifyDataHolder);
-    JWTCodingResultType *verifyResult = verifyBuilder.result;
-    if (verifyResult.successResult) {
-        return verifyResult.successResult.payload;
-    }
-    else {
-        *error = verifyResult.errorResult.error;
+    // The header is not trusted to choose the algorithm. The CLI signs with RS256 only.
+    NSArray<NSString *> *parts = [jwt componentsSeparatedByString:@"."];
+    NSDictionary *header = parts.count < 3 ? nil : [self dictionaryFromJSON:[self dataFromBase64:parts[0]]];
+    if (![header[@"alg"] isEqual:@"RS256"]) {
+        *error = [CodePushErrorUtils errorWithMessage:@"The signature is not a JWT with the algorithm RS256."];
         return nil;
     }
+
+    NSData *keyData = [self rsaKeyFromPublicKey:[self dataFromBase64:publicKey]];
+    id key = !keyData ? nil : CFBridgingRelease(SecKeyCreateWithData((__bridge CFDataRef)keyData, (__bridge CFDictionaryRef)@{
+        (id)kSecAttrKeyType: (id)kSecAttrKeyTypeRSA,
+        (id)kSecAttrKeyClass: (id)kSecAttrKeyClassPublic
+    }, NULL));
+    if (!key) {
+        *error = [CodePushErrorUtils errorWithMessage:@"The public key of the app is not an RSA key."];
+        return nil;
+    }
+
+    NSData *signedText = [[NSString stringWithFormat:@"%@.%@", parts[0], parts[1]] dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *signature = [self dataFromBase64:parts[2]];
+    if (!signature || !SecKeyVerifySignature((__bridge SecKeyRef)key, kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA256,
+                                             (__bridge CFDataRef)signedText, (__bridge CFDataRef)signature, NULL)) {
+        *error = [CodePushErrorUtils errorWithMessage:@"The signature was not made with the private key of this app."];
+        return nil;
+    }
+
+    NSDictionary *payload = [self dictionaryFromJSON:[self dataFromBase64:parts[1]]];
+    if (!payload) {
+        *error = [CodePushErrorUtils errorWithMessage:@"The signature has no readable content."];
+    }
+    return payload;
+}
+
++ (NSDictionary *)dictionaryFromJSON:(NSData *)data
+{
+    id object = !data ? nil : [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    return [object isKindOfClass:[NSDictionary class]] ? object : nil;
 }
 
 + (BOOL)verifyUpdateSignatureFor:(NSString *)folderPath
