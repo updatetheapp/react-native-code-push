@@ -559,6 +559,7 @@ TEST(updateWithoutAHashIsRefused)
     }
     NSArray *failed = [NSUserDefaults.standardUserDefaults arrayForKey:@"CODE_PUSH_FAILED_UPDATES"];
     CHECK(failed.count == 0, @"There is nothing to remember it by: %@", failed);
+    CHECK(![NSUserDefaults.standardUserDefaults objectForKey:@"CODE_PUSH_UNREPORTED_ROLLBACKS"], @"There is nothing to report");
 }
 
 #pragma mark - What a refused update leaves
@@ -889,6 +890,7 @@ TEST(phoneKeepsTheReasonOfARefusalWithAKey)
     Files *content = update(@"new");
     checkReason(@"signature_missing", zip(content), hashOf(content));
     checkReason(@"signature_missing", utf8(@"new"), OtherHash);
+    checkReason(@"signature_missing", zip(sign(content, ourKey())), @"not-a-content-hash");
     checkReason(@"signature_wrong", zip(sign(content, newKey())), hashOf(content));
     checkReason(@"signature_wrong", zip(with(content, @{ Signature: @"rubbish" })), hashOf(content));
     checkReason(@"hash_wrong", zip(sign(content, ourKey())), OtherHash);
@@ -903,6 +905,90 @@ TEST(phoneKeepsTheReasonOfARefusalWithoutAKey)
     checkReason(@"hash_wrong", utf8(@"new"), OtherHash);
     checkReason(@"not_a_package", zip(@{ @"readme": @"x" }), OtherHash);
     checkReason(@"not_a_package", zip(diff(update(@"new"), @"[]")), OtherHash);
+}
+
+#pragma mark - The report of a refused update
+
+// The same as on Android: the next start reports it like a rollback, and one phone reports it once.
+static void checkReportOfRefusal(NSString *reason, BOOL hasKey, NSData *body, NSString *hash)
+{
+    if (launchNumber() == 0) {
+        reportArrives(nextReport()); // The report of the store version.
+        begin(hasKey);
+        checkRefused(reason, body, hash);
+        launchAgain(UIApplicationStateActive);
+    }
+
+    if (launchNumber() < 3) {
+        NSDictionary *report = nextReport();
+        CHECK([failedHash(report) isEqualToString:hash], @"Launch %d: %@", launchNumber(), report);
+        CHECK([report[@"package"][@"failedReason"] isEqual:reason], @"Report: %@", report);
+        CHECK([report[@"package"][@"label"] isEqual:@"v1"] && [report[@"package"][@"deploymentKey"] isEqual:@"key"] && [report[@"package"][@"appVersion"] isEqual:@"1.0.0"], @"Report: %@", report);
+        CHECK(!nextReport(), @"Reported again while the first report is on its way");
+        if (launchNumber() == 1) {
+            // The app ends before the server answers.
+            launchAgain(UIApplicationStateActive);
+        }
+
+        reportFails(report); // Offline.
+        report = nextReport(); // When the app becomes active again.
+        CHECK([failedHash(report) isEqualToString:hash], @"Not tried again: %@", report);
+        reportArrives(report);
+        CHECK(!nextReport(), @"Reported again after it arrived");
+        CHECK(rollbackCount() == 0, @"A refusal is not a rollback for rollbackRetryOptions");
+
+        // With ignoreFailedUpdates: false it comes again.
+        begin(hasKey);
+        serverChunks = @[body];
+        CHECK(download(hash, NO) && [failedUpdate(hash)[@"count"] isEqual:@2], @"%@", failedUpdate(hash));
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK(!nextReport(), @"Reported again after the second refusal");
+}
+
+TEST(updateWithoutASignatureIsReported)
+{
+    checkReportOfRefusal(@"signature_missing", YES, zip(update(@"new")), hashOf(update(@"new")));
+}
+
+TEST(updateWithAWrongSignatureIsReported)
+{
+    checkReportOfRefusal(@"signature_wrong", YES, zip(sign(update(@"new"), newKey())), hashOf(update(@"new")));
+}
+
+TEST(updateWithAWrongHashIsReported)
+{
+    checkReportOfRefusal(@"hash_wrong", YES, zip(sign(update(@"new"), ourKey())), OtherHash);
+}
+
+TEST(updateWithoutABundleIsReported)
+{
+    checkReportOfRefusal(@"not_a_package", NO, zip(@{ @"readme": @"x" }), OtherHash);
+}
+
+TEST(refusalAfterClearFailedUpdateIsReportedAgain)
+{
+    begin(NO);
+    NSData *body = zip(@{ @"readme": @"x" });
+    for (int i = 0; i < 2; i++) {
+        serverChunks = @[body];
+        CHECK(download(OtherHash, NO), @"Accepted");
+        NSDictionary *report = nextReport();
+        CHECK([failedHash(report) isEqualToString:OtherHash], @"Refusal %d: %@", i, report);
+        reportArrives(report);
+        CHECK(canClear(OtherHash), @"Still on the list");
+    }
+}
+
+TEST(downloadThatBreaksIsNotReported)
+{
+    begin(YES);
+    NSString *hash = hashOf(update(@"new"));
+    NSData *body = zip(sign(update(@"new"), ourKey()));
+    checkDamaged(@"cut", [body subdataWithRange:NSMakeRange(0, body.length / 2)], hash);
+    serverStatus = 500;
+    checkDamaged(@"error of the server", body, hash);
+    CHECK(!failedHash(nextReport()), @"Reported");
 }
 
 TEST(reasonIsInTheLogOfTheNextStart)

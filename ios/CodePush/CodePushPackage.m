@@ -110,7 +110,7 @@ static NSString *const UnzippedFolderName = @"unzipped";
         if (![CodePushUpdateUtils isContentHash:newUpdateHash]) {
             NSString *message = [NSString stringWithFormat:@"The update was refused. Public key was provided but \"%@\" is not the hash of a signed update.", newUpdateHash];
             CPLog(@"%@", message);
-            return failCallback([CodePushErrorUtils errorWithMessage:message failureReason:CodePushFailureWrongHash]);
+            return failCallback([CodePushErrorUtils errorWithMessage:message failureReason:CodePushFailureNoSignature]);
         }
     }
 

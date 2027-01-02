@@ -31,7 +31,7 @@
 @interface CodePush (TestsOfPrivateClassMethods)
 + (BOOL)registerStartOfPendingUpdate;
 + (void)rollbackPackage;
-+ (void)saveFailedUpdate:(NSDictionary *)failedPackage failureReason:(NSString *)failureReason;
++ (BOOL)saveFailedUpdate:(NSDictionary *)failedPackage failureReason:(NSString *)failureReason;
 @end
 
 @interface CodePushPackage (Tests)
@@ -2287,6 +2287,19 @@ TEST(firstRunOfAnUpdateIsReportedBeforeAnOldRollback)
     CHECK([failedHash(nextReport()) isEqualToString:@"broken"], @"The rollback is not reported");
 }
 
+// The server knows the version that starts for the first time, so only the rollback is left to report.
+TEST(rollbackIsReportedInTheFirstRunOfAKnownVersion)
+{
+    rollBackInLaunch2(@"broken");
+    if (launchNumber() == 2) {
+        reportArrives(@{ @"package": package(@"good"), @"status": @"DeploymentSucceeded" });
+        install(@"good", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    NSDictionary *report = nextReport();
+    CHECK([failedHash(report) isEqualToString:@"broken"], @"%@", report);
+}
+
 TEST(waitingUpdateIsNotReportedAsInstalled)
 {
     if (launchNumber() == 0) {
@@ -3096,6 +3109,18 @@ TEST(crashWithoutAnErrorHasOnlyTheReason)
     }
     NSDictionary *report = nextReport();
     CHECK([report[@"failure"] isEqual:@{ @"reason": @"no_start" }], @"Report: %@", report);
+}
+
+TEST(refusalHasItsReasonInTheFailure)
+{
+    setReportErrors(@YES);
+    if (launchNumber() == 0) {
+        begin(YES);
+        checkRefused(@"unsigned", zip(update(@"new")), hashOf(update(@"new")));
+        launchAgain(UIApplicationStateActive);
+    }
+    NSDictionary *report = nextReport();
+    CHECK([report[@"failure"] isEqual:@{ @"reason": @"signature_missing" }], @"Report: %@", report);
 }
 
 // JavaScript can take the update off the failed list before the server has the report.

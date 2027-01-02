@@ -17,10 +17,12 @@ static NSString *const PreviousLabelOrAppVersionKey = @"previousLabelOrAppVersio
 static NSString *const RetryDeploymentReportKey = @"CODE_PUSH_RETRY_DEPLOYMENT_REPORT";
 static NSString *const StatusKey = @"status";
 
-// The packages whose rollback the server does not know yet, in the order of the reports. A list, because a second update can
-// be rolled back before the first report arrives.
+// The packages whose rollback or refusal the server does not know yet, in the order of the reports. A list, because a second
+// update can fail before the first report arrives.
 static NSString *const UnreportedRollbacksKey = @"CODE_PUSH_UNREPORTED_ROLLBACKS";
 static NSString *const PackageHashKey = @"packageHash";
+// Why it failed, for JavaScript. It has the same name in the report of Android.
+static NSString *const FailedReasonKey = @"failedReason";
 
 // The server can refuse the report of a rollback for ever. After a failed attempt the other reports go first,
 // and after one of those failed, the rollback goes first again.
@@ -115,7 +117,9 @@ static const NSUInteger MaxErrorStackFrames = 20;
 
     @synchronized (self) {
         NSMutableArray *packages = [self unreportedRollbacksWithout:packageHash];
-        [packages addObject:[CodePushPackage removeNullFields:failedPackage]];
+        NSMutableDictionary *package = [[CodePushPackage removeNullFields:failedPackage] mutableCopy];
+        package[FailedReasonKey] = [CodePush failureReasonOfUpdate:packageHash];
+        [packages addObject:package];
         [self saveUnreportedRollbacks:packages];
         [self setLastRollbackReportFailed:NO];
         [rollbackReportsOnTheWay removeObject:packageHash];

@@ -1191,14 +1191,15 @@ static NSString *const LatestRollbackCountKey = @"count";
  * to store its hash so that it can be ignored on future
  * attempts to check the server for an update. The reason is that of the last
  * time. An entry of an earlier version has none, and counts as one failure.
+ * It returns NO if the update is on the list already, or has no hash to remember it by.
  */
-+ (void)saveFailedUpdate:(NSDictionary *)failedPackage
++ (BOOL)saveFailedUpdate:(NSDictionary *)failedPackage
            failureReason:(NSString *)failureReason
 {
     NSString *packageHash = failedPackage[PackageHashKey];
     if (![packageHash isKindOfClass:[NSString class]]) {
         // The list is searched by hash, so there is nothing to remember. NSNull would stop the app here.
-        return;
+        return NO;
     }
 
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
@@ -1215,6 +1216,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     [failedUpdates addObject:entry];
     [preferences setObject:failedUpdates forKey:FailedUpdatesKey];
     [preferences synchronize];
+    return oldEntry == nil;
 }
 
 /*
@@ -1451,7 +1453,10 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
         // The download failed
         failCallback:^(NSError *err) {
             if ([CodePushErrorUtils isCodePushError:err]) {
-                [CodePush saveFailedUpdate:mutableUpdatePackage failureReason:[CodePushErrorUtils failureReasonOfError:err]];
+                if ([CodePush saveFailedUpdate:mutableUpdatePackage failureReason:[CodePushErrorUtils failureReasonOfError:err]]) {
+                    // The next start reports it like a rollback, the only failure that the servers know.
+                    [CodePushTelemetryManager saveRollbackReport:mutableUpdatePackage];
+                }
             }
             reject([NSString stringWithFormat: @"%lu", (long)err.code], err.localizedDescription, err);
         }];
@@ -1907,10 +1912,7 @@ RCT_EXPORT_METHOD(getNewStatusReport:(RCTPromiseResolveBlock)resolve
 
     NSDictionary *report = isRollbackFirst ? [CodePushTelemetryManager getSavedRollbackReport] : nil;
     report = report ?: [self getReportOfRunningVersion];
-    if (!report && !_isFirstRunAfterUpdate) {
-        report = [CodePushTelemetryManager getSavedRollbackReport];
-    }
-    resolve(report);
+    resolve(report ?: [CodePushTelemetryManager getSavedRollbackReport]);
 }
 
 - (NSDictionary *)getReportOfRunningVersion
