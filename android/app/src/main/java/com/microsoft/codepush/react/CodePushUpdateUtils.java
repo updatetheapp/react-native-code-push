@@ -52,7 +52,8 @@ public class CodePushUpdateUtils {
     public static void verifyBundleIsSigned(String relativeBundlePath) {
         for (String name : relativeBundlePath.split("/")) {
             if (isHashIgnored(name) || isHashIgnored(name + "/")) {
-                throw new CodePushInvalidUpdateException("The update was refused. The JS bundle \"" + relativeBundlePath + "\" is not covered by the signature.");
+                throw new CodePushInvalidUpdateException("The update was refused. The JS bundle \"" + relativeBundlePath + "\" is not covered by the signature.",
+                        CodePushInvalidUpdateException.SIGNATURE_WRONG);
             }
         }
     }
@@ -196,7 +197,8 @@ public class CodePushUpdateUtils {
 
         CodePushUtils.log("Expected hash: " + expectedHash + ", actual hash: " + updateContentsManifestHash);
         if (!expectedHash.equals(updateContentsManifestHash)) {
-            throw new CodePushInvalidUpdateException("The update contents failed the data integrity check.");
+            throw new CodePushInvalidUpdateException("The update contents failed the data integrity check.",
+                    CodePushInvalidUpdateException.HASH_WRONG);
         }
 
         CodePushUtils.log("The update contents succeeded the data integrity check.");
@@ -208,7 +210,7 @@ public class CodePushUpdateUtils {
             String hash = computeHash(new FileInputStream(filePath));
             if (!hash.equals(expectedHash)) {
                 throw new CodePushInvalidUpdateException("The update contents failed the data integrity check. Expected hash: "
-                        + expectedHash + ", actual hash: " + hash);
+                        + expectedHash + ", actual hash: " + hash, CodePushInvalidUpdateException.HASH_WRONG);
             }
         } catch (FileNotFoundException e) {
             throw new CodePushUnknownException("Unable to compute hash of update contents.", e);
@@ -306,26 +308,31 @@ public class CodePushUpdateUtils {
 
         final PublicKey publicKey = parsePublicKey(stringPublicKey);
         if (publicKey == null) {
-            throw new CodePushInvalidUpdateException("The update could not be verified because no public key was found.");
+            throw new CodePushInvalidUpdateException("The update could not be verified because no public key was found.",
+                    CodePushInvalidUpdateException.SIGNATURE_WRONG);
         }
 
         final String signature = getSignature(folderPath);
         if (signature == null) {
-            throw new CodePushInvalidUpdateException("The update could not be verified because no signature was found.");
+            throw new CodePushInvalidUpdateException("The update could not be verified because no signature was found.",
+                    CodePushInvalidUpdateException.SIGNATURE_MISSING);
         }
 
         final Map<String, Object> claims = verifyAndDecodeJWT(signature, publicKey);
         if (claims == null) {
-            throw new CodePushInvalidUpdateException("The update could not be verified because it was not signed by a trusted party.");
+            throw new CodePushInvalidUpdateException("The update could not be verified because it was not signed by a trusted party.",
+                    CodePushInvalidUpdateException.SIGNATURE_WRONG);
         }
 
         final String contentHash = (String) claims.get("contentHash");
         if (contentHash == null) {
-            throw new CodePushInvalidUpdateException("The update could not be verified because the signature did not specify a content hash.");
+            throw new CodePushInvalidUpdateException("The update could not be verified because the signature did not specify a content hash.",
+                    CodePushInvalidUpdateException.SIGNATURE_WRONG);
         }
 
         if (!contentHash.equals(packageHash)) {
-            throw new CodePushInvalidUpdateException("The update contents failed the code signing check.");
+            throw new CodePushInvalidUpdateException("The update contents failed the code signing check.",
+                    CodePushInvalidUpdateException.SIGNATURE_WRONG);
         }
 
         CodePushUtils.log("The update contents succeeded the code signing check.");

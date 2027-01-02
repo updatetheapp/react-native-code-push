@@ -248,6 +248,7 @@ public class ParallelDownloadTest {
             for (Object process : processes) {
                 File workingFolder = files.newFolder();
                 assertTrue(new File(workingFolder, "update/complete").mkdirs());
+                assertTrue(new File(workingFolder, "in-use").createNewFile());
                 Method replace = process.getClass().getDeclaredMethod("replaceUpdateFolder", File.class, String.class);
                 replace.setAccessible(true);
                 swaps.add(pool.submit(() -> replace.invoke(process, workingFolder, update.getPath())));
@@ -314,6 +315,78 @@ public class ParallelDownloadTest {
 
         assertComplete(hash);
         assertNoLeftovers();
+    }
+
+    // The system froze this process for more than an hour in the middle of the work, and another process of the app
+    // started in that time. This process goes on as if nothing happened.
+    @Test
+    public void anUpdateWhoseFolderWasRemovedInTheMiddleIsNotInstalled() throws Exception {
+        removeTheFolderOfADownloadInTheMiddle();
+    }
+
+    // The check finds the missing files first. They say nothing about the update.
+    @Test
+    public void anUpdateWhoseFolderWasRemovedInTheMiddleIsNotBlockedByTheHashCheck() throws Exception {
+        manager.setVerifyUpdateHash(true);
+
+        removeTheFolderOfADownloadInTheMiddle();
+    }
+
+    private void removeTheFolderOfADownloadInTheMiddle() throws Exception {
+        Object otherProcess = managerOfAnotherProcess();
+        Method remove = otherProcess.getClass().getDeclaredMethod("deleteWorkingFolder", File.class);
+        remove.setAccessible(true);
+        File unzipped = new File(files.getRoot(), "CodePush/unzipped");
+        int failed = 0;
+        for (int i = 0; i < 15; i++) {
+            FileUtils.deleteDirectoryAtPath(new File(files.getRoot(), "CodePush").getPath());
+            Download download = new Download(hash);
+            download.sendTheRest();
+            while (countFiles(unzipped) < 50 + i * 60 && !download.result.isDone()) {
+                Thread.yield();
+            }
+            File[] folders = unzipped.listFiles();
+            for (File folder : folders == null ? new File[0] : folders) {
+                remove.invoke(otherProcess, folder);
+            }
+            failed += endsCompleteOrNotBlocked(download) ? 0 : 1;
+        }
+        assertTrue("The folder was never removed in time", failed > 0);
+    }
+
+    // For example an app that changes its deployment while an update is unpacked.
+    @Test
+    public void clearUpdatesDuringADownloadDoesNotBlockTheUpdate() throws Exception {
+        manager.setVerifyUpdateHash(true);
+        File unzipped = new File(files.getRoot(), "CodePush/unzipped");
+        int failed = 0;
+        for (int i = 0; i < 10; i++) {
+            Download download = new Download(hash);
+            download.sendTheRest();
+            while (countFiles(unzipped) < 50 + i * 120 && !download.result.isDone()) {
+                Thread.yield();
+            }
+            manager.clearUpdates();
+            failed += endsCompleteOrNotBlocked(download) ? 0 : 1;
+        }
+        assertTrue("The update was never removed in time", failed > 0);
+    }
+
+    private boolean endsCompleteOrNotBlocked(Download download) throws Exception {
+        boolean isComplete = true;
+        try {
+            download.await();
+            if (manager.getPackage(hash) != null) {
+                assertComplete(hash);
+            }
+        } catch (ExecutionException e) {
+            isComplete = false;
+            // The next check downloads it again.
+            assertFalse(e.toString(), e.getCause() instanceof CodePushInvalidUpdateException);
+            assertNull(manager.getPackage(hash));
+        }
+        assertNoLeftovers();
+        return isComplete;
     }
 
     private static long minutesAgo(int minutes) {

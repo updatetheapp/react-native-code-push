@@ -16,6 +16,13 @@ public class CodePushConstants {
     // The time without any data after which a download fails. The same as on iOS.
     public static final int DOWNLOAD_TIMEOUT_MILLIS = 60 * 1000;
     public static final String DOWNLOAD_URL_KEY = "downloadUrl";
+    public static final String FAILED_COUNT_KEY = "failedCount";
+    // In a failed update: why it failed. One of these two or of the values of CodePushInvalidUpdateException.
+    public static final String FAILED_REASON_KEY = "failedReason";
+    public static final String FAILED_REASON_CRASHED = "crashed";
+    // It ended before it reported ready, and Android knows of no crash. Android 10 and older never know.
+    public static final String FAILED_REASON_NO_START = "no_start";
+    public static final String FAILED_TIME_KEY = "failedTime";
     public static final String FAILED_UPDATES_KEY = "CODE_PUSH_FAILED_UPDATES";
     public static final String PACKAGE_FILE_NAME = "app.json";
     public static final String PACKAGE_HASH_KEY = "packageHash";

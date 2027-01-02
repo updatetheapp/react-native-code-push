@@ -17,6 +17,8 @@ class RunningApp {
     CodePushUpdateManager manager;
     CodePushNativeModule module;
     int restarts = 0;
+    // False as long as nobody unlocked the phone since it started.
+    boolean isStorageUnlocked = true;
 
     RunningApp(File files) {
         this.files = files;
@@ -35,6 +37,8 @@ class RunningApp {
     void stop() {
         codePush.setNeedToReportRollback(false);
         codePush.invalidateCurrentInstance();
+        CodePush.sUpdatesWithoutBundle.clear();
+        CodePush.sRestartedUpdates.clear();
     }
 
     private void start() {
@@ -43,6 +47,10 @@ class RunningApp {
             @Override
             public void clearDebugCacheIfNeeded(com.facebook.react.ReactInstanceManager instanceManager) {
                 restarts++;
+            }
+
+            boolean isStorageUnlocked() {
+                return isStorageUnlocked;
             }
         };
         restarts = 0;
@@ -80,6 +88,7 @@ class RunningApp {
     void download(String hash) throws IOException {
         write("CodePush/" + hash + "/app.json", "{\"packageHash\":\"" + hash + "\",\"label\":\"" + hash
                 + "\",\"deploymentKey\":\"key\",\"appVersion\":\"1.0.0\",\"binaryModifiedTime\":\"1\"}");
+        write("CodePush/" + hash + "/index.android.bundle", hash);
     }
 
     void write(String path, String content) throws IOException {
