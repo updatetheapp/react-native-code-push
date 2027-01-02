@@ -37,12 +37,12 @@ function load(file, fakes = {}, globals = {}) {
 }
 
 // The library with a native module and a server that the test gives. Without AcquisitionManager the real one runs,
-// and the test gives a fetch in globals.
-function loadCodePush(native, AcquisitionManager, { os = "android", ...globals } = {}) {
+// and the test gives a fetch in globals. resume gets what the library runs when the app comes back.
+function loadCodePush(native, AcquisitionManager, { os = "android", resume = [], ...globals } = {}) {
   return load("CodePush.js", {
     "react-native": {
       NativeModules: { CodePush: native },
-      AppState: { addEventListener: () => ({ remove() {} }) },
+      AppState: { addEventListener: (event, run) => { resume.push(run); return { remove() {} }; } },
       Platform: { OS: os }
     },
     ...(AcquisitionManager && { "./code-push-sdk/acquisition-sdk": { AcquisitionManager } }),

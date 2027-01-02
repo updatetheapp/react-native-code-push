@@ -102,15 +102,18 @@ test("iOS: the update check fails with the message of fetch when there is no net
   }
 });
 
-test("iOS: an update check without an answer is ended after 60 seconds", async () => {
+test("iOS: an update check without an answer is ended after two tries", async () => {
   const { calls, globals } = reactNative();
   let timeout;
   const result = request("ios", GET, { ...globals, setTimeout: (run) => { timeout = run; }, clearTimeout() {} });
-  assert.strictEqual(calls.requests.length, 1);
-  timeout();
+  for (const tries of [1, 2]) {
+    assert.strictEqual(calls.requests.length, tries);
+    timeout();
+    await new Promise(setImmediate);
+  }
   await result.done;
-  assert.strictEqual(result.error.message, "The server did not answer within 60 seconds.");
-  assert.strictEqual(calls.requests[0].isAborted, true);
+  assert.strictEqual(result.error.message, "The server did not answer within 30 seconds.");
+  assert.deepStrictEqual(calls.requests.map(({ isAborted }) => isAborted), [true, true]);
 });
 
 test("iOS: an app with its own fetch is not bypassed", async () => {

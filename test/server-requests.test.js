@@ -137,8 +137,20 @@ for (const os of ["android", "ios"]) {
 
 test("answer: an update", async () => {
   const update = await start({ answers: [UPDATE] }).codePush.checkForUpdate();
-  assert.strictEqual(JSON.stringify(update), '{"deploymentKey":"app-key","description":"Fix \u00e4","label":"v8","appVersion":"1.2.x",' +
+  assert.strictEqual(JSON.stringify(update), '{"deploymentKey":"app-key","description":"Fix \u00e4","label":"v8","appVersion":"1.2.3",' +
     '"isMandatory":true,"packageHash":"hash8","packageSize":1234,"downloadUrl":"https://files.test/8","isPending":false,"failedInstall":false}');
+});
+
+test("an update is saved with the version of the app, not with the range of the server", async () => {
+  for (const os of ["android", "ios"]) {
+    const installed = { appVersion: "1.2.3", packageHash: "hash7", label: "v7" };
+    for (const options of [{}, { installed }]) {
+      const { codePush } = start({ os, answers: [UPDATE, 200], ...options });
+      const update = await codePush.checkForUpdate();
+      // downloadUpdate of the fake gives back what the native code would save.
+      assert.strictEqual((await update.download()).appVersion, CONFIG.appVersion);
+    }
+  }
 });
 
 test("answer: an update for another version of the app", async () => {
