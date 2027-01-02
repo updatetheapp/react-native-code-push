@@ -223,7 +223,7 @@ public class NotifyReadyTest {
         installUpdate();
         startTheProcessAgain();
         // Android ended the process before the update was confirmed. It did not crash.
-        assertTrue(settings.retryInterruptedUpdate(false));
+        assertTrue(settings.retryInterruptedUpdate(ProcessExit.Cause.ENDED_FROM_OUTSIDE));
 
         module.notifyApplicationReady(promise.create());
 

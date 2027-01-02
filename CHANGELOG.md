@@ -2,7 +2,13 @@
 
 ## 9.1.0
 
-Not released yet. Changes since 9.1.0-beta.2.
+Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you need a new store build.
+
+### Fixed on Android
+
+- A failed download could remove the update to go back to. If the next update was then broken, the bundle of the store build ran. Each download now has its own folder, also when two run at the same time, for example after `restartApp()` during a download. The update replaces the old folder only when it is complete and checked. What a broken download leaves is removed at once. If the app ended during the download, it is removed at a start one hour or more after the last write. This is also true for an update that is refused. ([#52], [#57])
+- Android 11 and newer: a good update that the user or the system ended twice before it reported ready was rolled back and blocked. Such an end no longer counts against the update, up to three times. A crash or a frozen app (ANR) rolls back at the next start, as before. ([#60])
+- Android 14 and newer: an update with a file name that Android refuses, for example `../x`, was downloaded again at each check. Now it counts as a failed update and is downloaded once. ([#65])
 
 ### Fixed on iOS
 
@@ -16,6 +22,8 @@ Not released yet. Changes since 9.1.0-beta.2.
 
 ### Works differently now
 
+- Android 11 and newer: an update that hangs without a crash starts four times before the rollback, when the user closes it each time. It can be five times, when Android does not clearly say why one of them ended. Before, it started twice. Android 10 and older do not say why an app ended, so nothing changes there: one retry. ([#60])
+- Android 11 and newer: if the app has its own error handler that keeps it open after a fatal JavaScript error, Android sees no crash. A broken update then also starts four times before the rollback, when the user closes the app each time. Before, it started twice. ([#60])
 - iOS: an update that hangs at its start, without an error, starts up to five times before the rollback. Before, it was two times. An update that crashes on the screen still goes back at the next start. ([#60])
 - iOS, app with its own fatal handler (`RCTSetFatalHandler`, some crash reporters set one): such an app can go on after a fatal JavaScript error, so the error alone does not block an update. If the user leaves the app after such an error and before the first screen, two starts in a row, the next start goes back, as before. If the first screen was there, it starts up to five times. Before, it was two times. ([#60], [#72])
 - iOS, app without scenes: a start in the background counts for the same limit. So a good update is rolled back too when iOS ends the app in five such starts before the update reports ready. ([#47])
@@ -230,4 +238,5 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#57]: https://github.com/updatetheapp/react-native-code-push/issues/57
 [#59]: https://github.com/updatetheapp/react-native-code-push/issues/59
 [#60]: https://github.com/updatetheapp/react-native-code-push/issues/60
+[#65]: https://github.com/updatetheapp/react-native-code-push/issues/65
 [#72]: https://github.com/updatetheapp/react-native-code-push/issues/72
