@@ -4,6 +4,15 @@
 
 Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you need a new store build.
 
+### Smaller downloads
+
+- The JavaScript file of an update can now come as a patch for the one that the phone already has, from the installed update or from the store build. Nothing changes in your app, and nothing changes until your update server sends patches: the requests are the same as before, and a server that does not know patches works as before.
+  - The server adds a list to `update_info` in the answer of the update check: `"bundle_patches": [{ "version": 1, "base_hash": "<SHA-256 of the old JavaScript file>", "url": "https://..." }]`. Without the list the phone downloads the full update, so the server can switch patches off at any time. `CodePushBundlePatch.java` describes the zip at this address.
+  - The phone tries a patch once for each update, for five minutes at most. If anything goes wrong, it downloads the full update at once, and a failed patch never blocks an update.
+  - All checks of an update stay, also the one of the signature. With a patch the hash of the content is always checked, also without `CodePushVerifyUpdateHash`.
+  - New: `bundlePatchResult` in the package that `download()` gives. It is `applied`, or it says why the full update was used. The library does not send it to the server.
+  - Only an app with the native code of 9.1.0 uses patches. On an older native part, JavaScript ignores the list.
+
 ### Fixed on Android
 
 - A failed download could remove the update to go back to. If the next update was then broken, the bundle of the store build ran. Each download now has its own folder, also when two run at the same time, for example after `restartApp()` during a download. The update replaces the old folder only when it is complete and checked. What a broken download leaves is removed at once. If the app ended during the download, it is removed at a start one hour or more after the last write. This is also true for an update that is refused. ([#52], [#57])
