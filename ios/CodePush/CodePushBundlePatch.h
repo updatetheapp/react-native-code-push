@@ -51,6 +51,9 @@ extern const NSTimeInterval CodePushBundlePatchMaxTrySeconds;
  * Before the request for the patch. The process can end at any moment from there on, for example because the
  * server does not answer and the user closes the app. Then the next start must not do the same again. So each
  * update has one try.
+ *
+ * Only when the working folder of the download exists: the record is written next to it, in the CodePush folder, and
+ * a new install does not have that folder yet.
  */
 - (BOOL)startTryWithMaxSeconds:(NSTimeInterval)maxSeconds error:(NSError **)error;
 
