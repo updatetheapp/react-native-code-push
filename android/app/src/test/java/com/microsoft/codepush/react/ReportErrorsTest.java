@@ -377,6 +377,24 @@ public class ReportErrorsTest {
         assertEquals(2, errorsOfTheApp.size());
     }
 
+    // A second process can be faster, and then the rollback is not on the list any more.
+    @Test
+    public void theReportForTheRetryDoesNotKeepTheError() throws Exception {
+        startUpdate("broken");
+        fail("Error: secret" + STACK);
+        startAgain();
+        ReadableMap report = statusReport();
+        app.module.recordStatusReported(report);
+
+        app.module.saveStatusReportForRetry(report);
+
+        assertFalse(app.context.fakePreferences.stored.toString().contains("secret"));
+        JSONObject retry = new JSONObject(app.context.fakePreferences.stored.get("CODE_PUSH_RETRY_DEPLOYMENT_REPORT"));
+        assertEquals("DeploymentFailed", retry.getString("status"));
+        assertEquals("broken", retry.getJSONObject("package").getString("packageHash"));
+        assertFalse(retry.has("failure"));
+    }
+
     // For example a crash in native code.
     @Test
     public void anEndWithoutAnErrorHasOnlyTheReason() throws Exception {

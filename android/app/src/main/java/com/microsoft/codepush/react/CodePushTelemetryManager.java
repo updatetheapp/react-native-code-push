@@ -21,6 +21,7 @@ public class CodePushTelemetryManager {
     private final String DEPLOYMENT_FAILED_STATUS = "DeploymentFailed";
     private final String DEPLOYMENT_KEY_KEY = "deploymentKey";
     private final String DEPLOYMENT_SUCCEEDED_STATUS = "DeploymentSucceeded";
+    private final String FAILURE_KEY = "failure";
     private final String LABEL_KEY = "label";
     private final String LAST_DEPLOYMENT_REPORT_KEY = "CODE_PUSH_LAST_DEPLOYMENT_REPORT";
     private final String PACKAGE_KEY = "package";
@@ -118,7 +119,7 @@ public class CodePushTelemetryManager {
                 }
             }
         }
-        reportMap.putMap("failure", failure);
+        reportMap.putMap(FAILURE_KEY, failure);
     }
 
     void observeErrors() {
@@ -292,6 +293,8 @@ public class CodePushTelemetryManager {
 
         setLastRollbackReportFailed(false);
         JSONObject statusReportJSON = CodePushUtils.convertReadableToJsonObject(statusReport);
+        // Nothing would remove the text of the error there when the option is gone.
+        statusReportJSON.remove(FAILURE_KEY);
         mSettings.edit().putString(RETRY_DEPLOYMENT_REPORT_KEY, statusReportJSON.toString()).commit();
     }
 
