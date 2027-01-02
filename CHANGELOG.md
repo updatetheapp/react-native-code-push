@@ -31,7 +31,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - A restart in the moment in which the answer to an update check arrives could crash the app. This is fixed for apps that use the `fetch` of React Native. An app with its own `fetch`, also the one that Expo 58 installs, still sends the check through that one. ([#51])
 - A good update could be blocked for ever when the library went back to the version before during the download, and the server had sent only the changed files. Now the download fails, and the next check loads the update. ([#77])
 - A refused update left its files on the disk. Now nothing stays, and what earlier versions left is removed at the next start. ([#57])
-- The phone now keeps why and when an update failed, and how often: `signature_missing`, `signature_wrong`, `hash_wrong`, `not_a_package` (the content cannot be used, for example there is no bundle in it), `crashed` (rolled back after a fatal JavaScript error) or `no_start` (rolled back, it ended without a report and without such an error). Each later check that finds the same update says it in the log, and `getFailedUpdate` and `clearFailedUpdate` work as on Android. What blocks an update is the same as before. A refused update is not reported to the server on iOS yet. ([#71])
+- The phone now keeps why and when an update failed, and how often: `signature_missing`, `signature_wrong`, `hash_wrong`, `not_a_package` (the content cannot be used, for example there is no bundle in it), `crashed` (rolled back after a fatal JavaScript error) or `no_start` (rolled back, it ended without a report and without such an error). Each later check that finds the same update says it in the log, and `getFailedUpdate` and `clearFailedUpdate` work as on Android. What blocks an update is the same as before. The next start reports a refused update to the server as a failed update, in the same form as a rollback, once for each phone. So the number of failed installs of a release can go up. ([#71])
 - A broken update could stay without a rollback, or a good one could be blocked, when another bundle ran than that of the installed update. This happens when the app gives React Native a bundle URL that it read once and something else reloads the app, or when the files of the update cannot be read at a start. ([#43])
 - An update that still waited for the restart could be reported to the server as installed. ([#44])
 - In an app with two React Native hosts, a good update was rolled back when the second host started before the update reported ready. An old `RCTBridge` that is left in the AppDelegate counts as a host too, and the log now names it. ([#46])
@@ -62,6 +62,14 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 ### New in the native part on Android
 
 - `setLibraryValue` and `getLibraryValue`, a small store for the JavaScript of this library. So a later version can save something without a new build for Google Play. Your app does not need it. Now the library keeps one value there: the deployment key that got the report of the store version. It is for one process of the app.
+
+### New on iOS, off by default
+
+- **`CodePushReportErrors`**: the phone keeps the first fatal JavaScript error of an update that ends before it reports ready. Set it to `true` in `Info.plist`, next to `CodePushDeploymentKey`. The error goes only to your update server, in the failure report that the library sends anyway, as `failure: { reason, name, message, stack }`. It has at most 500 characters of the message and 20 lines of the stack. Without the option nothing is saved or sent. The message can hold data of the user if your app writes such data into its errors. If you turn it on, name crash data in your privacy policy, in the privacy details of the App Store and in the privacy manifest of your app (`NSPrivacyCollectedDataTypeCrashData`, linked to the device, for app functionality). With the option on, a crash service can show `CodePush` at the top of the native stack of a fatal JavaScript error, because the library passes the error on. The error itself is the same.
+
+### New in the native part on iOS
+
+- `setLibraryValue` and `getLibraryValue`, a small store for the JavaScript of this library. So a later version can save something without a new build for the App Store. Your app does not need it. Now the library keeps one value there: the deployment key that got the report of the store version.
 
 ### Native libraries
 

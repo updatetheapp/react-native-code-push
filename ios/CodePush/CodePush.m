@@ -61,6 +61,11 @@ static NSString *const DeploymentSucceeded = @"DeploymentSucceeded";
 // These keys represent the names we use to store data in NSUserDefaults
 static NSString *const FailedUpdatesKey = @"CODE_PUSH_FAILED_UPDATES";
 static NSString *const PendingUpdateKey = @"CODE_PUSH_PENDING_UPDATE";
+// The values that the JavaScript of the library saves, all under one key, so that no name can meet one of the keys above.
+static NSString *const LibraryValuesKey = @"CODE_PUSH_LIBRARY_VALUES";
+static const NSUInteger MaxLibraryKeyLength = 64;
+static const NSUInteger MaxLibraryValueLength = 4096;
+static const NSUInteger MaxLibraryValues = 50;
 
 // These keys are already "namespaced" by the PendingUpdateKey, so
 // their values don't need to be obfuscated to prevent collision with app data
@@ -130,6 +135,7 @@ static BOOL appHandledFatalError = NO;
 
 // What React Native writes into the message of a fatal error that ends the screen. It writes the first one when the
 // bundle did not run to its end, and the second one when React took the components away.
+static NSString *const JavaScriptErrorMark = @"Unhandled JS Exception: ";
 static NSString *const LoadErrorMark = @"[runtime not ready]: ";
 static NSString *const ComponentErrorMark = @"This error is located at:";
 
@@ -286,6 +292,7 @@ static NSString *const LatestRollbackCountKey = @"count";
         [self repairPendingUpdate];
         [CodePushPackage removeUnfinishedDownloads];
         [self removeFilesOfFailedUpdates];
+        [self removeErrorsOfOtherUpdates];
     }
 
     NSString *logMessageFormat = @"Loading JS bundle from %@";
@@ -870,8 +877,54 @@ static NSString *const LatestRollbackCountKey = @"count";
         appHandledFatalError = appHandledFatalError || isHandled;
         [self loadingUpdateHadFatalError:isHandled];
         [self leaveUpdateIfErrorEndsTheScreen:message];
+        if ([message hasPrefix:JavaScriptErrorMark]) {
+            [self saveErrorOfLoadingUpdate];
+        }
     });
     functionWithObserver = RCTGetLogFunction();
+}
+
+/*
+ * For the option CodePushReportErrors. The log has no stack, only the error object has it. React Native gives that to
+ * the fatal handler right after it logged the error, and it asks for the handler only then. So for this one call there
+ * is a handler of our own. It puts the handler from before back, and then that one gets the error. Without one it does
+ * what React Native does. So it does not matter when the app or a crash reporter sets its handler.
+ */
++ (void)saveErrorOfLoadingUpdate
+{
+    NSDictionary *pendingUpdate = [CodePush pendingUpdate];
+    if (![CodePushConfig current].reportsErrors || isRunningBinaryVersion || ![pendingUpdate[PendingUpdateIsLoadingKey] boolValue]) {
+        return;
+    }
+
+    RCTFatalHandler handlerBefore = RCTGetFatalHandler();
+    RCTSetFatalHandler(^(NSError *error) {
+        RCTSetFatalHandler(handlerBefore);
+        @try {
+            [CodePushTelemetryManager saveError:error ofUpdate:pendingUpdate[PendingUpdateHashKey]];
+        } @catch (NSException *exception) {
+            CPLog(@"The error of the update could not be saved: %@", exception);
+        }
+
+        if (handlerBefore) {
+            handlerBefore(error);
+            return;
+        }
+#ifndef DEBUG
+        // The same as in RCTFatal.
+        NSMutableDictionary *userInfo = [error.userInfo mutableCopy];
+        userInfo[@"RCTUntruncatedMessageKey"] = RCTFormatError(error.localizedDescription, [self stackOfError:error], -1);
+        @throw [[NSException alloc] initWithName:[NSString stringWithFormat:@"%@: %@", RCTFatalExceptionName, error.localizedDescription]
+                                          reason:RCTFormatError(error.localizedDescription, [self stackOfError:error], 175)
+                                        userInfo:userInfo];
+#endif
+    });
+}
+
++ (NSArray *)stackOfError:(NSError *)error
+{
+    NSArray *stack = error.userInfo[RCTJSStackTraceKey];
+    return [stack isKindOfClass:[NSArray class]] ? stack : nil;
 }
 
 + (void)loadingUpdateHadFatalError:(BOOL)isHandled
@@ -1079,6 +1132,11 @@ static NSString *const LatestRollbackCountKey = @"count";
     return nil;
 }
 
++ (NSString *)failureReasonOfUpdate:(NSString *)packageHash
+{
+    return [self failedUpdateWithHash:packageHash][FailureReasonKey];
+}
+
 /*
  * This method checks to see whether a specific package hash
  * represents a downloaded and installed update, that hasn't
@@ -1145,7 +1203,9 @@ static NSString *const LatestRollbackCountKey = @"count";
     } else {
         // Write the current package's metadata to the "failed list"
         NSDictionary *pendingUpdate = [CodePush pendingUpdate];
-        BOOL hadError = [pendingUpdate[PendingUpdateHadAnyErrorKey] boolValue] || [pendingUpdate[PendingUpdateHasFatalErrorKey] boolValue];
+        // The record knows only the last start, a saved error can be from one before. The report has that error in it.
+        BOOL hadError = [pendingUpdate[PendingUpdateHadAnyErrorKey] boolValue] || [pendingUpdate[PendingUpdateHasFatalErrorKey] boolValue] ||
+                        [CodePushTelemetryManager hasSavedError:failedPackage[PackageHashKey]];
         [self saveFailedUpdate:failedPackage failureReason:hadError ? CodePushFailureCrashed : CodePushFailureNoStart];
         [self setLatestRollbackInfo:failedPackage[PackageHashKey]];
         [CodePushTelemetryManager saveRollbackReport:failedPackage];
@@ -1161,14 +1221,15 @@ static NSString *const LatestRollbackCountKey = @"count";
  * to store its hash so that it can be ignored on future
  * attempts to check the server for an update. The reason is that of the last
  * time. An entry of an earlier version has none, and counts as one failure.
+ * It returns NO if the update is on the list already, or has no hash to remember it by.
  */
-+ (void)saveFailedUpdate:(NSDictionary *)failedPackage
++ (BOOL)saveFailedUpdate:(NSDictionary *)failedPackage
            failureReason:(NSString *)failureReason
 {
     NSString *packageHash = failedPackage[PackageHashKey];
     if (![packageHash isKindOfClass:[NSString class]]) {
         // The list is searched by hash, so there is nothing to remember. NSNull would stop the app here.
-        return;
+        return NO;
     }
 
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
@@ -1185,6 +1246,7 @@ static NSString *const LatestRollbackCountKey = @"count";
     [failedUpdates addObject:entry];
     [preferences setObject:failedUpdates forKey:FailedUpdatesKey];
     [preferences synchronize];
+    return oldEntry == nil;
 }
 
 /*
@@ -1226,6 +1288,14 @@ static NSString *const LatestRollbackCountKey = @"count";
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
     [preferences removeObjectForKey:PendingUpdateKey];
     [preferences synchronize];
+    [CodePushTelemetryManager removeErrorsOfUpdatesExcept:nil];
+}
+
+// An error belongs to the update that is installed, or to a report that is not sent yet.
++ (void)removeErrorsOfOtherUpdates
+{
+    NSDictionary *pendingUpdate = [CodePush pendingUpdate];
+    [CodePushTelemetryManager removeErrorsOfUpdatesExcept:pendingUpdate[PendingUpdateHashKey]];
 }
 
 + (void)restorePendingUpdate:(NSDictionary *)pendingUpdate
@@ -1407,7 +1477,10 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
         // The download failed
         failCallback:^(NSError *err) {
             if ([CodePushErrorUtils isCodePushError:err]) {
-                [CodePush saveFailedUpdate:mutableUpdatePackage failureReason:[CodePushErrorUtils failureReasonOfError:err]];
+                if ([CodePush saveFailedUpdate:mutableUpdatePackage failureReason:[CodePushErrorUtils failureReasonOfError:err]]) {
+                    // The next start reports it like a rollback, the only failure that the servers know.
+                    [CodePushTelemetryManager saveRollbackReport:mutableUpdatePackage];
+                }
             }
             reject([NSString stringWithFormat: @"%lu", (long)err.code], err.localizedDescription, err);
         }];
@@ -1578,6 +1651,7 @@ RCT_EXPORT_METHOD(installUpdate:(NSDictionary*)updatePackage
         [self savePendingUpdate:updatePackage[PackageHashKey]
                       isLoading:NO
                        replaces:nil];
+        [[self class] removeErrorsOfOtherUpdates];
 
         _installMode = installMode;
         if (_installMode == CodePushInstallModeOnNextResume || _installMode == CodePushInstallModeOnNextSuspend) {
@@ -1683,6 +1757,39 @@ RCT_EXPORT_METHOD(clearFailedUpdate:(NSString *)packageHash
     }
     [preferences synchronize];
     resolve(@YES);
+}
+
+/*
+ * A small store for the JavaScript of the library, which a later version can use without new native code. A value of
+ * null removes the key. The answer is NO, and nothing changes, if the key or the value is too long or if there are too
+ * many keys. Native code never reads these values. JavaScript must check that this method and the next one exist.
+ */
+RCT_EXPORT_METHOD(setLibraryValue:(NSString *)key
+                            value:(NSString *)value
+                          resolve:(RCTPromiseResolveBlock)resolve
+                           reject:(RCTPromiseRejectBlock)reject)
+{
+    if (key.length == 0 || key.length > MaxLibraryKeyLength || value.length > MaxLibraryValueLength) {
+        resolve(@NO);
+        return;
+    }
+
+    // During a restart there can be two modules.
+    __block BOOL isSaved = YES;
+    [CodePushPreferences changeObjectForKey:LibraryValuesKey by:^id(NSDictionary *oldValues) {
+        NSMutableDictionary *values = [NSMutableDictionary dictionaryWithDictionary:oldValues];
+        values[key] = value;
+        isSaved = values.count <= MaxLibraryValues;
+        return isSaved ? values : oldValues;
+    }];
+    resolve(@(isSaved));
+}
+
+RCT_EXPORT_METHOD(getLibraryValue:(NSString *)key
+                          resolve:(RCTPromiseResolveBlock)resolve
+                           reject:(RCTPromiseRejectBlock)reject)
+{
+    resolve(key ? [CodePushPreferences objectForKey:LibraryValuesKey][key] : nil);
 }
 
 RCT_EXPORT_METHOD(setLatestRollbackInfo:(NSString *)packageHash
@@ -1825,10 +1932,7 @@ RCT_EXPORT_METHOD(getNewStatusReport:(RCTPromiseResolveBlock)resolve
 
     NSDictionary *report = isRollbackFirst ? [CodePushTelemetryManager getSavedRollbackReport] : nil;
     report = report ?: [self getReportOfRunningVersion];
-    if (!report && !_isFirstRunAfterUpdate) {
-        report = [CodePushTelemetryManager getSavedRollbackReport];
-    }
-    resolve(report);
+    resolve(report ?: [CodePushTelemetryManager getSavedRollbackReport]);
 }
 
 - (NSDictionary *)getReportOfRunningVersion
@@ -1849,6 +1953,7 @@ RCT_EXPORT_METHOD(getNewStatusReport:(RCTPromiseResolveBlock)resolve
 RCT_EXPORT_METHOD(recordStatusReported:(NSDictionary *)statusReport)
 {
     [CodePushTelemetryManager recordStatusReported:statusReport];
+    [self.class removeErrorsOfOtherUpdates];
 }
 
 RCT_EXPORT_METHOD(saveStatusReportForRetry:(NSDictionary *)statusReport)

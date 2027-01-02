@@ -17,6 +17,8 @@
 - (void)isFailedUpdate:(NSString *)packageHash resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
 - (void)getFailedUpdate:(NSString *)packageHash resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
 - (void)clearFailedUpdate:(NSString *)packageHash resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
+- (void)setLibraryValue:(NSString *)key value:(NSString *)value resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
+- (void)getLibraryValue:(NSString *)key resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject;
 - (void)allow:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)disallow:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)clearPendingRestart:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
@@ -30,9 +32,9 @@
 @interface CodePush (TestsOfPrivateClassMethods)
 + (BOOL)registerStartOfPendingUpdate;
 + (void)rollbackPackage;
++ (BOOL)saveFailedUpdate:(NSDictionary *)failedPackage failureReason:(NSString *)failureReason;
 + (NSDictionary *)pendingUpdate;
 + (void)restorePendingUpdate:(NSDictionary *)pendingUpdate;
-+ (void)saveFailedUpdate:(NSDictionary *)failedPackage failureReason:(NSString *)failureReason;
 @end
 
 @interface CodePushPackage (Tests)
@@ -52,6 +54,11 @@ static NSMutableArray<NSDictionary *> *progressEvents;
 
 static const RCTPromiseResolveBlock ignoreResult = ^(id result) {};
 static const RCTPromiseRejectBlock ignoreError = ^(NSString *code, NSString *message, NSError *error) {};
+
+@interface CodePushTelemetryManager (Tests)
++ (NSString *)withoutFolders:(NSString *)text;
++ (NSDictionary *)entryOfError:(NSError *)error;
+@end
 
 #pragma mark - React Native
 
@@ -1575,6 +1582,46 @@ TEST(rollbackReportThatFailsDoesNotFreezeTheApp) { checkNoFreezeWith(^{ prepareA
 TEST(otherReportDoesNotFreezeTheApp) { checkNoFreezeWith(nothing, ^{ [module recordStatusReported:@{ @"appVersion": @"1.0.0" }]; }); }
 TEST(otherReportThatFailsDoesNotFreezeTheApp) { checkNoFreezeWith(nothing, ^{ [module saveStatusReportForRetry:@{ @"appVersion": @"1.0.0" }]; }); }
 
+static void setReportErrors(id value);
+
+// The stack comes with the error that React Native gives to the fatal handler.
+static void failWithAnErrorToSave(void)
+{
+    failInJavaScript(RCTLogLevelFatal);
+    RCTGetFatalHandler()([NSError errorWithDomain:@"test" code:0 userInfo:@{ NSLocalizedDescriptionKey: @"Unhandled JS Exception: Error: a timer" }]);
+}
+
+TEST(errorToReportDoesNotFreezeTheApp)
+{
+    setReportErrors(@YES);
+    RCTSetFatalHandler(^(NSError *error) {});
+    checkNoFreezeWith(nothing, ^{ failWithAnErrorToSave(); });
+    // Alone, because above the first write is only the mark of the error. Only the first error of an update is saved.
+    checkNoFreezeWith(nothing, ^{
+        [CodePushTelemetryManager saveError:[NSError errorWithDomain:@"test" code:0 userInfo:nil] ofUpdate:NSUUID.UUID.UUIDString];
+    });
+}
+
+// The removal of the saved errors on both threads.
+TEST(removalOfErrorsDoesNotFreezeTheApp)
+{
+    setReportErrors(@YES);
+    checkNoFreezeWith(^{
+        for (NSString *hash in @[@"update", @"earlier"]) {
+            [CodePushTelemetryManager saveError:[NSError errorWithDomain:@"test" code:0 userInfo:nil] ofUpdate:hash];
+        }
+    }, ^{ [CodePushTelemetryManager removeErrorsOfUpdatesExcept:@"update"]; });
+}
+
+TEST(libraryValueDoesNotFreezeTheApp)
+{
+    __block int number = 0;
+    checkNoFreezeWith(nothing, ^{ [module setLibraryValue:@"key" value:@(number++).stringValue resolve:ignoreResult reject:ignoreError]; });
+    checkNoFreeze(@"value on the main thread", nothing,
+                  ^{ [module setLibraryValue:@"main" value:@(number++).stringValue resolve:ignoreResult reject:ignoreError]; },
+                  ^{ [module setLibraryValue:@"key" value:@(number++).stringValue resolve:ignoreResult reject:ignoreError]; });
+}
+
 // The first use of the configuration saves the id of the phone. Until the class is ready, every other thread waits for it.
 TEST(beforeTheStart_firstUseOfTheConfigurationDoesNotFreezeTheApp)
 {
@@ -2565,6 +2612,19 @@ TEST(firstRunOfAnUpdateIsReportedBeforeAnOldRollback)
     CHECK([failedHash(nextReport()) isEqualToString:@"broken"], @"The rollback is not reported");
 }
 
+// The server knows the version that starts for the first time, so only the rollback is left to report.
+TEST(rollbackIsReportedInTheFirstRunOfAKnownVersion)
+{
+    rollBackInLaunch2(@"broken");
+    if (launchNumber() == 2) {
+        reportArrives(@{ @"package": package(@"good"), @"status": @"DeploymentSucceeded" });
+        install(@"good", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    NSDictionary *report = nextReport();
+    CHECK([failedHash(report) isEqualToString:@"broken"], @"%@", report);
+}
+
 TEST(waitingUpdateIsNotReportedAsInstalled)
 {
     if (launchNumber() == 0) {
@@ -3186,6 +3246,477 @@ TEST(restartKeepsTheBundleOfMetro)
     CHECK([manager.bundleURL isEqual:metro], @"Loads %@", manager.bundleURL);
 }
 
+#pragma mark - The error of a failed update
+
+static void setReportErrors(id value)
+{
+    Method method = class_getInstanceMethod(NSBundle.class, @selector(objectForInfoDictionaryKey:));
+    id (*original)(id, SEL, NSString *) = (void *)method_getImplementation(method);
+    method_setImplementation(method, imp_implementationWithBlock(^id(id self, NSString *key) {
+        return [key isEqualToString:@"CodePushReportErrors"] ? value : original(self, @selector(objectForInfoDictionaryKey:), key);
+    }));
+    setenv("CODEPUSH_TEST_REPORT_ERRORS", "YES", 1); // The next launch has it from its start.
+}
+
+static NSDictionary *savedErrors(void)
+{
+    return [NSUserDefaults.standardUserDefaults dictionaryForKey:@"CODE_PUSH_UPDATE_ERRORS"];
+}
+
+static NSError *javaScriptError(NSString *message, id stack)
+{
+    return [NSError errorWithDomain:@"RCTErrorDomain" code:0 userInfo:@{
+        NSLocalizedDescriptionKey: [@"Unhandled JS Exception: " stringByAppendingString:message], RCTJSStackTraceKey: stack }];
+}
+
+static NSArray *stackOf(NSUInteger count, NSString *function)
+{
+    NSMutableArray *frames = [NSMutableArray array];
+    for (NSUInteger i = 0; i < count; i++) {
+        [frames addObject:@{ @"methodName": function, @"file": @"/var/mobile/Containers/Data/ID/app.jsbundle", @"lineNumber": @1, @"column": @(i) }];
+    }
+    return frames;
+}
+
+// Without a handler, React Native throws an exception. Returns it.
+static NSException *fail(NSString *message, id stack)
+{
+    @try {
+        RCTFatal(javaScriptError(message, stack));
+    } @catch (NSException *exception) {
+        return exception;
+    }
+    return nil;
+}
+
+// The error ends the first start of an update. Returns what the next launch reports.
+static NSDictionary *failureAfter(NSString *message, id stack)
+{
+    setReportErrors(@YES);
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    if (launchNumber() == 2) {
+        fail(message, stack);
+        launchAgain(UIApplicationStateActive);
+    }
+    return nextReport()[@"failure"];
+}
+
+TEST(errorOfAFailedUpdateIsInTheReport)
+{
+    setReportErrors(@"true");
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    if (launchNumber() == 2) {
+        CHECK(fail(@"[runtime not ready]: TypeError: x is not a function", stackOf(2, @"render")), @"The app did not end");
+        CHECK([savedErrors()[@"second"][@"time"] doubleValue] > 1e12, @"Saved: %@", savedErrors());
+        launchAgain(UIApplicationStateActive);
+    }
+    NSDictionary *report = nextReport();
+    NSDictionary *expected = @{ @"reason": @"crashed", @"name": @"TypeError", @"message": @"x is not a function", @"stack": @"render@app.jsbundle:1:0\nrender@app.jsbundle:1:1" };
+    CHECK([report[@"failure"] isEqual:expected], @"Report: %@", report);
+    CHECK([report[@"package"][@"packageHash"] isEqualToString:@"second"], @"Report: %@", report);
+    call(^{ [module saveStatusReportForRetry:report]; });
+    CHECK([nextReport()[@"failure"] isEqual:expected], @"The error is not in the second try");
+    reportArrives(report);
+    CHECK(!savedErrors(), @"Still there: %@", savedErrors());
+}
+
+TEST(nothingIsSavedWithoutTheOption)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    __block int handlers = 0;
+    RCTAddLogFunction(^(RCTLogLevel level, RCTLogSource source, NSString *fileName, NSNumber *lineNumber, NSString *message) { handlers += RCTGetFatalHandler() != nil; });
+    fail(@"Error: x", stackOf(1, @"f"));
+    CHECK(handlers == 0 && !savedErrors(), @"%d handlers, saved: %@", handlers, savedErrors());
+    [CodePush rollbackPackage];
+    NSDictionary *report = nextReport();
+    CHECK(report.count == 2 && report[@"package"] && report[@"status"], @"Report: %@", report);
+}
+
+TEST(errorIsRemovedWhenTheOptionIsGone)
+{
+    [NSUserDefaults.standardUserDefaults setObject:@{ @"old": @{} } forKey:@"CODE_PUSH_UPDATE_ERRORS"];
+    if (launchNumber() == 0) {
+        launchAgain(UIApplicationStateActive);
+    }
+    [NSUserDefaults.standardUserDefaults setObject:@{ @"old": @{} } forKey:@"CODE_PUSH_UPDATE_ERRORS"];
+    install(@"new", CodePushInstallModeOnNextRestart);
+    CHECK(!savedErrors(), @"Still there: %@", savedErrors());
+}
+
+TEST(appEndsAsWithoutTheOption)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    NSString *message = [@"Error: " stringByPaddingToLength:300 withString:@"long " startingAtIndex:0];
+    NSException *without = fail(message, stackOf(3, @"f"));
+    setReportErrors(@YES);
+    NSException *with = fail(message, stackOf(3, @"f"));
+    CHECK(with && [with.name isEqualToString:without.name] && [with.reason isEqualToString:without.reason] && [with.userInfo isEqual:without.userInfo], @"%@ and %@", without, with);
+    CHECK(!RCTGetFatalHandler(), @"A handler stays");
+    CHECK(savedErrors().count == 1, @"Saved: %@", savedErrors());
+}
+
+// Also one that the app sets after the update started, as a crash reporter does.
+TEST(handlerOfTheAppGetsTheErrorOnce)
+{
+    setReportErrors(@YES);
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    for (int i = 1; i <= 2; i++) {
+        NSMutableArray *errors = [NSMutableArray array];
+        RCTFatalHandler handler = ^(NSError *error) { [errors addObject:error]; };
+        RCTSetFatalHandler(handler);
+        NSError *error = javaScriptError([NSString stringWithFormat:@"Error: %d", i], NSNull.null);
+        RCTFatal(error);
+        CHECK(errors.count == 1 && errors[0] == error, @"Got %@", errors);
+        CHECK(RCTGetFatalHandler() == handler, @"The handler is another one");
+    }
+    NSDictionary *saved = savedErrors()[@"second"];
+    CHECK([saved[@"message"] isEqualToString:@"1"], @"Not the first error: %@", saved);
+    CHECK(!saved[@"stack"], @"A stack that is not known is left out: %@", saved);
+}
+
+TEST(errorOfAnUpdateThatIsReadyIsNotSaved)
+{
+    setReportErrors(@YES);
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    fail(@"Error: early", stackOf(1, @"f"));
+    CHECK(savedErrors()[@"second"], @"Nothing was saved");
+    confirm();
+    CHECK(!savedErrors(), @"Still there: %@", savedErrors());
+    fail(@"Error: late", stackOf(1, @"f"));
+    CHECK(!savedErrors(), @"Saved: %@", savedErrors());
+}
+
+TEST(errorOfTheStoreBundleIsNotSaved)
+{
+    setReportErrors(@YES);
+    install(@"update", CodePushInstallModeOnNextRestart);
+    fail(@"Error: x", stackOf(1, @"f"));
+    CHECK(!savedErrors(), @"Saved: %@", savedErrors());
+}
+
+TEST(errorGoesAwayWithItsUpdate)
+{
+    setReportErrors(@YES);
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    fail(@"Error: x", stackOf(1, @"f"));
+    CHECK(savedErrors()[@"second"], @"Nothing was saved");
+    install(@"third", CodePushInstallModeOnNextRestart);
+    CHECK(!savedErrors(), @"Still there: %@", savedErrors());
+}
+
+TEST(longErrorIsCut)
+{
+    // The limit is in the middle of a character of two units.
+    NSString *message = [[@"" stringByPaddingToLength:499 withString:@"m" startingAtIndex:0] stringByAppendingString:[@"" stringByPaddingToLength:100000 withString:@"\U0001F600" startingAtIndex:0]];
+    NSDictionary *failure = failureAfter([@"Error: " stringByAppendingString:message], stackOf(100, @"f"));
+    CHECK([failure[@"message"] length] == 499, @"%lu characters", (unsigned long)[failure[@"message"] length]);
+    CHECK([failure[@"stack"] componentsSeparatedByString:@"\n"].count == 20, @"Stack: %@", failure[@"stack"]);
+}
+
+// 41 s on a Mac when the time grew with the square of the slashes, and base64 is full of them. Counted is the time of
+// the processor, and the limit is more than 100 times of what it takes, so a busy computer does not matter.
+TEST(manySlashesDoNotHoldTheApp)
+{
+    setReportErrors(@YES);
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    NSString *slashes = [@"" stringByPaddingToLength:10000 withString:@"/" startingAtIndex:0];
+    clock_t start = clock();
+    fail([@"Error: " stringByAppendingString:slashes], stackOf(1, @"f"));
+    [CodePushTelemetryManager withoutFolders:slashes];
+    double seconds = (double)(clock() - start) / CLOCKS_PER_SEC;
+    CHECK(seconds < 0.5, @"It took %f s", seconds);
+    CHECK([savedErrors()[@"second"][@"message"] length] == 500, @"Saved: %@", savedErrors());
+}
+
+static NSString *(*withoutFolders)(id self, SEL command, NSString *text);
+static BOOL isLockFree = NO;
+
+static NSString *withoutFoldersWhileAnotherThreadNeedsTheLock(id self, SEL command, NSString *text)
+{
+    dispatch_semaphore_t hasLock = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        [CodePushTelemetryManager removeErrorsOfUpdatesExcept:nil];
+        dispatch_semaphore_signal(hasLock);
+    });
+    isLockFree = dispatch_semaphore_wait(hasLock, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0;
+    return withoutFolders(self, command, text);
+}
+
+// The rollback on the main thread needs the same lock.
+TEST(searchInTheMessageDoesNotHoldTheLock)
+{
+    setReportErrors(@YES);
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    withoutFolders = (void *)method_setImplementation(class_getClassMethod(CodePushTelemetryManager.class, @selector(withoutFolders:)), (IMP)withoutFoldersWhileAnotherThreadNeedsTheLock);
+    fail(@"Error: x", stackOf(1, @"f"));
+    CHECK(isLockFree, @"Another thread waits for the search");
+    CHECK(savedErrors()[@"second"], @"Nothing was saved");
+}
+
+TEST(longStackIsCut)
+{
+    NSDictionary *failure = failureAfter(@"Error: x", stackOf(20, [@"" stringByPaddingToLength:1000 withString:@"f" startingAtIndex:0]));
+    CHECK([failure[@"stack"] length] == 4000, @"Another length");
+}
+
+TEST(pathsOfTheInstallationAreNotSaved)
+{
+    NSDictionary *failure = failureAfter(@"Error: see https://a.test/b/c\n    at App (/var/mobile/Containers/Data/Application/ID/Library/Application Support/CodePush/x/app.jsbundle:1:2)\n    at B (file:///var/ID/main.jsbundle:3:4)", stackOf(1, @"f"));
+    NSString *message = failure[@"message"];
+    CHECK([message isEqualToString:@"see https://a.test/b/c\n    at App (app.jsbundle:1:2)\n    at B (main.jsbundle:3:4)"], @"%@", message);
+
+    NSDictionary<NSString *, NSString *> *others = @{
+        @"": @"",
+        @"no path": @"no path",
+        @"/app.jsbundle": @"/app.jsbundle",
+        @"a bundle and /var/ID/x.png": @"a bundle and /var/ID/x.png",
+        @"/var/ID/x.bundle/image.png": @"x.bundle/image.png",
+        @"/a/one.bundle /b/two.bundle": @"two.bundle",
+        @"/a/one.bundle\n/b/two.bundle": @"one.bundle\ntwo.bundle",
+        @"at file:///a/x.bundle:1 and /b/y.bundle:2": @"at x.bundle:1 and y.bundle:2",
+        @"file:///x.bundle": @"file:x.bundle",
+    };
+    for (NSString *text in others) {
+        NSString *result = [CodePushTelemetryManager withoutFolders:text];
+        CHECK([result isEqualToString:others[text]], @"%@ became %@", text, result);
+    }
+}
+
+// The path of a simulator has the user name of the developer, and it is so long that many lines are short without it.
+TEST(pathAcrossTheCutIsNotSaved)
+{
+    NSString *identifier = @"8C0E6F0A-1111-2222-3333-444455556666";
+    NSString *line = [NSString stringWithFormat:@"\n    at M (/Users/developer/Library/Developer/CoreSimulator/Devices/%@/data/Containers/Data/Application/%@/Library/Application Support/CodePush/%@/CodePush/main.jsbundle:1:2)", identifier, identifier, OtherHash];
+    NSString *stack = [@"" stringByPaddingToLength:100 * line.length withString:line startingAtIndex:0];
+    // Each position of the cut in a line.
+    for (NSUInteger shift = 0; shift < line.length; shift++) {
+        NSString *message = [[@"" stringByPaddingToLength:shift withString:@"m" startingAtIndex:0] stringByAppendingString:stack];
+        NSString *saved = [CodePushTelemetryManager entryOfError:javaScriptError(message, NSNull.null)][@"message"];
+        if ([saved containsString:@"/Users"]) {
+            CHECK(NO, @"Shift %lu: %@", (unsigned long)shift, saved);
+            break;
+        }
+    }
+}
+
+// For example a crash in native code, or before the first line of JavaScript.
+TEST(crashWithoutAnErrorHasOnlyTheReason)
+{
+    setReportErrors(@YES);
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    if (launchNumber() == 2) {
+        launchAgain(UIApplicationStateActive);
+    }
+    NSDictionary *report = nextReport();
+    CHECK([report[@"failure"] isEqual:@{ @"reason": @"no_start" }], @"Report: %@", report);
+}
+
+// An app with its own fatal handler goes on after the error. The reason must fit to the error in the same report.
+TEST(updateWithASavedErrorCrashedAlsoWhenItsLastStartHadNone)
+{
+    setReportErrors(@YES);
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    if (launchNumber() == 2) {
+        RCTSetFatalHandler(^(NSError *error) {});
+        fail(@"Error: x", stackOf(1, @"f"));
+        closeTheApp();
+    }
+    if (launchNumber() == 3) {
+        launchAgain(UIApplicationStateActive);
+    }
+    NSDictionary *report = nextReport();
+    CHECK([report[@"failure"][@"reason"] isEqual:@"crashed"] && [report[@"failure"][@"message"] isEqual:@"x"], @"Report: %@", report);
+    CHECK([report[@"package"][@"failedReason"] isEqual:@"crashed"], @"Report: %@", report);
+}
+
+TEST(refusalHasItsReasonInTheFailure)
+{
+    setReportErrors(@YES);
+    if (launchNumber() == 0) {
+        begin(YES);
+        checkRefused(@"unsigned", zip(update(@"new")), hashOf(update(@"new")));
+        launchAgain(UIApplicationStateActive);
+    }
+    NSDictionary *report = nextReport();
+    CHECK([report[@"failure"] isEqual:@{ @"reason": @"signature_missing" }], @"Report: %@", report);
+}
+
+// JavaScript can take the update off the failed list before the server has the report.
+static NSDictionary *reportWithoutTheFailedList(NSString *message)
+{
+    setReportErrors(@YES);
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    if (launchNumber() == 2) {
+        if (message) {
+            fail(message, stackOf(1, @"f"));
+        }
+        launchAgain(UIApplicationStateActive);
+    }
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"CODE_PUSH_FAILED_UPDATES"];
+    NSDictionary *report = nextReport();
+    CHECK([report[@"status"] isEqualToString:@"DeploymentFailed"], @"Report: %@", report);
+    return report;
+}
+
+TEST(errorHasAReasonWithoutTheFailedList)
+{
+    NSDictionary *report = reportWithoutTheFailedList(@"Error: x");
+    CHECK([report[@"failure"][@"reason"] isEqualToString:@"crashed"], @"Report: %@", report);
+}
+
+TEST(unknownReasonIsNotInTheReport)
+{
+    NSDictionary *report = reportWithoutTheFailedList(nil);
+    CHECK(!report[@"failure"], @"Report: %@", report);
+}
+
+static void refuseToSaveErrors(id self, SEL command, id value, NSString *key)
+{
+    if ([key isEqualToString:@"CODE_PUSH_UPDATE_ERRORS"]) {
+        [NSException raise:NSGenericException format:@"The disk is full"];
+    }
+    saveValue(self, command, value, key);
+}
+
+TEST(errorOfTheAppSurvivesAFullDisk)
+{
+    setReportErrors(@YES);
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    __block int errors = 0;
+    RCTSetFatalHandler(^(NSError *error) { errors++; });
+    saveValue = (void *)method_setImplementation(class_getInstanceMethod(NSUserDefaults.class, @selector(setObject:forKey:)), (IMP)refuseToSaveErrors);
+    RCTFatal(javaScriptError(@"Error: x", stackOf(1, @"f")));
+    CHECK(errors == 1, @"The handler got %d errors", errors);
+}
+
+// The old bundle runs to its end after the restart. Its error must not go to the server as one of the new update.
+TEST(errorOfTheOldBundleIsNotSavedForTheNewUpdate)
+{
+    setReportErrors(@YES);
+    restartIntoASlowUpdate(YES);
+    RCTFatal(javaScriptError(@"Error: old", stackOf(1, @"f")));
+    CHECK(!savedErrors(), @"Saved: %@", savedErrors());
+
+    call(^{ [moduleInvalidatedLate invalidate]; });
+    RCTFatal(javaScriptError(@"Error: new", stackOf(1, @"f")));
+    CHECK([savedErrors()[@"second"][@"message"] isEqualToString:@"new"], @"Saved: %@", savedErrors());
+}
+
+// The new update is marked as loading before the reload, and the new module comes later. Until then the old bundle still
+// runs, for example the cleanup of its effects.
+static void checkErrorDuringTheReload(NSString *oldBundle)
+{
+    setReportErrors(@YES);
+    if (launchNumber() == 0) {
+        if (oldBundle) {
+            install(oldBundle, CodePushInstallModeOnNextRestart);
+        }
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        confirm();
+        install(@"second", CodePushInstallModeOnNextRestart);
+        __block int errors = 0;
+        RCTSetFatalHandler(^(NSError *error) { errors++; });
+        CodePush *oldModule = module;
+        invalidateIsLate = YES;
+        [NSNotificationCenter.defaultCenter addObserverForName:@"RCTTriggerReloadCommandNotification" object:nil queue:nil usingBlock:^(NSNotification *notification) {
+            CHECK(module == oldModule && [pendingUpdate()[@"hash"] isEqual:@"second"] && [pendingUpdate()[@"isLoading"] boolValue], @"Another moment: %@", pendingUpdate());
+            RCTFatal(javaScriptError(@"Error: old, before the new module", stackOf(1, @"f")));
+        }];
+        restart(NO);
+        CHECK(module != oldModule, @"There is no new module");
+        RCTFatal(javaScriptError(@"Error: old, after the new module", stackOf(1, @"f")));
+        CHECK(errors == 2, @"The handler of the app got %d errors", errors);
+        CHECK(!savedErrors(), @"Saved: %@", savedErrors());
+        call(^{ [oldModule invalidate]; });
+        launchAgain(UIApplicationStateActive);
+    }
+    NSDictionary *report = nextReport();
+    CHECK([failedHash(report) isEqual:@"second"] && [report[@"failure"] isEqual:@{ @"reason": @"no_start" }], @"Report: %@", report);
+}
+
+TEST(errorOfTheStoreBundleDuringTheReloadIsNotSavedForTheUpdate) { checkErrorDuringTheReload(nil); }
+TEST(errorOfAnUpdateDuringTheReloadIsNotSavedForTheNextOne) { checkErrorDuringTheReload(@"first"); }
+
+#pragma mark - Values of the library
+
+static BOOL setValue(NSString *key, NSString *value)
+{
+    __block id answer = nil;
+    call(^{ [module setLibraryValue:key value:value resolve:^(id result) { answer = result; } reject:ignoreError]; });
+    CHECK([answer isKindOfClass:[NSNumber class]], @"%@ answered %@", key, answer);
+    return [answer boolValue];
+}
+
+static NSString *getValue(NSString *key)
+{
+    __block id answer = @"no answer";
+    call(^{ [module getLibraryValue:key resolve:^(id result) { answer = result; } reject:ignoreError]; });
+    return answer;
+}
+
+static NSString *text(NSUInteger length)
+{
+    return [@"" stringByPaddingToLength:length withString:@"x" startingAtIndex:0];
+}
+
+TEST(libraryValueStaysAfterTheNextStart)
+{
+    if (launchNumber() == 0) {
+        CHECK(!getValue(@"a"), @"Got %@", getValue(@"a"));
+        CHECK(setValue(@"a", @"first") && setValue(@"a", @"\u00e9 \U0001F600") && setValue(@"empty", @""), @"Not saved");
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([getValue(@"a") isEqualToString:@"\u00e9 \U0001F600"], @"Got %@", getValue(@"a"));
+    CHECK([getValue(@"empty") isEqualToString:@""], @"Got %@", getValue(@"empty"));
+}
+
+TEST(nullRemovesALibraryValue)
+{
+    CHECK(setValue(@"a", @"1") && setValue(@"b", @"2"), @"Not saved");
+    CHECK(setValue(@"a", nil) && setValue(@"never there", nil), @"Another answer");
+    CHECK(!getValue(@"a") && [getValue(@"b") isEqualToString:@"2"], @"a is %@, b is %@", getValue(@"a"), getValue(@"b"));
+}
+
+TEST(tooLongLibraryValueIsRefused)
+{
+    CHECK(setValue(text(64), text(4096)), @"The limits are not allowed");
+    CHECK([getValue(text(64)) length] == 4096, @"Another length");
+    CHECK(!setValue(text(64), text(4097)), @"The value is too long");
+    CHECK([getValue(text(64)) length] == 4096, @"The value before is gone");
+    CHECK(!setValue(text(65), @"1") && !getValue(text(65)), @"The key is too long");
+    CHECK(!setValue(@"", @"1") && !getValue(@""), @"The key is empty");
+    CHECK(!setValue(nil, @"1") && !getValue(nil), @"There is no key");
+}
+
+TEST(fiftyLibraryValuesAreTheLimit)
+{
+    for (int i = 0; i < 50; i++) {
+        CHECK(setValue(@(i).stringValue, @"old"), @"Key %d was refused", i);
+    }
+    CHECK(!setValue(@"one more", @"1") && !getValue(@"one more"), @"More than 50 keys");
+    CHECK(setValue(@"7", @"new") && [getValue(@"7") isEqualToString:@"new"], @"An old key cannot be changed");
+    CHECK(setValue(@"8", nil) && setValue(@"one more", @"1"), @"The place of a removed key is not free");
+}
+
+// A key with the name of a key of the native code.
+TEST(libraryValueIsAwayFromTheStateOfTheLibrary)
+{
+    install(@"update", CodePushInstallModeOnNextRestart);
+    NSDictionary *pendingUpdate = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"CODE_PUSH_PENDING_UPDATE"];
+    CHECK(pendingUpdate && !getValue(@"CODE_PUSH_PENDING_UPDATE"), @"Got %@", getValue(@"CODE_PUSH_PENDING_UPDATE"));
+    CHECK(setValue(@"CODE_PUSH_PENDING_UPDATE", @"x") && setValue(@"CODE_PUSH_PENDING_UPDATE", nil), @"Not saved");
+    CHECK([[NSUserDefaults.standardUserDefaults dictionaryForKey:@"CODE_PUSH_PENDING_UPDATE"] isEqual:pendingUpdate], @"The state was changed");
+}
+
+TEST(libraryValueStaysWhenTheUpdatesAreCleared)
+{
+    CHECK(setValue(@"a", @"1"), @"Not saved");
+    [CodePush clearUpdates];
+    CHECK([getValue(@"a") isEqualToString:@"1"], @"Got %@", getValue(@"a"));
+}
+
 #pragma mark - Program
 
 int main(int argc, char **argv)
@@ -3207,6 +3738,9 @@ int main(int argc, char **argv)
         methodQueue = dispatch_queue_create("CodePush", DISPATCH_QUEUE_SERIAL);
         progressEvents = [NSMutableArray new];
 
+        if (getenv("CODEPUSH_TEST_REPORT_ERRORS")) {
+            setReportErrors(@YES);
+        }
         if ([name hasPrefix:@"beforeTheStart"]) {
             tests[name]();
             return failures > 0;

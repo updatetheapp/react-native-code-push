@@ -62,6 +62,12 @@
  */
 + (BOOL)isFailedHash:(NSString*)packageHash;
 
+/*
+ * This method returns why an update failed, one of the CodePushFailure constants. It is nil for an update that
+ * is not on the failed list, and for an entry of an earlier version.
+ */
++ (NSString *)failureReasonOfUpdate:(NSString *)packageHash;
+
 
 /*
  * This method is used to get information about the latest rollback.
@@ -104,6 +110,7 @@
 @property (copy) NSString *serverURL;
 @property (copy) NSString *publicKey;
 @property (readonly) BOOL verifiesUpdateHash;
+@property (readonly) BOOL reportsErrors;
 
 + (instancetype)current;
 
@@ -218,7 +225,11 @@ extern NSString *const CodePushFailureNoStart;       // It started and ended wit
 + (NSDictionary *)getSavedRollbackReport;
 + (BOOL)didLastRollbackReportFail;
 + (BOOL)hasSavedRollbackReport:(NSString *)packageHash;
++ (BOOL)hasSavedError:(NSString *)packageHash;
 + (void)saveStatusReportForRetry:(NSDictionary *)statusReport;
+
++ (void)saveError:(NSError *)error ofUpdate:(NSString *)packageHash;
++ (void)removeErrorsOfUpdatesExcept:(NSString *)packageHash;
 
 @end
 
