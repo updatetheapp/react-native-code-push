@@ -8,8 +8,10 @@ import org.json.JSONObject;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
 import java.net.URL;
@@ -319,6 +321,21 @@ public class CodePushUpdateManager {
         throw new IOException("Unable to move the update to " + folderPath);
     }
 
+    // For example the login page of a Wi-Fi or the error page of a proxy. No JavaScript starts with "<".
+    private static boolean isWebPage(File file) throws IOException {
+        try (InputStream in = new BufferedInputStream(new FileInputStream(file))) {
+            int next = in.read();
+            // The byte order mark of UTF-8.
+            if (next == 0xEF && in.read() == 0xBB && in.read() == 0xBF) {
+                next = in.read();
+            }
+            while (next == ' ' || next == '\t' || next == '\r' || next == '\n') {
+                next = in.read();
+            }
+            return next == '<';
+        }
+    }
+
     private void downloadAndCheckPackage(JSONObject updatePackage, String expectedBundleFileName,
                                          DownloadProgressCallback progressCallback,
                                          String stringPublicKey, File workingFolder) throws IOException {
@@ -355,6 +372,10 @@ public class CodePushUpdateManager {
             connection.setReadTimeout(mDownloadTimeoutMillis);
             connection.setRequestProperty("Accept-Encoding", "identity");
             bin = new BufferedInputStream(connection.getInputStream());
+            // For example a redirect from https to http, which is not followed, or a part of the file.
+            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                throw new IOException("Received status " + connection.getResponseCode() + " from " + downloadUrlString);
+            }
 
             long totalBytes = connection.getContentLength();
             long receivedBytes = 0;
@@ -404,6 +425,11 @@ public class CodePushUpdateManager {
             } catch (IOException e) {
                 throw new CodePushUnknownException("Error closing IO resources.", e);
             }
+        }
+
+        // Before the check of the signature, because that one blocks the update.
+        if (!isZip && isWebPage(downloadFile)) {
+            throw new IOException("Received a web page and not an update from " + downloadUrlString);
         }
 
         if (isZip) {

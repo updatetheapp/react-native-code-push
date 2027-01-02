@@ -11,6 +11,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - Android 14 and newer: an update with a file name that Android refuses, for example `../x`, was downloaded again at each check. Now it counts as a failed update and is downloaded once. ([#65])
 - The app crashed at each start when the JavaScript file of an installed update was missing or empty. Now it goes back to the update before, or to the bundle of the store build when that one is not complete either. The update is not blocked, so the phone can download it again. If the file gets lost again, the update restarts the running app only once. ([#84])
 - An update was deleted while it ran, when the server had gone back to it and then released the next one. Images disappeared, and after a crash of the next update the bundle of the store build ran. ([#86])
+- A web page instead of the update, for example the login page of a Wi-Fi or a redirect from `https` to `http`, was installed as an update. The app crashed, and the good update was blocked. Now it is a failed download, and the next check tries again. This is also true for an app with a public key. Only an answer with status 200 is an update. ([#87])
 
 ### Fixed on iOS
 
@@ -244,3 +245,4 @@ An update that ends before it calls `notifyAppReady()` or `sync()`:
 [#72]: https://github.com/updatetheapp/react-native-code-push/issues/72
 [#84]: https://github.com/updatetheapp/react-native-code-push/issues/84
 [#86]: https://github.com/updatetheapp/react-native-code-push/issues/86
+[#87]: https://github.com/updatetheapp/react-native-code-push/issues/87
