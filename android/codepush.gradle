@@ -139,14 +139,34 @@ afterEvaluate {
             resourcesDir = reactBundleTask.property('resourcesDir').asFile.get()
 
             // Make a new bundle in every build. Gradle does not see a change in a JSON file, an image or node_modules, and
-            // would keep the old bundle. Do not delete the old bundle here to get a new one: this code runs before the
-            // tasks, Gradle can miss the change and skip the bundle task, and then the app has no bundle.
+            // would keep the old bundle.
             reactBundleTask.outputs.upToDateWhen { false }
+
+            // Remove what the build before made, so that it cannot get into this app. Only a task may do this. When files
+            // are deleted before the tasks run, Gradle can miss it and skip the bundle task, and the app has no bundle.
+            def bundleTaskOutput = jsBundleDir
+            reactBundleTask.doFirst {
+                if (!bundleTaskOutput.deleteDir()) {
+                    throw new GradleException("CodePush: cannot delete the old JavaScript bundle in ${bundleTaskOutput}.")
+                }
+            }
 
             jsBundleDir.mkdirs()
             resourcesDir.mkdirs()
 
-            jsBundleFile = file("$jsBundleDir/$bundleAssetName")
+            // From the task, because an app can set the name after the line that applies this file.
+            def taskBundleName = reactBundleTask.property('bundleAssetName').get()
+            jsBundleFile = file("$jsBundleDir/$taskBundleName")
+            def hashFile = file("$jsBundleDir/CodePushHash")
+
+            // An app can skip the bundle task and have its own bundle in an assets folder. An old bundle in the output of the
+            // bundle task would win over it.
+            def ownBundles = variant.sourceSets.collectMany { it.assetsDirectories }.collect { new File(it, taskBundleName) }
+            def removeOldBundle = tasks.create(name: "removeOldBundle${targetName}", type: Delete) {
+                delete(jsBundleDir)
+                onlyIf { ownBundles.any { it.exists() } }
+            }
+            reactBundleTask.dependsOn(removeOldBundle)
 
             generateBundledResourcesHash = tasks.create(
                     name: "generateBundledResourcesHash${targetName}",
@@ -155,17 +175,17 @@ afterEvaluate {
 
                 enabled !debuggableVariants.contains(variant.name) ?: targetName.toLowerCase().contains("release")
 
-                // An app without the bundle crashes at its start, so do not let such a build succeed.
+                // The bundle task removes the hash of the build before. If the hash is still there, that task did not run.
                 doFirst {
-                    if (!jsBundleFile.exists()) {
-                        throw new GradleException("CodePush: the JavaScript bundle ${jsBundleFile} is missing, so the app would crash at its start. " +
-                                "Build again. If the bundle is still missing, run the Gradle task clean first.")
+                    hashFile.parentFile.mkdirs()
+                    if (hashFile.exists() && jsBundleFile.exists()) {
+                        logger.warn("CodePush: the task createBundle${targetName}JsAndAssets did not run. The app can get the old JavaScript in ${jsBundleFile}.")
                     }
                 }
 
                 // Without this Gradle does not see the new file. The APK then keeps the hash of the build before, or the
                 // merge of the assets fails with "Duplicate resources".
-                outputs.file("$jsBundleDir/CodePushHash")
+                outputs.file(hashFile)
                 // The bundle is not an input of this task. With a reused configuration cache Gradle would skip the task
                 // and keep the old hash, so it must always run.
                 outputs.upToDateWhen { false }
@@ -173,7 +193,19 @@ afterEvaluate {
 
             // The saved state of an incremental merge can have a CodePushHash that Gradle does not know, from a build
             // with an older version of this file. A new input makes Gradle merge once from the start.
-            tasks.findByName("merge${targetName}Assets")?.inputs?.property("codePushHashIsAnOutput", true)
+            def mergeAssetsTask = tasks.findByName("merge${targetName}Assets")
+            mergeAssetsTask?.inputs?.property("codePushHashIsAnOutput", true)
+
+            // An app without a bundle crashes at its start, so do not let such a build succeed. Look at the merged assets,
+            // because an app can skip the bundle task and bring its own bundle.
+            def mergedAssetsDir = mergeAssetsTask?.outputDir
+            mergeAssetsTask?.doLast {
+                if (!mergedAssetsDir.file(taskBundleName).get().asFile.exists()) {
+                    throw new GradleException("CodePush: the app has no JavaScript bundle \"${taskBundleName}\" in its assets, so it would crash at its start. " +
+                            "Check that the task createBundle${targetName}JsAndAssets runs and that its bundle command writes ${jsBundleFile}. " +
+                            "An app with its own bundle needs it in an assets folder, with the name that bundleAssetName has in the react block.")
+                }
+            }
 
             runBefore("merge${targetName}Resources", generateBundledResourcesHash)
             runBefore("merge${targetName}Assets", generateBundledResourcesHash)
