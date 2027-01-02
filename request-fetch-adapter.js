@@ -9,6 +9,8 @@ const SDK_VERSION = "4.2.3";
 const REPORT_LIMITS_MILLIS = [60 * 1000];
 const CHECK_LIMITS_MILLIS = [15 * 1000, 15 * 1000];
 
+const LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK";
+
 module.exports = {
   async request(verb, url, requestBody, callback) {
     if (typeof requestBody === "function") {
@@ -44,16 +46,26 @@ module.exports = {
     };
 
     try {
-      callback(null, await sendInTime(send, getHttpMethodName(verb) === "GET" ? CHECK_LIMITS_MILLIS : REPORT_LIMITS_MILLIS));
+      callback(null, await getAnswer(send, url, getHttpMethodName(verb) === "GET" ? CHECK_LIMITS_MILLIS : REPORT_LIMITS_MILLIS));
     } catch (err) {
       callback(err);
     }
   }
 };
 
+async function getAnswer(send, url, limits) {
+  try {
+    return await sendInTime(send, url, limits);
+  } catch (err) {
+    throw await isLocalNetworkForbidden(url)
+      ? new Error(`The app does not have the permission ACCESS_LOCAL_NETWORK. Android 17 needs it for a server in the local network. ${err && err.message}`)
+      : err;
+  }
+}
+
 // Starts the next try when the time of the last one is over. The earlier one stays open until there is an answer or
 // no time left: the server can be slow and not dead, and while it is open the next try does not get its connection.
-function sendInTime(send, limits) {
+function sendInTime(send, url, limits) {
   return new Promise((resolve, reject) => {
     const running = new Set();
     let timeout;
@@ -79,8 +91,9 @@ function sendInTime(send, limits) {
       });
 
       // Not only the signal, because an app can have its own fetch that ignores it.
-      timeout = setTimeout(() => {
-        const isLast = number === limits.length;
+      timeout = setTimeout(async () => {
+        const isLast = number === limits.length || await isLocalNetworkForbidden(url);
+        if (isOver) return;
         if (isLast) {
           const seconds = limits.slice(0, number).reduce((sum, limit) => sum + limit, 0) / 1000;
           end(reject, new Error(`The server did not answer within ${seconds} seconds.`));
@@ -92,6 +105,32 @@ function sendInTime(send, limits) {
 
     startTry(1);
   });
+}
+
+// Android 17 lets a connection into the local network run into a timeout when the app targets API level 37 and the
+// user did not allow it. An app with a lower target has the permission without asking.
+async function isLocalNetworkForbidden(url) {
+  if (Platform.OS !== "android" || !(Platform.Version >= 37) || !isLocalAddress(url)) return false;
+
+  try {
+    return !(await require("react-native").PermissionsAndroid.check(LOCAL_NETWORK_PERMISSION));
+  } catch (e) {
+    return false;
+  }
+}
+
+// Only what the address itself says. A name that leads to a local address is not seen.
+function isLocalAddress(url) {
+  const [, host] = /^https?:\/\/(?:[^/?#@]*@)?(\[[^\]]*\]|[^/:?#]*)/i.exec(url) || [];
+  if (!host) return false;
+  if (/\.local$/i.test(host) || /^\[(fe[89ab]|f[cd])/i.test(host)) return true;
+
+  const [, first, second] = (/^(\d+)\.(\d+)\.\d+\.\d+$/.exec(host) || []).map(Number);
+  return first === 10 ||
+    first === 192 && second === 168 ||
+    first === 172 && second >= 16 && second <= 31 ||
+    first === 169 && second === 254 ||
+    first === 100 && second >= 64 && second <= 127;
 }
 
 // React Native takes its fetch from whatwg-fetch, which marks it. An app can have its own fetch, for example with

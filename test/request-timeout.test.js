@@ -178,3 +178,56 @@ test("a server that never answers the first connection answers the second one", 
     server.close();
   }
 });
+
+// ---- the permission for the local network, Android 17
+
+function phone({ version = 37, granted = false, os = "android" } = {}) {
+  const asked = [];
+  return {
+    asked,
+    modules: {
+      "react-native": {
+        Platform: { OS: os, Version: version },
+        PermissionsAndroid: { check: async (permission) => { asked.push(permission); return granted; } }
+      }
+    }
+  };
+}
+
+test("Android 17: a local server without the permission fails after 15 seconds and the error names it", async () => {
+  for (const host of ["10.0.2.2:3000", "192.168.1.5", "172.20.0.1", "169.254.1.1", "100.64.0.1", "mac.local:3000", "[fe80::1]:3000", "[fd00::1]", "user:pass@10.0.0.1"]) {
+    const { asked, modules } = phone();
+    const { tries, calls, done, run } = check({ url: `http://${host}/check`, modules });
+    await run();
+    await done;
+    assert.strictEqual(tries.length, 1, host);
+    assert.match(calls[0], /ACCESS_LOCAL_NETWORK.*within 15 seconds/, host);
+    assert.deepStrictEqual([...new Set(asked)], ["android.permission.ACCESS_LOCAL_NETWORK"]);
+  }
+});
+
+test("the permission is not named and there is a second try in every other case", async () => {
+  const local = "http://10.0.2.2:3000/check";
+  for (const [name, url, options] of [
+    ["public server", "https://updates.test/check", {}],
+    ["public addresses", "https://172.32.0.1/10.0.0.1?x=192.168.0.1", {}],
+    ["a name that only looks local", "https://10.example.com/", {}],
+    ["this phone", "http://localhost:3000/", {}],
+    ["permission allowed", local, { granted: true }],
+    ["Android 16", local, { version: 36 }],
+    ["iOS", local, { os: "ios", version: "37.0" }]
+  ]) {
+    const { calls, tries, done, run } = check({ url, modules: phone(options).modules });
+    await run();
+    await run();
+    await done;
+    assert.deepStrictEqual([calls, tries.length], [["The server did not answer within 30 seconds."], 2], name);
+  }
+});
+
+test("a permission that cannot be read does not change the error", async () => {
+  const { calls, tries, done } = check({ url: "http://10.0.2.2/", modules: { "react-native": { Platform: { OS: "android", Version: 37 } } } });
+  tries[0].fail(new Error("Network request failed"));
+  await done;
+  assert.deepStrictEqual(calls, ["Network request failed"]);
+});
