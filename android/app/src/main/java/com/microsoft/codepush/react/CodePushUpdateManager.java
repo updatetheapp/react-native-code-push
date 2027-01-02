@@ -19,6 +19,7 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.zip.ZipException;
@@ -376,6 +377,7 @@ public class CodePushUpdateManager {
                                          DownloadProgressCallback progressCallback,
                                          String stringPublicKey, File workingFolder) throws IOException {
         String newUpdateHash = updatePackage.optString(CodePushConstants.PACKAGE_HASH_KEY);
+        String installedHash = getCurrentPackageHash();
         // The update is built here. It gets its own folder only when it is complete and checked.
         String newUpdateFolderPath = new File(workingFolder, "update").getPath();
         String newUpdateMetadataPath = CodePushUtils.appendPathComponent(newUpdateFolderPath, CodePushConstants.PACKAGE_FILE_NAME);
@@ -492,6 +494,13 @@ public class CodePushUpdateManager {
             if (isDiffUpdate) {
                 String currentPackageFolderPath = getCurrentPackageFolderPath();
                 CodePushUpdateUtils.copyNecessaryFilesFromCurrentPackage(diffManifestFilePath, currentPackageFolderPath, newUpdateFolderPath);
+                // After the copy, because a rollback can also come during it. It has the lock until all is written.
+                synchronized (sInstallLock) {
+                    if (!Objects.equals(installedHash, getCurrentPackageHash())) {
+                        // Says nothing about the update, so it must not be blocked.
+                        throw new IOException("The installed version changed during the download, so the changed files do not fit to it.");
+                    }
+                }
                 File diffManifestFile = new File(diffManifestFilePath);
                 diffManifestFile.delete();
             }
