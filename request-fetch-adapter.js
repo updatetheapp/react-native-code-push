@@ -64,21 +64,31 @@ function isFetchOfReactNative() {
   return fetch.polyfill === true && typeof XMLHttpRequest === "function";
 }
 
-// Does what the fetch of React Native does, but gets the body as text. fetch gets a blob, and text() then calls the
-// native module that needsBody is about.
+// Does what the fetch of React Native does, but without its blob: text() of a blob calls the native module that
+// needsBody is about. Not as text, because React Native then uses the charset that the server names.
 function getText(url, headers, abortController) {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
-    request.onload = () => resolve({ statusCode: request.status, body: request.responseText });
+    request.onload = () => resolve({ statusCode: request.status, body: decodeUtf8(request.response) });
     request.onerror = () => reject(new TypeError("Network request failed"));
     request.ontimeout = () => reject(new TypeError("Network request timed out"));
     request.onabort = () => reject(new Error("Aborted"));
     request.open("GET", url, true);
-    request.responseType = "text";
+    request.responseType = "arraybuffer";
     Object.keys(headers).forEach((name) => request.setRequestHeader(name, headers[name]));
     abortController && abortController.signal.addEventListener("abort", () => request.abort());
     request.send();
   });
+}
+
+// Not every JavaScript engine of React Native has a TextDecoder.
+function decodeUtf8(buffer) {
+  const bytes = Array.from(new Uint8Array(buffer), (byte) => "%" + byte.toString(16).padStart(2, "0"));
+  try {
+    return decodeURIComponent(bytes.join(""));
+  } catch (e) {
+    return ""; // Not UTF-8. fetch has no text then either.
+  }
 }
 
 // Only the update check (GET) uses the answer, a report (POST) needs the status.

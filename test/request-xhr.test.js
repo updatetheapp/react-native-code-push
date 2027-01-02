@@ -20,7 +20,14 @@ function reactNative() {
     setRequestHeader(name, value) { this.headers[name] = value; }
     send() { calls.requests.push(this); }
     abort() { this.isAborted = true; this.onabort && this.onabort(); }
-    answer(status, responseText) { Object.assign(this, { status, responseText }); this.onload(); }
+    // As React Native: text is decoded with the charset of the server, an array buffer is what the server sent.
+    answer(status, body, charset = "utf-8") {
+      const bytes = Uint8Array.from(Buffer.from(body));
+      this.status = status;
+      if (this.responseType === "text") this.responseText = new TextDecoder(charset).decode(bytes);
+      if (this.responseType === "arraybuffer") this.response = bytes.buffer;
+      this.onload();
+    }
   }
   return { calls, globals: { fetch, XMLHttpRequest } };
 }
@@ -40,7 +47,7 @@ test("iOS: the update check does not call the native module that crashes", async
   assert.strictEqual(calls.requests.length, 1);
   const [xhr] = calls.requests;
   assert.deepStrictEqual(xhr.opened, ["GET", "http://localhost/check", true]);
-  assert.strictEqual(xhr.responseType, "text");
+  assert.notStrictEqual(xhr.responseType, "blob");
   assert.strictEqual(xhr.headers["Accept"], "application/json");
   assert.strictEqual(xhr.headers["X-CodePush-Plugin-Name"], "@updatetheapp/react-native-code-push");
 
@@ -57,6 +64,23 @@ test("iOS: the update check keeps the status of a refusal", async () => {
   calls.requests[0].answer(404, "not found");
   await result.done;
   assert.deepStrictEqual({ ...result.response }, { statusCode: 404, body: "not found" });
+});
+
+test("iOS: the update check is read as UTF-8, also when the server names another charset", async () => {
+  const { calls, globals } = reactNative();
+  const result = request("ios", GET, globals);
+  const body = '{"description":"Größe, tiếng Việt, 日本語, 🎉, 100%"}';
+  calls.requests[0].answer(200, body, "iso-8859-1");
+  await result.done;
+  assert.deepStrictEqual({ ...result.response }, { statusCode: 200, body });
+});
+
+test("iOS: a refusal that is not UTF-8 keeps its status", async () => {
+  const { calls, globals } = reactNative();
+  const result = request("ios", GET, globals);
+  calls.requests[0].answer(503, Buffer.from([0x67, 0xe4, 0x62]), "iso-8859-1");
+  await result.done;
+  assert.deepStrictEqual({ ...result.response }, { statusCode: 503, body: "" });
 });
 
 test("iOS: the update check fails with the message of fetch when there is no network", async () => {
