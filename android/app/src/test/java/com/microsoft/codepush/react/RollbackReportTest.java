@@ -121,6 +121,22 @@ public class RollbackReportTest {
         assertEquals("second", statusReport().getMap("package").getString("packageHash"));
     }
 
+    // An app that calls install() itself can install the update again that runs.
+    @Test
+    public void anUpdateThatIsInstalledAgainInItsFirstRunIsReported() throws IOException {
+        for (String hash : new String[]{"first", "second"}) {
+            app.download(hash);
+            app.install(hash, CodePushInstallMode.ON_NEXT_RESTART, 0);
+            app.startAgain();
+            CodePush.getJSBundleFile();
+            app.module.notifyApplicationReady(new FakePromise().create());
+        }
+
+        app.install("second", CodePushInstallMode.ON_NEXT_RESTART, 0);
+
+        assertEquals("second", statusReport().getMap("package").getString("packageHash"));
+    }
+
     @Test
     public void theReportOfTheRunningUpdateIsNotLostWhenTheNextOneWaits() throws IOException {
         app.download("first");
