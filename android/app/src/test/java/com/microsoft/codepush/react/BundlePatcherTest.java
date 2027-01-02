@@ -25,6 +25,8 @@ public class BundlePatcherTest {
     @Rule
     public final TemporaryFolder files = new TemporaryFolder();
 
+    private long mEndNanos = inOneMinute();
+
     static String oldScreens() {
         StringBuilder text = new StringBuilder();
         for (int i = 0; i < 40; i++) {
@@ -118,28 +120,46 @@ public class BundlePatcherTest {
         }
     }
 
-    // Without a limit this patch has 5 million steps that write nothing, in a few kilobytes.
-    @Test(timeout = 20_000)
-    public void aPatchWithEndlessEmptyStepsIsRefused() throws IOException {
-        TestPatch patch = new TestPatch(1);
-        byte[] manySteps = new byte[24 * 1000];
-        for (int i = 0; i < 5000; i++) {
-            patch.bytes(manySteps);
-        }
+    @Test
+    public void aPatchWithTooManyStepsIsRefused() throws IOException {
+        byte[] emptySteps = new byte[24 * (BundlePatcher.MAX_STEPS - 1)];
 
-        assertRefused("empty steps", "damaged", patch, 1);
+        patch("old".getBytes(), new TestPatch(3).bytes(emptySteps).step(3, "", 0).gzip(), 3);
+        assertEquals("old", new String(result()));
+
+        assertRefused("one more", "damaged", new TestPatch(3).bytes(emptySteps).step(0, "", 0).step(3, "", 0), 3);
+    }
+
+    @Test
+    public void theWorkStopsAtTheEndOfItsTime() throws IOException {
+        mEndNanos = System.nanoTime();
+
+        assertRefused("no time left", "too long", new TestPatch(3).step(3, "", 0), 3);
+    }
+
+    @Test
+    public void onlyOneGzipFileWithAPlainHeaderIsRead() throws IOException {
+        byte[] patch = new TestPatch(3).step(3, "", 0).gzip();
+        patch("old".getBytes(), patch, 3);
+        byte[] withName = patch.clone();
+        withName[3] = 8;
+
+        for (byte[] wrong : new byte[][]{join(patch, patch), join(new TestPatch("", 0).gzip(), patch), join(patch, new byte[1]), withName}) {
+            assertThrows(IOException.class, () -> patch("old".getBytes(), wrong, 3));
+        }
+        assertRefused("more than the new file", "damaged", new TestPatch(3).step(3, "", 0).bytes(new byte[1]), 3);
     }
 
     @Test
     public void aMissingOldFileIsAnError() {
         assertThrows(FileNotFoundException.class, () -> BundlePatcher.patch(new File(files.getRoot(), "missing"),
-                new File(files.getRoot(), "missing"), new File(files.getRoot(), "new"), 3));
+                new File(files.getRoot(), "missing"), new File(files.getRoot(), "new"), 3, inOneMinute()));
     }
 
     // The reason too, because most wrong patches would also end too early.
     private void assertRefused(String name, String reason, TestPatch patch, long newSize) throws IOException {
         byte[] bytes = patch.gzip();
-        IOException error = assertThrows(name, IOException.class, () -> patch("old".getBytes(), bytes, newSize));
+        IOException error = assertThrows(name, CodePushBundlePatch.PatchException.class, () -> patch("old".getBytes(), bytes, newSize));
         assertTrue(name + ": " + error.getMessage(), error.getMessage().contains(reason));
     }
 
@@ -148,7 +168,17 @@ public class BundlePatcherTest {
         File patchFile = new File(files.getRoot(), "patch");
         Files.write(oldFile.toPath(), old);
         Files.write(patchFile.toPath(), patch);
-        return BundlePatcher.patch(oldFile, patchFile, new File(files.getRoot(), "new"), newSize);
+        return BundlePatcher.patch(oldFile, patchFile, new File(files.getRoot(), "new"), newSize, mEndNanos);
+    }
+
+    private static long inOneMinute() {
+        return System.nanoTime() + 60_000_000_000L;
+    }
+
+    private static byte[] join(byte[] first, byte[] second) {
+        byte[] both = Arrays.copyOf(first, first.length + second.length);
+        System.arraycopy(second, 0, both, first.length, second.length);
+        return both;
     }
 
     private byte[] result() throws IOException {
