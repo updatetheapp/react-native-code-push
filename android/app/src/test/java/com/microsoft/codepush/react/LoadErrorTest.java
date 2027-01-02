@@ -8,14 +8,16 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.fail;
 
+import android.content.Context;
+
 import com.facebook.react.bridge.JSBundleLoader;
 import com.facebook.react.bridge.JavaOnlyMap;
+import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.common.JavascriptException;
 import com.facebook.react.defaults.DefaultReactHostDelegate;
 import com.facebook.react.fabric.ComponentFactory;
 import com.facebook.react.internal.featureflags.ReactNativeFeatureFlags;
 import com.facebook.react.internal.featureflags.ReactNativeFeatureFlagsLocalAccessor;
-import com.facebook.react.runtime.BridgelessReactContext;
 import com.facebook.react.runtime.ReactHostDelegate;
 import com.facebook.react.runtime.ReactHostImpl;
 
@@ -27,6 +29,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.IOException;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
@@ -54,7 +57,7 @@ public class LoadErrorTest {
     };
     private RunningApp app;
     private ReactHostDelegate delegate;
-    private BridgelessReactContext reactContext;
+    private ReactApplicationContext reactContext;
 
     @Before
     public void startTheApp() throws Exception {
@@ -212,7 +215,11 @@ public class LoadErrorTest {
         }
         ReactHostImpl host = new ReactHostImpl(app.context, delegate, withoutConstructor(ComponentFactory.class),
                 Runnable::run, Runnable::run, false, false, null);
-        reactContext = new BridgelessReactContext(app.context, host);
+        // The class is not public in older versions of React Native.
+        Constructor<?> constructor = Class.forName("com.facebook.react.runtime.BridgelessReactContext")
+                .getDeclaredConstructor(Context.class, ReactHostImpl.class);
+        constructor.setAccessible(true);
+        reactContext = (ReactApplicationContext) constructor.newInstance(app.context, host);
         createModules();
     }
 
