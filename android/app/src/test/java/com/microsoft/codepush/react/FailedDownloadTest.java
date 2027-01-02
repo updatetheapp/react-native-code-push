@@ -29,6 +29,7 @@ import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -154,6 +155,20 @@ public class FailedDownloadTest {
         download("one");
 
         assertNoLeftovers();
+    }
+
+    @Test
+    public void anUpdateWithAWrongHashLeavesNothing() throws IOException {
+        app.manager.setVerifyUpdateHash(true);
+        for (byte[] body : new byte[][]{"new".getBytes(), zip(BUNDLE, "new")}) {
+            answer = ok(body);
+
+            assertThrows(CodePushInvalidUpdateException.class,
+                    () -> app.manager.downloadPackage(update("three"), BUNDLE, progress -> { }, null));
+
+            assertEquals(Arrays.asList("codepush.json", "one", "two"),
+                    Arrays.stream(new File(files.getRoot(), "CodePush").list()).sorted().collect(Collectors.toList()));
+        }
     }
 
     @Test
