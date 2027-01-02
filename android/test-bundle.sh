@@ -13,8 +13,23 @@ cat >> android/app/build.gradle <<'GRADLE'
 
 if (findProperty("bundleTest") == "ownName") { react { bundleAssetName = "own.bundle" } }
 if (findProperty("bundleTest") == "writesNothing") { react { cliFile = file("../../writes-nothing.js") } }
-if (findProperty("bundleTest") == "taskOff") {
+if (findProperty("bundleTest") in ["taskOff", "ownTask"]) {
     tasks.matching { it.name == "createBundleReleaseJsAndAssets" }.configureEach { enabled = false }
+}
+// Tasks of the app that write into the output folder of the bundle task.
+if (findProperty("bundleTest") in ["ownTask", "moreFiles"]) {
+    def isOwnTask = findProperty("bundleTest") == "ownTask"
+    def output = { tasks.getByName("createBundleReleaseJsAndAssets").jsBundleDir.get().asFile }
+    tasks.register("aTaskOfTheApp") {
+        doLast {
+            output().mkdirs()
+            new File(output(), isOwnTask ? "index.android.bundle" : "from-task.txt").text = "bundle-test-app-task"
+        }
+    }
+    tasks.matching { it.name == "createBundleReleaseJsAndAssets" }.configureEach {
+        dependsOn("aTaskOfTheApp")
+        doFirst { new File(output(), "from-do-first.txt").text = "x" }
+    }
 }
 GRADLE
 printf '\nconsole.log(require("./bundle-test.json").text);\n' >> index.js
@@ -40,11 +55,9 @@ check_assets() {
     cmp -s "$temp/CodePushHash" "$merged/CodePushHash" || fail "$check: CodePushHash does not fit the bundle"
     echo "ok: $check"
 }
-check_no_bundle() {
-    local check="$1"; shift
-    if gradle :app:mergeReleaseAssets "$@"; then fail "$check: the build succeeded"; fi
-    grep -q "CodePush: the app has no JavaScript bundle" "$log" || fail "$check: the build failed for another reason"
-    echo "ok: $check"
+# The bundle task is off in these builds.
+check_task_off() {
+    gradle :app:mergeReleaseAssets "-PbundleTest=$2" || fail "$1: the build failed"
 }
 
 echo '{"text": "bundle-test-one"}' > bundle-test.json
@@ -69,18 +82,31 @@ echo "ok: no file of the build before is in the assets"
 check_assets "bundleAssetName after the apply line" bundle-test-two own.bundle -PbundleTest=ownName
 check_assets "the usual name again" bundle-test-two index.android.bundle
 
-check_no_bundle "a bundle command that writes nothing" -PbundleTest=writesNothing -PhermesEnabled=false
+check_assets "files of the app next to the bundle" bundle-test-two index.android.bundle -PbundleTest=moreFiles
+[ -f "$merged/from-task.txt" ] || fail "the file of a task before the bundle task is not in the assets"
+[ -f "$merged/from-do-first.txt" ] || fail "the file of a doFirst of the bundle task is not in the assets"
+echo "ok: they are in the assets"
 
-# Now the output folder has no bundle.
-check_no_bundle "bundle task off, no bundle" -PbundleTest=taskOff
+check="a bundle command that writes nothing"
+if gradle :app:mergeReleaseAssets -PbundleTest=writesNothing -PhermesEnabled=false; then fail "$check: the build succeeded"; fi
+grep -q "CodePush: the task createBundleReleaseJsAndAssets ran, but there is no JavaScript bundle" "$log" || fail "$check: the build failed for another reason"
+echo "ok: $check"
+
+# The app can have a bundle with another name, or load its JavaScript from Metro. The old bundle must not be in the assets.
+check_assets "the next build" bundle-test-two index.android.bundle
+check_task_off "bundle task off" taskOff
+[ ! -e "$merged/index.android.bundle" ] || fail "bundle task off: the old bundle is in the assets"
+grep -q "CodePush: the variant release has no JavaScript bundle" "$log" || fail "bundle task off: no warning"
+echo "ok: bundle task off: a warning and no old bundle"
+
 check_assets "bundle task on again" bundle-test-two index.android.bundle
+check_task_off "a task of the app makes the bundle" ownTask
+grep -q bundle-test-app-task "$merged/index.android.bundle" || fail "a task of the app makes the bundle: it is not in the assets"
+echo "ok: a task of the app makes the bundle"
 
-# Now it has one.
-gradle :app:mergeReleaseAssets -PbundleTest=taskOff || fail "bundle task off, old bundle: the build failed"
-grep -q "CodePush: the task createBundleReleaseJsAndAssets did not run" "$log" || fail "no warning about an old bundle"
-echo "ok: bundle task off, old bundle: a warning"
+check_assets "bundle task on once more" bundle-test-two index.android.bundle
 mkdir -p android/app/src/main/assets
 echo 'bundle-test-own' > android/app/src/main/assets/index.android.bundle
-gradle :app:mergeReleaseAssets -PbundleTest=taskOff || fail "bundle task off, own bundle: the build failed"
-grep -q bundle-test-own "$merged/index.android.bundle" || fail "bundle task off, own bundle: it is not in the assets"
-echo "ok: bundle task off, own bundle"
+check_task_off "own bundle in the assets folder" taskOff
+grep -q bundle-test-own "$merged/index.android.bundle" || fail "own bundle in the assets folder: it is not in the assets"
+echo "ok: own bundle in the assets folder"
