@@ -1,4 +1,5 @@
 #import "CodePush.h"
+#import "CodePushBundlePatch.h"
 #import <fcntl.h>
 #import <sys/stat.h>
 #import <sys/stdio.h>
@@ -92,15 +93,17 @@ static NSString *const UnzippedFolderName = @"unzipped";
     return [packageHash isKindOfClass:[NSString class]]
         // Not containsString:, because that one does not find a slash that a combining character follows.
         && [packageHash rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"/\0"]].location == NSNotFound
-        && ![@[@"", @".", @"..", StatusFile, DownloadFileName, DownloadsFolderName, UnzippedFolderName] containsObject:packageHash];
+        && ![@[@"", @".", @"..", StatusFile, DownloadFileName, DownloadsFolderName, UnzippedFolderName,
+              CodePushBundlePatchTriedFileName] containsObject:packageHash];
 }
 
 + (void)downloadPackage:(NSDictionary *)updatePackage
+          bundlePatches:(id)bundlePatches
  expectedBundleFileName:(NSString *)expectedBundleFileName
               publicKey:(NSString *)publicKey
          operationQueue:(dispatch_queue_t)operationQueue
        progressCallback:(void (^)(long long, long long))progressCallback
-           doneCallback:(void (^)())doneCallback
+           doneCallback:(void (^)(NSString *patchResult))doneCallback
            failCallback:(void (^)(NSError *err))failCallback
 {
     NSString *newUpdateHash = updatePackage[@"packageHash"];
@@ -120,6 +123,92 @@ static NSString *const UnzippedFolderName = @"unzipped";
         return failCallback([NSError errorWithDomain:NSCocoaErrorDomain
                                                 code:NSFileWriteInvalidFileNameError
                                             userInfo:@{ NSLocalizedDescriptionKey: errorMessage }]);
+    }
+
+    void (^downloadFullUpdate)(NSString *) = ^(NSString *patchResult) {
+        [self downloadPackage:updatePackage
+                    fromPatch:nil
+       expectedBundleFileName:expectedBundleFileName
+                    publicKey:publicKey
+               operationQueue:operationQueue
+             progressCallback:progressCallback
+                 doneCallback:^{ doneCallback(patchResult); }
+                 failCallback:failCallback];
+    };
+    if (!bundlePatches) {
+        return downloadFullUpdate(nil);
+    }
+
+    NSMutableArray<NSString *> *bundlePaths = [NSMutableArray new];
+    for (NSString *path in @[[self getCurrentPackageBundlePath:nil] ?: @"", [CodePush binaryBundleURL].path ?: @""]) {
+        if (path.length > 0) {
+            [bundlePaths addObject:path];
+        }
+    }
+    // This reads whole bundles, and other calls of JavaScript must not wait for it.
+    dispatch_async([self backgroundQueue], ^{
+        CodePushBundlePatch *patch = [CodePushBundlePatch patchInList:bundlePatches
+                                                           updateHash:newUpdateHash
+                                                         codePushPath:[self getCodePushPath]
+                                                          bundlePaths:bundlePaths];
+        dispatch_async(operationQueue, ^{
+            if (!patch.url) {
+                return downloadFullUpdate(patch.result);
+            }
+            // An app can take the completed event for the end of the download, but the full update can still follow.
+            __block dispatch_block_t completedEvent = nil;
+            [self downloadPackage:updatePackage
+                        fromPatch:patch
+           expectedBundleFileName:expectedBundleFileName
+                        publicKey:publicKey
+                   operationQueue:operationQueue
+                 progressCallback:^(long long expectedContentLength, long long receivedContentLength) {
+                     if (expectedContentLength == receivedContentLength) {
+                         completedEvent = ^{ progressCallback(expectedContentLength, receivedContentLength); };
+                     } else {
+                         progressCallback(expectedContentLength, receivedContentLength);
+                     }
+                 }
+                     doneCallback:^{
+                         [patch succeeded];
+                         if (completedEvent) {
+                             completedEvent();
+                         }
+                         doneCallback(patch.result);
+                     }
+                     failCallback:^(NSError *err) {
+                         // Also when the update was refused. Only the full update can say that the update itself is wrong.
+                         [patch failed:err];
+                         downloadFullUpdate(patch.result);
+                     }];
+        });
+    });
+}
+
++ (dispatch_queue_t)backgroundQueue
+{
+    return dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0);
+}
+
+/*
+ * With a patch the update comes from the address of the patch. The work after the download then runs on a background
+ * queue. Both callbacks come on operationQueue.
+ */
++ (void)downloadPackage:(NSDictionary *)updatePackage
+              fromPatch:(CodePushBundlePatch *)patch
+ expectedBundleFileName:(NSString *)expectedBundleFileName
+              publicKey:(NSString *)publicKey
+         operationQueue:(dispatch_queue_t)operationQueue
+       progressCallback:(void (^)(long long, long long))progressCallback
+           doneCallback:(void (^)(void))doneCallback
+           failCallback:(void (^)(NSError *err))failCallback
+{
+    NSString *newUpdateHash = updatePackage[@"packageHash"];
+    if (patch) {
+        void (^done)(void) = doneCallback;
+        void (^fail)(NSError *) = failCallback;
+        doneCallback = ^{ dispatch_async(operationQueue, done); };
+        failCallback = ^(NSError *err) { dispatch_async(operationQueue, ^{ fail(err); }); };
     }
 
     // A restart of the library does not stop a download, and the new JavaScript can start the next one. So each
@@ -165,6 +254,9 @@ static NSString *const UnzippedFolderName = @"unzipped";
     }
     
     if (error || ![self createDownloadFolder:downloadFolderPath error:&error]) {
+        return failCallback(error);
+    }
+    if (patch && ![patch startTryWithMaxSeconds:CodePushBundlePatchMaxTrySeconds error:&error]) {
         return failCallback(error);
     }
     
@@ -213,6 +305,14 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                             return;
                                                         }
                                                         
+                                                        if (patch && ![patch applyInFolder:unzippedFolderPath
+                                                                             workingFolder:downloadFolderPath
+                                                                    expectedBundleFileName:expectedBundleFileName
+                                                                                     error:&error]) {
+                                                            failCallback(error);
+                                                            return;
+                                                        }
+
                                                         NSString *diffManifestFilePath = [unzippedFolderPath stringByAppendingPathComponent:DiffManifestFileName];
                                                         BOOL isDiffUpdate = [[NSFileManager defaultManager] fileExistsAtPath:diffManifestFilePath];
                                                         
@@ -450,7 +550,8 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                                       "Please ensure that public key is properly configured within your application.");
                                                                 needToVerifyHash = true;
                                                             } else {
-                                                                needToVerifyHash = isDiffUpdate;
+                                                                // A server that makes patches knows the hash of the content. The full update is still there.
+                                                                needToVerifyHash = isDiffUpdate || patch != nil;
                                                             }
                                                             if(needToVerifyHash){
                                                                 if (![CodePushUpdateUtils verifyFolderHash:newUpdateFolderPath
@@ -476,6 +577,11 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                                 }
                                                             }
                                                         }
+                                                    } else if (patch) {
+                                                        failCallback([NSError errorWithDomain:NSCocoaErrorDomain
+                                                                                         code:NSFileReadCorruptFileError
+                                                                                     userInfo:@{ NSLocalizedDescriptionKey: @"Received no zip file for the patch." }]);
+                                                        return;
                                                     } else if (publicKey != nil) {
                                                         [[NSFileManager defaultManager] removeItemAtPath:downloadFilePath error:nil];
                                                         NSString *message = @"The update was refused. Public key was provided but the update is not a zip file, so it has no signature to verify.";
@@ -525,7 +631,11 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                 
                                                 failCallback:failCallback];
     
-    [downloadHandler download:updatePackage[@"downloadUrl"]];
+    if (patch) {
+        downloadHandler.doneQueue = [self backgroundQueue];
+        downloadHandler.canContinue = ^BOOL(NSError **reason) { return [patch checkTime:reason]; };
+    }
+    [downloadHandler download:patch ? patch.url.absoluteString : updatePackage[@"downloadUrl"]];
 }
 
 /*

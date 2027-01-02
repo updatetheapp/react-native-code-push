@@ -481,7 +481,11 @@ expectedBundleFileName:(NSString *)expectedBundleFileName
 - (void)succeeded
 {
     _result = Applied;
-    [[NSFileManager defaultManager] removeItemAtPath:_triedFilePath error:nil];
+    // Another download can have written its own record in the meantime.
+    NSString *record = [NSString stringWithContentsOfFile:_triedFilePath encoding:NSUTF8StringEncoding error:nil];
+    if ([[record componentsSeparatedByString:@"\n"].firstObject isEqualToString:_updateHash]) {
+        [[NSFileManager defaultManager] removeItemAtPath:_triedFilePath error:nil];
+    }
 }
 
 - (void)failed:(NSError *)error

@@ -118,6 +118,10 @@
 @property (copy) void (^progressCallback)(long long, long long);
 @property (copy) void (^doneCallback)(BOOL);
 @property (copy) void (^failCallback)(NSError *err);
+// Asked for each part of the data that arrives. NO ends the download with this error. Nil means no limit.
+@property (copy) BOOL (^canContinue)(NSError **error);
+// For a doneCallback with much work. Nil means operationQueue.
+@property dispatch_queue_t doneQueue;
 @property NSString *downloadUrl;
 
 - (id)init:(NSString *)downloadFilePath
@@ -152,12 +156,17 @@ extern NSString *const CodePushFailureNoStart;       // It started and ended wit
 
 @interface CodePushPackage : NSObject
 
+/*
+ * bundlePatches is the list of the server, or nil. It is not in updatePackage, because that one is saved.
+ * patchResult says what came of the list. It is nil without one.
+ */
 + (void)downloadPackage:(NSDictionary *)updatePackage
+          bundlePatches:(id)bundlePatches
  expectedBundleFileName:(NSString *)expectedBundleFileName
               publicKey:(NSString *)publicKey
          operationQueue:(dispatch_queue_t)operationQueue
        progressCallback:(void (^)(long long, long long))progressCallback
-           doneCallback:(void (^)())doneCallback
+           doneCallback:(void (^)(NSString *patchResult))doneCallback
            failCallback:(void (^)(NSError *err))failCallback;
 
 + (NSDictionary *)getCurrentPackage:(NSError **)error;

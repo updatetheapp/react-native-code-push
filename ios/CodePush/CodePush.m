@@ -16,6 +16,7 @@
 #endif
 
 #import "CodePush.h"
+#import "CodePushBundlePatch.h"
 #import <objc/runtime.h>
 
 @interface CodePush () <RCTBridgeModule>
@@ -88,6 +89,8 @@ static const NSInteger MaxStartsWithOnlyAnError = 2;
 // that is associated with an update's package.
 static NSString *const AppVersionKey = @"appVersion";
 static NSString *const BinaryBundleDateKey = @"binaryDate";
+static NSString *const BundlePatchesKey = @"bundlePatches";
+static NSString *const BundlePatchResultKey = @"bundlePatchResult";
 static NSString *const PackageHashKey = @"packageHash";
 static NSString *const PackageIsPendingKey = @"isPending";
 // The library adds these to the metadata of a failed update.
@@ -481,7 +484,10 @@ static NSString *const LatestRollbackCountKey = @"count";
 
              @"codePushUpdateStateRunning": @(CodePushUpdateStateRunning),
              @"codePushUpdateStatePending": @(CodePushUpdateStatePending),
-             @"codePushUpdateStateLatest": @(CodePushUpdateStateLatest)
+             @"codePushUpdateStateLatest": @(CodePushUpdateStateLatest),
+
+             // JavaScript passes patches on only when this is there.
+             @"codePushBundlePatchVersion": @(CodePushBundlePatchVersion)
             };
 };
 
@@ -1331,7 +1337,10 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
                         resolver:(RCTPromiseResolveBlock)resolve
                         rejecter:(RCTPromiseRejectBlock)reject)
 {
-    NSDictionary *mutableUpdatePackage = [updatePackage mutableCopy];
+    NSMutableDictionary *mutableUpdatePackage = [updatePackage mutableCopy];
+    // The package is saved with the update, or on the list of failed updates.
+    id bundlePatches = mutableUpdatePackage[BundlePatchesKey];
+    [mutableUpdatePackage removeObjectForKey:BundlePatchesKey];
     NSURL *binaryBundleURL = [CodePush binaryBundleURL];
     if (binaryBundleURL != nil) {
         [mutableUpdatePackage setValue:[CodePushUpdateUtils modifiedDateStringOfFileAtURL:binaryBundleURL]
@@ -1347,6 +1356,7 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
 
     [CodePushPackage
         downloadPackage:mutableUpdatePackage
+        bundlePatches:bundlePatches
         expectedBundleFileName:[bundleResourceName stringByAppendingPathExtension:bundleResourceExtension]
         publicKey:publicKey
         operationQueue:_methodQueue
@@ -1368,7 +1378,7 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
             }
         }
         // The download completed
-        doneCallback:^{
+        doneCallback:^(NSString *patchResult) {
             // Without a known length no event is the completed one, so the last one can still wait.
             if (waitingProgressEvent) {
                 waitingProgressEvent();
@@ -1379,6 +1389,12 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
 
             if (err) {
                 return reject([NSString stringWithFormat: @"%lu", (long)err.code], err.localizedDescription, err);
+            }
+            if (patchResult) {
+                // Only in the answer. It belongs to this download and not to the update.
+                NSMutableDictionary *answer = [newPackage mutableCopy];
+                answer[BundlePatchResultKey] = patchResult;
+                newPackage = answer;
             }
             resolve(newPackage);
         }

@@ -96,6 +96,14 @@ failCallback:(void (^)(NSError *err))failCallback {
 }
 
 - (void)connection:(NSURLConnection *)connection didReceiveData:(NSData *)data {
+    NSError *reason = nil;
+    if (self.canContinue && !self.canContinue(&reason)) {
+        [self.outputFileStream close];
+        [connection cancel];
+        self.failCallback(reason);
+        return;
+    }
+
     if (self.receivedContentLength < 4) {
         for (int i = 0; i < [data length]; i++) {
             int headerOffset = (int)self.receivedContentLength + i;
@@ -160,6 +168,11 @@ failCallback:(void (^)(NSError *err))failCallback {
     // The length is not compared with expectedContentLength: the connection already fails if the download
     // is cut off, and the length of a compressed response can be unknown or different.
     BOOL isZip = _header[0] == 'P' && _header[1] == 'K' && _header[2] == 3 && _header[3] == 4;
+    if (self.doneQueue) {
+        void (^doneCallback)(BOOL) = self.doneCallback;
+        dispatch_async(self.doneQueue, ^{ doneCallback(isZip); });
+        return;
+    }
     self.doneCallback(isZip);
 }
 

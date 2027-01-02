@@ -100,6 +100,8 @@ static NSArray<NSData *> *serverChunks;
 static NSTimeInterval serverDelay = 0;
 static NSDictionary *serverHeaders;
 static int serverRequests = 0;
+// Can set the answer for this request.
+static void (^onRequest)(NSURLRequest *request);
 
 // A request for "/held..." stops after the first half of its data, until the test lets it go on or break.
 static NSMutableDictionary<NSString *, NSURLProtocol *> *heldRequests;
@@ -111,6 +113,9 @@ static NSThread *serverThread;
 - (void)startLoading
 {
     serverRequests++;
+    if (onRequest) {
+        onRequest(self.request);
+    }
     NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:serverStatus HTTPVersion:@"HTTP/1.1" headerFields:serverHeaders];
     [self.client URLProtocol:self didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
     if ([self.request.URL.path hasPrefix:@"/held"]) {
@@ -2611,6 +2616,7 @@ TEST(hashWithANulCharacterIsRefused) { checkIsRefused([NSString stringWithFormat
 TEST(hashWithTheNameOfTheStatusFileIsRefused) { checkIsRefused(@"codepush.json"); }
 TEST(hashWithTheNameOfTheDownloadIsRefused) { checkIsRefused(@"download.zip"); }
 TEST(hashWithTheNameOfTheUnzippedFolderIsRefused) { checkIsRefused(@"unzipped"); }
+TEST(hashWithTheNameOfTheTriedPatchIsRefused) { checkIsRefused(@"bundle-patch-tried"); }
 TEST(hashWithTheNameOfTheFolderOfADownloadIsRefused) { checkIsRefused(@"new-update"); }
 
 // Other servers can use another format than the CLI.
@@ -2626,6 +2632,7 @@ TEST(hashInAnotherFormatIsAccepted)
 
 #import "SignatureTests.h"
 #import "BundlePatchTests.h"
+#import "BundlePatchDownloadTests.h"
 
 #pragma mark - An update without its bundle
 

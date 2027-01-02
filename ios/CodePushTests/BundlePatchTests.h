@@ -386,6 +386,18 @@ TEST(afterASuccessfulPatchNoRecordStays)
     CHECK(![NSFileManager.defaultManager fileExistsAtPath:file(PatchRecord)], @"There is a record");
 }
 
+// Two downloads can run at the same time. Without its record a broken patch would be tried again.
+TEST(successfulPatchKeepsTheRecordOfAnotherUpdate)
+{
+    writeFile(@"old.jsbundle", @"old");
+    NSArray *patches = @[patchEntry(@1, @"old", @"http://localhost/p")];
+    CodePushBundlePatch *patch = startPatchOf(@"old");
+    CHECK([findPatchOf(@"next", patches) startTryWithMaxSeconds:60 error:nil], @"Not started");
+    [patch succeeded];
+    CHECK([patch.result isEqualToString:@"applied"], @"The result is %@", patch.result);
+    checkNothingToTry(@"the other update", findPatchOf(@"next", patches), @"interrupted");
+}
+
 TEST(resultOfAPatchSaysWhereAnErrorCameFrom)
 {
     NSError *problem = [NSError errorWithDomain:NSURLErrorDomain code:1 userInfo:nil];
