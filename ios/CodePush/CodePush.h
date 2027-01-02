@@ -205,6 +205,7 @@ extern NSString *const CodePushFailureNoStart;       // It started and ended wit
 + (NSDictionary *)getSavedRollbackReport;
 + (BOOL)didLastRollbackReportFail;
 + (BOOL)hasSavedRollbackReport:(NSString *)packageHash;
++ (BOOL)hasSavedError:(NSString *)packageHash;
 + (void)saveStatusReportForRetry:(NSDictionary *)statusReport;
 
 + (void)saveError:(NSError *)error ofUpdate:(NSString *)packageHash;

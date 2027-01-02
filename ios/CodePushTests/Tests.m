@@ -52,6 +52,10 @@ static NSMutableArray<NSDictionary *> *progressEvents;
 static const RCTPromiseResolveBlock ignoreResult = ^(id result) {};
 static const RCTPromiseRejectBlock ignoreError = ^(NSString *code, NSString *message, NSError *error) {};
 
+@interface CodePushTelemetryManager (Tests)
++ (NSString *)withoutFolders:(NSString *)text;
+@end
+
 #pragma mark - React Native
 
 static NSString *const RCTContentDidAppearNotification = @"RCTContentDidAppearNotification";
@@ -3044,7 +3048,9 @@ TEST(handlerOfTheAppGetsTheErrorOnce)
         CHECK(errors.count == 1 && errors[0] == error, @"Got %@", errors);
         CHECK(RCTGetFatalHandler() == handler, @"The handler is another one");
     }
-    CHECK([savedErrors()[@"second"][@"message"] isEqualToString:@"1"], @"Not the first error: %@", savedErrors());
+    NSDictionary *saved = savedErrors()[@"second"];
+    CHECK([saved[@"message"] isEqualToString:@"1"], @"Not the first error: %@", saved);
+    CHECK(!saved[@"stack"], @"A stack that is not known is left out: %@", saved);
 }
 
 TEST(errorOfAnUpdateThatIsReadyIsNotSaved)
@@ -3086,6 +3092,46 @@ TEST(longErrorIsCut)
     CHECK([failure[@"stack"] componentsSeparatedByString:@"\n"].count == 20, @"Stack: %@", failure[@"stack"]);
 }
 
+// 41 s on a Mac when the time grew with the square of the slashes, and base64 is full of them. Counted is the time of
+// the processor, and the limit is more than 100 times of what it takes, so a busy computer does not matter.
+TEST(manySlashesDoNotHoldTheApp)
+{
+    setReportErrors(@YES);
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    NSString *slashes = [@"" stringByPaddingToLength:10000 withString:@"/" startingAtIndex:0];
+    clock_t start = clock();
+    fail([@"Error: " stringByAppendingString:slashes], stackOf(1, @"f"));
+    [CodePushTelemetryManager withoutFolders:slashes];
+    double seconds = (double)(clock() - start) / CLOCKS_PER_SEC;
+    CHECK(seconds < 0.5, @"It took %f s", seconds);
+    CHECK([savedErrors()[@"second"][@"message"] length] == 500, @"Saved: %@", savedErrors());
+}
+
+static NSString *(*withoutFolders)(id self, SEL command, NSString *text);
+static BOOL isLockFree = NO;
+
+static NSString *withoutFoldersWhileAnotherThreadNeedsTheLock(id self, SEL command, NSString *text)
+{
+    dispatch_semaphore_t hasLock = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        [CodePushTelemetryManager removeErrorsOfUpdatesExcept:nil];
+        dispatch_semaphore_signal(hasLock);
+    });
+    isLockFree = dispatch_semaphore_wait(hasLock, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0;
+    return withoutFolders(self, command, text);
+}
+
+// The rollback on the main thread needs the same lock.
+TEST(searchInTheMessageDoesNotHoldTheLock)
+{
+    setReportErrors(@YES);
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    withoutFolders = (void *)method_setImplementation(class_getClassMethod(CodePushTelemetryManager.class, @selector(withoutFolders:)), (IMP)withoutFoldersWhileAnotherThreadNeedsTheLock);
+    fail(@"Error: x", stackOf(1, @"f"));
+    CHECK(isLockFree, @"Another thread waits for the search");
+    CHECK(savedErrors()[@"second"], @"Nothing was saved");
+}
+
 TEST(longStackIsCut)
 {
     NSDictionary *failure = failureAfter(@"Error: x", stackOf(20, [@"" stringByPaddingToLength:1000 withString:@"f" startingAtIndex:0]));
@@ -3097,6 +3143,22 @@ TEST(pathsOfTheInstallationAreNotSaved)
     NSDictionary *failure = failureAfter(@"Error: see https://a.test/b/c\n    at App (/var/mobile/Containers/Data/Application/ID/Library/Application Support/CodePush/x/app.jsbundle:1:2)\n    at B (file:///var/ID/main.jsbundle:3:4)", stackOf(1, @"f"));
     NSString *message = failure[@"message"];
     CHECK([message isEqualToString:@"see https://a.test/b/c\n    at App (app.jsbundle:1:2)\n    at B (main.jsbundle:3:4)"], @"%@", message);
+
+    NSDictionary<NSString *, NSString *> *others = @{
+        @"": @"",
+        @"no path": @"no path",
+        @"/app.jsbundle": @"/app.jsbundle",
+        @"a bundle and /var/ID/x.png": @"a bundle and /var/ID/x.png",
+        @"/var/ID/x.bundle/image.png": @"x.bundle/image.png",
+        @"/a/one.bundle /b/two.bundle": @"two.bundle",
+        @"/a/one.bundle\n/b/two.bundle": @"one.bundle\ntwo.bundle",
+        @"at file:///a/x.bundle:1 and /b/y.bundle:2": @"at x.bundle:1 and y.bundle:2",
+        @"file:///x.bundle": @"file:x.bundle",
+    };
+    for (NSString *text in others) {
+        NSString *result = [CodePushTelemetryManager withoutFolders:text];
+        CHECK([result isEqualToString:others[text]], @"%@ became %@", text, result);
+    }
 }
 
 // For example a crash in native code, or before the first line of JavaScript.
@@ -3109,6 +3171,24 @@ TEST(crashWithoutAnErrorHasOnlyTheReason)
     }
     NSDictionary *report = nextReport();
     CHECK([report[@"failure"] isEqual:@{ @"reason": @"no_start" }], @"Report: %@", report);
+}
+
+// An app with its own fatal handler goes on after the error. The reason must fit to the error in the same report.
+TEST(updateWithASavedErrorCrashedAlsoWhenItsLastStartHadNone)
+{
+    setReportErrors(@YES);
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    if (launchNumber() == 2) {
+        RCTSetFatalHandler(^(NSError *error) {});
+        fail(@"Error: x", stackOf(1, @"f"));
+        closeTheApp();
+    }
+    if (launchNumber() == 3) {
+        launchAgain(UIApplicationStateActive);
+    }
+    NSDictionary *report = nextReport();
+    CHECK([report[@"failure"][@"reason"] isEqual:@"crashed"] && [report[@"failure"][@"message"] isEqual:@"x"], @"Report: %@", report);
+    CHECK([report[@"package"][@"failedReason"] isEqual:@"crashed"], @"Report: %@", report);
 }
 
 TEST(refusalHasItsReasonInTheFailure)

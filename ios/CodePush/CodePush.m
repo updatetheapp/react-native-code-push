@@ -1175,7 +1175,9 @@ static NSString *const LatestRollbackCountKey = @"count";
     } else {
         // Write the current package's metadata to the "failed list"
         NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
-        BOOL hadError = [pendingUpdate[PendingUpdateHadAnyErrorKey] boolValue] || [pendingUpdate[PendingUpdateHasFatalErrorKey] boolValue];
+        // The record knows only the last start, a saved error can be from one before. The report has that error in it.
+        BOOL hadError = [pendingUpdate[PendingUpdateHadAnyErrorKey] boolValue] || [pendingUpdate[PendingUpdateHasFatalErrorKey] boolValue] ||
+                        [CodePushTelemetryManager hasSavedError:failedPackage[PackageHashKey]];
         [self saveFailedUpdate:failedPackage failureReason:hadError ? CodePushFailureCrashed : CodePushFailureNoStart];
         [self setLatestRollbackInfo:failedPackage[PackageHashKey]];
         [CodePushTelemetryManager saveRollbackReport:failedPackage];

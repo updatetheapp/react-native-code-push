@@ -42,6 +42,7 @@ static NSString *const ErrorMessageKey = @"message";
 static NSString *const ErrorStackKey = @"stack";
 static NSString *const ErrorTimeKey = @"time";
 static const NSUInteger MaxErrorMessageLength = 500;
+static const NSUInteger MaxSearchedLength = 4000;
 static const NSUInteger MaxErrorStackLength = 4000;
 static const NSUInteger MaxErrorStackFrames = 20;
 
@@ -255,33 +256,50 @@ static const NSUInteger MaxErrorStackFrames = 20;
 
 + (void)saveError:(NSError *)error ofUpdate:(NSString *)packageHash
 {
+    if (!packageHash || [self hasSavedError:packageHash]) {
+        return;
+    }
+
+    // Before the lock, because the main thread needs the lock for a rollback.
+    NSDictionary *entry = [self entryOfError:error];
     @synchronized (self) {
-        if (!packageHash || [self savedErrors][packageHash]) {
-            return;
-        }
-
-        // For example "Unhandled JS Exception: [runtime not ready]: TypeError: x is not a function".
-        NSString *message = error.localizedDescription;
-        for (NSString *prefix in @[@"Unhandled JS Exception: ", @"[runtime not ready]: "]) {
-            if ([message hasPrefix:prefix]) {
-                message = [message substringFromIndex:prefix.length];
-            }
-        }
-        NSString *name = @"Error";
-        NSRange nameRange = [message rangeOfString:@"^[A-Z][A-Za-z0-9_$]*: " options:NSRegularExpressionSearch];
-        if (nameRange.location != NSNotFound) {
-            name = [message substringToIndex:nameRange.length - 2];
-            message = [message substringFromIndex:nameRange.length];
-        }
-
         NSMutableDictionary *errors = [[self savedErrors] mutableCopy];
-        errors[packageHash] = @{
-            ErrorNameKey: [self cut:name toLength:MaxErrorMessageLength],
-            ErrorMessageKey: [self cut:[self withoutFolders:message] toLength:MaxErrorMessageLength],
-            ErrorStackKey: [self cut:[self textOfStack:error.userInfo[RCTJSStackTraceKey]] toLength:MaxErrorStackLength],
-            ErrorTimeKey: @((long long)([[NSDate date] timeIntervalSince1970] * 1000)) };
+        errors[packageHash] = errors[packageHash] ?: entry;
         [self saveErrors:errors];
     }
+}
+
++ (BOOL)hasSavedError:(NSString *)packageHash
+{
+    return packageHash && [CodePushConfig current].reportsErrors && [self savedErrors][packageHash];
+}
+
++ (NSDictionary *)entryOfError:(NSError *)error
+{
+    // For example "Unhandled JS Exception: [runtime not ready]: TypeError: x is not a function".
+    NSString *message = error.localizedDescription;
+    for (NSString *prefix in @[@"Unhandled JS Exception: ", @"[runtime not ready]: "]) {
+        if ([message hasPrefix:prefix]) {
+            message = [message substringFromIndex:prefix.length];
+        }
+    }
+    // The handler of the app waits for this, and a message can be very long.
+    message = [self cut:message toLength:MaxSearchedLength];
+    NSString *name = @"Error";
+    NSRange nameRange = [message rangeOfString:@"^[A-Z][A-Za-z0-9_$]*: " options:NSRegularExpressionSearch];
+    if (nameRange.location != NSNotFound) {
+        name = [message substringToIndex:nameRange.length - 2];
+        message = [message substringFromIndex:nameRange.length];
+    }
+
+    NSMutableDictionary *entry = [NSMutableDictionary dictionary];
+    entry[ErrorNameKey] = [self cut:name toLength:MaxErrorMessageLength];
+    entry[ErrorMessageKey] = [self cut:[self withoutFolders:message] toLength:MaxErrorMessageLength];
+    // React Native has no stack for some errors. What is not known is left out.
+    NSString *stack = [self cut:[self textOfStack:error.userInfo[RCTJSStackTraceKey]] toLength:MaxErrorStackLength];
+    entry[ErrorStackKey] = stack.length > 0 ? stack : nil;
+    entry[ErrorTimeKey] = @((long long)([[NSDate date] timeIntervalSince1970] * 1000));
+    return entry;
 }
 
 /*
@@ -325,13 +343,36 @@ static const NSUInteger MaxErrorStackFrames = 20;
     return [lines componentsJoinedByString:@"\n"];
 }
 
-// React Native writes the path of the bundle into some messages. It has an id of this installation.
+// React Native writes the path of the bundle into some messages. It has an id of this installation. This removes the same as
+// the pattern (file://)?/[^\n():]*/(?=[^/\n():]*bundle) on Android. But it reads each part of the text only once: with the
+// pattern, the time grows with the square of the number of slashes.
 + (NSString *)withoutFolders:(NSString *)text
 {
-    return [text stringByReplacingOccurrencesOfString:@"(file://)?/[^\\n():]*/(?=[^/\\n():]*bundle)"
-                                           withString:@""
-                                              options:NSRegularExpressionSearch
-                                                range:NSMakeRange(0, text.length)];
+    NSCharacterSet *ends = [NSCharacterSet characterSetWithCharactersInString:@"\n():"];
+    NSMutableString *result = [NSMutableString stringWithCapacity:text.length];
+    NSUInteger start = 0;
+    while (start < text.length) {
+        NSRange end = [text rangeOfCharacterFromSet:ends options:0 range:NSMakeRange(start, text.length - start)];
+        NSUInteger next = end.location == NSNotFound ? text.length : NSMaxRange(end);
+        NSString *part = [text substringWithRange:NSMakeRange(start, next - start)];
+        start = next;
+
+        NSRange firstSlash = [part rangeOfString:@"/" options:NSLiteralSearch];
+        NSRange bundle = [part rangeOfString:@"bundle" options:NSLiteralSearch | NSBackwardsSearch];
+        NSRange lastSlash = bundle.location == NSNotFound ? bundle
+            : [part rangeOfString:@"/" options:NSLiteralSearch | NSBackwardsSearch range:NSMakeRange(0, bundle.location)];
+        if (lastSlash.location == NSNotFound || lastSlash.location == firstSlash.location) {
+            [result appendString:part];
+            continue;
+        }
+
+        if ([part hasPrefix:@"///"] && lastSlash.location > 2 && [result hasSuffix:@"file:"]) {
+            [result deleteCharactersInRange:NSMakeRange(result.length - 5, 5)];
+        }
+        [result appendString:[part substringToIndex:firstSlash.location]];
+        [result appendString:[part substringFromIndex:NSMaxRange(lastSlash)]];
+    }
+    return result;
 }
 
 + (NSString *)cut:(NSString *)text
