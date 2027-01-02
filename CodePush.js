@@ -327,6 +327,18 @@ async function clearFailedUpdate(packageHash) {
   return typeof NativeCodePush.clearFailedUpdate === "function" ? await NativeCodePush.clearFailedUpdate(packageHash) : false;
 }
 
+// A small store in the native part, for this library and not for apps. Resolves to false when nothing was saved: the
+// native part is older, the key has more than 64 characters or the value more than 4,096, or there are 50 keys already.
+// Null takes the key out.
+async function setLibraryValue(key, value) {
+  const isAllowed = typeof key === "string" && (typeof value === "string" || value === null);
+  return isAllowed && typeof NativeCodePush.setLibraryValue === "function" ? await NativeCodePush.setLibraryValue(key, value) : false;
+}
+
+async function getLibraryValue(key) {
+  return typeof key === "string" && typeof NativeCodePush.getLibraryValue === "function" ? await NativeCodePush.getLibraryValue(key) : null;
+}
+
 async function restartApp(onlyIfUpdateIsPending = false) {
   NativeCodePush.restartApp(onlyIfUpdateIsPending);
 }
@@ -634,11 +646,13 @@ if (NativeCodePush) {
     getConfiguration,
     getCurrentPackage,
     getFailedUpdate,
+    getLibraryValue,
     getUpdateMetadata,
     log,
     notifyAppReady: notifyApplicationReady,
     notifyApplicationReady,
     restartApp,
+    setLibraryValue,
     setUpTestDependencies,
     sync,
     disallowRestart: NativeCodePush.disallow,

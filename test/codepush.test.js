@@ -189,3 +189,28 @@ test("the error of a failed update is one more field of the report", async () =>
   assert.strictEqual(without, '{"deployment_key":"key","label":"v1","status":"DeploymentFailed"}');
   assert.deepStrictEqual(JSON.parse(withError), { ...JSON.parse(without), failure });
 });
+
+test("the small store takes only strings and never rejects", async () => {
+  const values = {};
+  const codePush = loadCodePush(fakeNative({
+    setLibraryValue: async (key, value) => { value === null ? delete values[key] : values[key] = value; return true; },
+    getLibraryValue: async (key) => key in values ? values[key] : null
+  }), fakeServer().AcquisitionManager);
+
+  assert.strictEqual(await codePush.setLibraryValue("a", "1"), true);
+  assert.strictEqual(await codePush.getLibraryValue("a"), "1");
+  for (const [key, value] of [["a", 2], ["a", undefined], ["a", {}], [1, "1"], [null, "1"]]) {
+    assert.strictEqual(await codePush.setLibraryValue(key, value), false);
+  }
+  assert.deepStrictEqual(values, { a: "1" });
+  assert.strictEqual(await codePush.getLibraryValue(1), null);
+  assert.strictEqual(await codePush.setLibraryValue("a", null), true);
+  assert.strictEqual(await codePush.getLibraryValue("a"), null);
+});
+
+test("without the small store in the native part nothing is saved", async () => {
+  const codePush = loadCodePush(fakeNative({}), fakeServer().AcquisitionManager);
+
+  assert.strictEqual(await codePush.setLibraryValue("a", "1"), false);
+  assert.strictEqual(await codePush.getLibraryValue("a"), null);
+});

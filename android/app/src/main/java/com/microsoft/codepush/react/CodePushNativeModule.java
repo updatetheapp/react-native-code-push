@@ -713,6 +713,18 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         promise.resolve(mSettingsManager.clearFailedUpdate(packageHash));
     }
 
+    // A small store for the JavaScript of the library, which a later version can use without new native code. Native
+    // code never reads these values. JavaScript must check that this method and the next one exist.
+    @ReactMethod
+    public void setLibraryValue(String key, String value, Promise promise) {
+        promise.resolve(mSettingsManager.setLibraryValue(key, value));
+    }
+
+    @ReactMethod
+    public void getLibraryValue(String key, Promise promise) {
+        promise.resolve(mSettingsManager.getLibraryValue(key));
+    }
+
     @ReactMethod
     public void getLatestRollbackInfo(Promise promise) {
         try {

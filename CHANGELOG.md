@@ -31,6 +31,10 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 
 - **`CodePushReportErrors`**: the phone keeps the first fatal JavaScript error of an update that ends before it reports ready. Set the string resource `CodePushReportErrors` to `true`, next to `CodePushDeploymentKey`. The error goes only to your update server, in the failure report that the library sends anyway, as `failure: { reason, name, message, stack }`. It has at most 500 characters of the message and 20 lines of the stack. Without the option nothing is saved or sent. The message can hold data of the user if your app writes such data into its errors. If you turn it on, name crash data in your privacy policy, and "Crash logs" in the data safety form of Google Play. A handler of your app that is set later must call the one before it, as crash reporters do. Otherwise the report has only the reason. The same is true on the New Architecture for an error while the bundle loads, before the first screen: React Native ends the app there without asking any handler.
 
+### New in the native part on Android
+
+- `setLibraryValue` and `getLibraryValue`, a small store for the JavaScript of this library. So a later version can save something without a new build for Google Play. Your app does not need it, and nothing is saved yet.
+
 ### Works differently now
 
 - Android 11 and newer: an update that hangs without a crash starts four times before the rollback, when the user closes it each time. It can be five times, when Android does not clearly say why one of them ended. Before, it started twice. Android 10 and older do not say why an app ended, so nothing changes there: one retry. ([#60])
