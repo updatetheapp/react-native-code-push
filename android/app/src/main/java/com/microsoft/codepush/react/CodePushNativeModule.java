@@ -643,6 +643,7 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                             throw e;
                         }
                     }
+                    mTelemetryManager.removeOldErrors();
 
                     // The listener of the module reads them.
                     CodePushNativeModule.this.mMinimumBackgroundDuration = minimumBackgroundDuration;
@@ -760,6 +761,7 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
         try {
             if (!_isStartingPendingUpdate) {
                 mSettingsManager.confirmLoadingUpdate();
+                mTelemetryManager.removeOldErrors();
             }
             promise.resolve("");
         } catch(CodePushUnknownException e) {

@@ -6,6 +6,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.os.Build;
+import android.os.Process;
 import android.os.UserManager;
 
 import com.facebook.react.ReactInstanceManager;
@@ -109,7 +110,9 @@ public class CodePush implements ReactPackage {
                 sStartObserver = new InterruptedStartObserver(mSettingsManager);
                 ((Application) mContext).registerActivityLifecycleCallbacks(sStartObserver);
             }
+            mTelemetryManager.observeErrors();
             initializeUpdateAfterRestart();
+            mTelemetryManager.removeOldErrors();
             mUpdateManager.deleteLeftoversOfEarlierProcess();
         }
     }
@@ -453,7 +456,8 @@ public class CodePush implements ReactPackage {
                     // Therefore, deduce that it is a broken update and rollback.
                     CodePushUtils.log("Update did not finish loading the last time, rolling back to a previous version.");
                     sNeedToReportRollback = true;
-                    rollbackPackage(lastEnd == ProcessExit.Cause.CRASH
+                    boolean hadError = mTelemetryManager.hasError(pendingUpdate.optString(CodePushConstants.PENDING_UPDATE_HASH_KEY));
+                    rollbackPackage(lastEnd == ProcessExit.Cause.CRASH || hadError
                             ? CodePushConstants.FAILED_REASON_CRASHED
                             : CodePushConstants.FAILED_REASON_NO_START);
                 } else {
@@ -480,6 +484,22 @@ public class CodePush implements ReactPackage {
 
     static boolean isActivityVisible() {
         return sStartObserver != null && sStartObserver.isActivityVisible();
+    }
+
+    // Null when no update runs that still has to report ready. An update that another process of the app started has
+    // nothing to do with an error in this one.
+    static String getHashOfLoadingUpdate(SettingsManager settingsManager) {
+        JSONObject pendingUpdate = settingsManager.getPendingUpdate();
+        boolean isLoadingHere = pendingUpdate != null
+                && !sIsRunningBinaryVersion
+                && pendingUpdate.optBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY)
+                && pendingUpdate.optInt(CodePushConstants.PENDING_UPDATE_PROCESS_ID_KEY) == Process.myPid();
+        return isLoadingHere ? pendingUpdate.optString(CodePushConstants.PENDING_UPDATE_HASH_KEY) : null;
+    }
+
+    static String getRunningBundleFileName() {
+        CodePush instance = mCurrentInstance;
+        return instance == null || instance.mAssetsBundleFileName == null ? "" : instance.mAssetsBundleFileName;
     }
 
     void invalidateCurrentInstance() {
@@ -568,6 +588,7 @@ public class CodePush implements ReactPackage {
         mUpdateManager.clearUpdates();
         mSettingsManager.removePendingUpdate();
         mSettingsManager.removeFailedUpdates();
+        mTelemetryManager.removeOldErrors();
     }
 
     public static void setReactInstanceHolder(ReactInstanceHolder reactInstanceHolder) {

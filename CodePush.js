@@ -183,6 +183,17 @@ async function notifyApplicationReadyInternal() {
   return statusReport;
 }
 
+// The SDK writes only the fields it knows. The native part gives a failure only with the option CodePushReportErrors.
+function addToReport(failure) {
+  if (!failure) return requestFetchAdapter;
+
+  return {
+    request(verb, url, body, callback) {
+      return requestFetchAdapter.request(verb, url, JSON.stringify({ ...JSON.parse(body), failure }), callback);
+    }
+  };
+}
+
 async function tryReportStatus(statusReport, retryOnAppResume) {
   const config = await getConfiguration();
   const previousLabelOrAppVersion = statusReport.previousLabelOrAppVersion;
@@ -207,7 +218,7 @@ async function tryReportStatus(statusReport, retryOnAppResume) {
       }
 
       // A copy, because the later calls of the session use the same config object.
-      const sdk = getPromisifiedSdk(requestFetchAdapter, { ...config, deploymentKey: statusReport.package.deploymentKey });
+      const sdk = getPromisifiedSdk(addToReport(statusReport.failure), { ...config, deploymentKey: statusReport.package.deploymentKey });
       await sdk.reportStatusDeploy(statusReport.package, statusReport.status, previousLabelOrAppVersion, previousDeploymentKey);
     }
 
