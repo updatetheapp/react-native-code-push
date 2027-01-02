@@ -223,7 +223,8 @@ public class CodePushUpdateManager {
         // The hash comes from the server and names the folder, so it must not lead into another update.
         String newUpdateHash = updatePackage.optString(CodePushConstants.PACKAGE_HASH_KEY, "");
         if (stringPublicKey != null && !CodePushUpdateUtils.isContentHash(newUpdateHash)) {
-            throw new CodePushInvalidUpdateException("The update was refused. Public key was provided but \"" + newUpdateHash + "\" is not the hash of a signed update.");
+            throw new CodePushInvalidUpdateException("The update was refused. Public key was provided but \"" + newUpdateHash + "\" is not the hash of a signed update.",
+                    CodePushInvalidUpdateException.SIGNATURE_MISSING);
         }
 
         Object packageHash = updatePackage.opt(CodePushConstants.PACKAGE_HASH_KEY);
@@ -502,7 +503,8 @@ public class CodePushUpdateManager {
                                 "Error! Public key was provided but there is no JWT signature within app bundle to verify. " +
                                 "Possible reasons, why that might happen: \n" +
                                 "1. You've been released CodePush bundle update using version of CodePush CLI that is not support code signing.\n" +
-                                "2. You've been released CodePush bundle update without providing --privateKeyPath option."
+                                "2. You've been released CodePush bundle update without providing --privateKeyPath option.",
+                                CodePushInvalidUpdateException.SIGNATURE_MISSING
                         );
                     }
                 } else {
@@ -524,7 +526,8 @@ public class CodePushUpdateManager {
                 CodePushUtils.setJSONValueForKey(updatePackage, CodePushConstants.RELATIVE_BUNDLE_PATH_KEY, relativeBundlePath);
             }
         } else if (stringPublicKey != null) {
-            throw new CodePushInvalidUpdateException("The update was refused. Public key was provided but the update is not a zip file, so it has no signature to verify.");
+            throw new CodePushInvalidUpdateException("The update was refused. Public key was provided but the update is not a zip file, so it has no signature to verify.",
+                    CodePushInvalidUpdateException.SIGNATURE_MISSING);
         } else {
             String downloadFilePath = downloadFile.getPath();
             checkHashOfFullUpdate(() -> CodePushUpdateUtils.verifyFileHash(downloadFilePath, newUpdateHash));

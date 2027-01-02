@@ -1,6 +1,6 @@
 const assert = require("node:assert");
 const { test } = require("node:test");
-const { loadCodePush } = require("./load-codepush");
+const { load, loadCodePush } = require("./load-codepush");
 
 // A server without updates. It remembers the deployment key of each request.
 function fakeServer() {
@@ -108,5 +108,36 @@ for (const [name, packageHash] of [["null", null], ["missing", undefined], ["emp
 
     assert.strictEqual(statuses.at(-1), codePush.SyncStatus.UNKNOWN_ERROR);
     assert.strictEqual(downloads, 0);
+  });
+}
+
+// The native part can be older than this JavaScript, because an update over CodePush brings only the JavaScript.
+for (const isOld of [false, true]) {
+  test(`a failed update is ignored with its reason, with ${isOld ? "an older" : "this"} native part`, async () => {
+    const lines = [];
+    class AcquisitionManager {
+      queryUpdateWithCurrentPackage(queryPackage, callback) {
+        callback(null, { packageHash: "refused", downloadUrl: "https://updates.test/package" });
+      }
+    }
+    const failure = { reason: "signature_missing", time: 1, count: 1 };
+    const native = fakeNative({
+      isFailedUpdate: async () => true,
+      ...(!isOld && { getFailedUpdate: async (hash) => hash === "refused" ? failure : null, clearFailedUpdate: async () => true })
+    });
+    const codePush = load("CodePush.js", {
+      "react-native": { NativeModules: { CodePush: native }, AppState: {}, Platform: { OS: "android" } },
+      "code-push/script/acquisition-sdk": { AcquisitionManager },
+      "hoist-non-react-statics": (component) => component,
+      "./AlertAdapter": {}
+    }, { console: { log: (line) => lines.push(line) } });
+
+    assert.strictEqual(await codePush.sync(), codePush.SyncStatus.UP_TO_DATE);
+
+    const line = lines.find((text) => text.includes("ignored"));
+    assert.ok(line.includes(isOld ? "(reason unknown)" : "(signature_missing)"), line);
+    assert.doesNotMatch(line, /rolled back/);
+    assert.deepStrictEqual(await codePush.getFailedUpdate("refused"), isOld ? null : failure);
+    assert.strictEqual(await codePush.clearFailedUpdate("refused"), !isOld);
   });
 }

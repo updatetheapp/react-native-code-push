@@ -3,10 +3,12 @@ package com.microsoft.codepush.react;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import com.facebook.react.bridge.JavaOnlyMap;
+import com.facebook.react.bridge.ReadableMap;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.RSASSASigner;
@@ -373,6 +375,52 @@ public class SignatureCheckTest {
         assertEquals("new", read(hash + "/CodePush/" + BUNDLE));
     }
 
+    /** The developer learns from the list, the log and the report why an update was refused. */
+    @Test
+    public void aRefusedUpdateIsKeptAndReportedWithItsReason() throws Exception {
+        Map<String, String> content = update("new");
+        Map<String, String> changed = sign(content, hashOf(content), ours);
+        changed.put("CodePush/" + BUNDLE, "changed");
+        Map<String, String> noBundle = new TreeMap<>();
+        noBundle.put("CodePush/image.png", "image");
+
+        assertRefusedWithReason("signature_missing", zip(content), hashOf(content));
+        assertRefusedWithReason("signature_missing", "plain".getBytes(), OTHER_HASH);
+        assertRefusedWithReason("signature_wrong", zip(sign(content, hashOf(content), foreign)), hashOf(content));
+        assertRefusedWithReason("hash_wrong", zip(changed), hashOf(content));
+        assertRefusedWithReason("not_a_package", zip(noBundle), hashOf(noBundle));
+    }
+
+    private void assertRefusedWithReason(String reason, byte[] body, String hash) throws Exception {
+        RunningApp app = startAppWithKey();
+        app.settings.removeFailedUpdates();
+
+        serve("Content-Length: " + body.length + "\r\n\r\n", body, url -> download(app.module, url, hash));
+
+        assertTrue(app.settings.isFailedHash(hash));
+        assertEquals(reason, app.settings.getFailedUpdates().getJSONObject(0).optString("failedReason"));
+        String words = SettingsManager.describeFailure(app.settings.getFailedUpdate(hash));
+        assertTrue(words, words.contains("refused") && !words.contains("rolled back"));
+        app.startAgain();
+        FakePromise promise = new FakePromise();
+        app.module.getNewStatusReport(promise.create());
+        ReadableMap report = (ReadableMap) promise.value;
+        assertEquals("DeploymentFailed", report.getString("status"));
+        assertEquals(hash, report.getMap("package").getString("packageHash"));
+        assertEquals(reason, report.getMap("package").getString("failedReason"));
+        app.module.recordStatusReported(report);
+        assertNull("Not counted for rollbackRetryOptions", app.settings.getLatestRollbackInfo());
+
+        // With ignoreFailedUpdates: false it can come again. One phone reports it once.
+        useTheKey(app);
+        serve("Content-Length: " + body.length + "\r\n\r\n", body, url -> download(app.module, url, hash));
+        assertNull(new CodePushTelemetryManager(app.context).getNextRollbackReport());
+        assertEquals(2, app.settings.getFailedUpdate(hash).optInt("failedCount"));
+        assertEquals(!reason.startsWith("signature"), app.settings.clearFailedUpdate(hash));
+        assertEquals(reason.startsWith("signature"), app.settings.isFailedHash(hash));
+        app.stop();
+    }
+
     /** The refusal is an error for JavaScript. An exception that leaves the task stops the app. */
     @Test
     public void anUpdateWithoutAHashIsRejected() throws Exception {
@@ -440,6 +488,11 @@ public class SignatureCheckTest {
     private RunningApp startAppWithKey() throws Exception {
         RunningApp app = new RunningApp(files.getRoot());
         app.download(installed);
+        useTheKey(app);
+        return app;
+    }
+
+    private void useTheKey(RunningApp app) {
         app.codePush = new CodePush("key", app.context) {
             @Override
             public String getPublicKey() {
@@ -452,7 +505,6 @@ public class SignatureCheckTest {
             }
         };
         app.createModule();
-        return app;
     }
 
     private static void download(CodePushNativeModule module, String url, String hash) {

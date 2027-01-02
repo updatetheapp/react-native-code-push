@@ -464,7 +464,11 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
                     promise.resolve(CodePushUtils.convertJsonObjectToWritable(newPackage));
                 } catch (CodePushInvalidUpdateException e) {
                     CodePushUtils.log(e);
-                    mSettingsManager.saveFailedUpdate(CodePushUtils.convertReadableToJsonObject(updatePackage));
+                    JSONObject refusedPackage = CodePushUtils.convertReadableToJsonObject(updatePackage);
+                    if (mSettingsManager.saveFailedUpdate(refusedPackage, e.getReason())) {
+                        // The next start reports it like a rollback, the only failure that the servers know.
+                        mTelemetryManager.saveUnreportedRollback(refusedPackage);
+                    }
                     promise.reject(e);
                 } catch (Exception e) {
                     // Not only the known types: an exception that leaves this task stops the app.
@@ -667,11 +671,42 @@ public class CodePushNativeModule extends ReactContextBaseJavaModule {
     @ReactMethod
     public void isFailedUpdate(String packageHash, Promise promise) {
         try {
-            promise.resolve(mSettingsManager.isFailedHash(packageHash));
+            boolean isFailed = mSettingsManager.isFailedHash(packageHash);
+            if (isFailed) {
+                CodePushUtils.log(SettingsManager.describeFailure(mSettingsManager.getFailedUpdate(packageHash)));
+            }
+            promise.resolve(isFailed);
         } catch (CodePushUnknownException e) {
             CodePushUtils.log(e);
             promise.reject(e);
         }
+    }
+
+    // JavaScript of a later version can need it, without a new store build.
+    @ReactMethod
+    public void getFailedUpdate(String packageHash, Promise promise) {
+        JSONObject failedPackage = mSettingsManager.getFailedUpdate(packageHash);
+        if (failedPackage == null) {
+            promise.resolve(null);
+            return;
+        }
+
+        // An older version of the library saved only the update.
+        WritableMap failure = Arguments.createMap();
+        failure.putString("reason", failedPackage.optString(CodePushConstants.FAILED_REASON_KEY, null));
+        if (failedPackage.has(CodePushConstants.FAILED_TIME_KEY)) {
+            failure.putDouble("time", failedPackage.optLong(CodePushConstants.FAILED_TIME_KEY));
+        } else {
+            failure.putNull("time");
+        }
+        failure.putInt("count", failedPackage.optInt(CodePushConstants.FAILED_COUNT_KEY, 1));
+        promise.resolve(failure);
+    }
+
+    // The update can come again. False when it is not on the list, or was refused for its signature.
+    @ReactMethod
+    public void clearFailedUpdate(String packageHash, Promise promise) {
+        promise.resolve(mSettingsManager.clearFailedUpdate(packageHash));
     }
 
     @ReactMethod

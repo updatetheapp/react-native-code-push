@@ -305,6 +305,17 @@ function setUpTestDependencies(testSdk, providedTestConfig, testNativeBridge) {
   if (testNativeBridge) NativeCodePush = testNativeBridge;
 }
 
+// The same JavaScript can run on an older native part, which does not have the two methods below.
+// Resolves to null when the update did not fail on this phone, or when the native part does not know.
+async function getFailedUpdate(packageHash) {
+  return typeof NativeCodePush.getFailedUpdate === "function" ? await NativeCodePush.getFailedUpdate(packageHash) : null;
+}
+
+// Resolves to true when the update can be installed again. An update that was refused for its signature cannot.
+async function clearFailedUpdate(packageHash) {
+  return typeof NativeCodePush.clearFailedUpdate === "function" ? await NativeCodePush.clearFailedUpdate(packageHash) : false;
+}
+
 async function restartApp(onlyIfUpdateIsPending = false) {
   NativeCodePush.restartApp(onlyIfUpdateIsPending);
 }
@@ -440,7 +451,8 @@ async function syncInternal(options = {}, syncStatusChangeCallback, downloadProg
 
     if (!remotePackage || updateShouldBeIgnored) {
       if (updateShouldBeIgnored) {
-          log("An update is available, but it is being ignored due to having been previously rolled back.");
+          const failure = await getFailedUpdate(remotePackage.packageHash);
+          log(`An update is available, but it is ignored, because it failed on this phone before (${failure && failure.reason || "reason unknown"}).`);
       }
 
       const currentPackage = await CodePush.getCurrentPackage();
@@ -607,8 +619,10 @@ if (NativeCodePush) {
   Object.assign(CodePush, {
     AcquisitionSdk: Sdk,
     checkForUpdate,
+    clearFailedUpdate,
     getConfiguration,
     getCurrentPackage,
+    getFailedUpdate,
     getUpdateMetadata,
     log,
     notifyAppReady: notifyApplicationReady,

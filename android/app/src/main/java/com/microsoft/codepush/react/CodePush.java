@@ -443,8 +443,9 @@ public class CodePush implements ReactPackage {
 
             try {
                 boolean updateIsLoading = pendingUpdate.getBoolean(CodePushConstants.PENDING_UPDATE_IS_LOADING_KEY);
-                if (updateIsLoading && mSettingsManager.retryInterruptedUpdate(ProcessExit.getCause(mContext,
-                        pendingUpdate.optInt(CodePushConstants.PENDING_UPDATE_PROCESS_ID_KEY)))) {
+                ProcessExit.Cause lastEnd = !updateIsLoading ? null
+                        : ProcessExit.getCause(mContext, pendingUpdate.optInt(CodePushConstants.PENDING_UPDATE_PROCESS_ID_KEY));
+                if (updateIsLoading && mSettingsManager.retryInterruptedUpdate(lastEnd)) {
                     CodePushUtils.log("The app was closed while the update was loading, trying the update once more.");
                     mDidUpdate = true;
                 } else if (updateIsLoading) {
@@ -452,7 +453,9 @@ public class CodePush implements ReactPackage {
                     // Therefore, deduce that it is a broken update and rollback.
                     CodePushUtils.log("Update did not finish loading the last time, rolling back to a previous version.");
                     sNeedToReportRollback = true;
-                    rollbackPackage();
+                    rollbackPackage(lastEnd == ProcessExit.Cause.CRASH
+                            ? CodePushConstants.FAILED_REASON_CRASHED
+                            : CodePushConstants.FAILED_REASON_NO_START);
                 } else {
                     // There is in fact a new update running for the first
                     // time, so update the local state to ensure the client knows.
@@ -529,9 +532,9 @@ public class CodePush implements ReactPackage {
         sAppVersion = appVersionOverride;
     }
 
-    private void rollbackPackage() {
+    private void rollbackPackage(String reason) {
         JSONObject failedPackage = mUpdateManager.getCurrentPackage();
-        mSettingsManager.saveFailedUpdate(failedPackage);
+        mSettingsManager.saveFailedUpdate(failedPackage, reason);
         mTelemetryManager.saveUnreportedRollback(failedPackage);
         // Here and not with the report, which can come late, more than once or never.
         mSettingsManager.setLatestRollbackInfo(failedPackage.optString(CodePushConstants.PACKAGE_HASH_KEY));

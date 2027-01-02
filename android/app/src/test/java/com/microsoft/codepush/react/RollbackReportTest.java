@@ -44,6 +44,58 @@ public class RollbackReportTest {
         app.stop();
     }
 
+    // No Android here that knows of a crash.
+    @Test
+    public void theFailedUpdateHasAReason() {
+        ReadableMap failure = getFailedUpdate("broken");
+
+        assertEquals("no_start", failure.getString("reason"));
+        assertEquals(1, failure.getInt("count"));
+        assertEquals(System.currentTimeMillis(), failure.getDouble("time"), 60000);
+        assertEquals("no_start", statusReport().getMap("package").getString("failedReason"));
+        assertNull(getFailedUpdate("another"));
+        assertNull(getFailedUpdate(null));
+    }
+
+    // It blocks the update as before.
+    @Test
+    public void anEntryOfAnOlderVersionHasNoReason() {
+        app.context.fakePreferences.create().edit()
+                .putString("CODE_PUSH_FAILED_UPDATES", "[{\"packageHash\":\"broken\"}]").commit();
+
+        assertTrue(app.settings.isFailedHash("broken"));
+        ReadableMap failure = getFailedUpdate("broken");
+        assertNull(failure.getString("reason"));
+        assertTrue(failure.isNull("time"));
+        assertEquals(1, failure.getInt("count"));
+    }
+
+    @Test
+    public void oneUpdateCanBeTakenOffTheList() throws IOException {
+        app.download("other");
+        app.settings.saveFailedUpdate(app.manager.getPackage("other"), "crashed");
+
+        assertEquals(true, clearFailedUpdate("broken"));
+        assertEquals(false, clearFailedUpdate("broken"));
+        assertEquals(false, clearFailedUpdate(null));
+
+        assertNull(getFailedUpdate("broken"));
+        assertEquals("crashed", getFailedUpdate("other").getString("reason"));
+    }
+
+    private ReadableMap getFailedUpdate(String hash) {
+        FakePromise promise = new FakePromise();
+        app.module.getFailedUpdate(hash, promise.create());
+        assertTrue(promise.isResolved);
+        return (ReadableMap) promise.value;
+    }
+
+    private Object clearFailedUpdate(String hash) {
+        FakePromise promise = new FakePromise();
+        app.module.clearFailedUpdate(hash, promise.create());
+        return promise.value;
+    }
+
     @Test
     public void theReportSurvivesTheEndOfTheProcess() {
         app.startAgain();
