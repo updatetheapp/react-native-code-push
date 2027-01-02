@@ -138,9 +138,11 @@ afterEvaluate {
             jsBundleDir = reactBundleTask.property('jsBundleDir').asFile.get()
             resourcesDir = reactBundleTask.property('resourcesDir').asFile.get()
 
-            // mitigates Resource and asset merger: Duplicate resources error
-            project.delete(files("${jsBundleDir}"))
-            
+            // Make a new bundle in every build. Gradle does not see a change in a JSON file, an image or node_modules, and
+            // would keep the old bundle. Do not delete the old bundle here to get a new one: this code runs before the
+            // tasks, Gradle can miss the change and skip the bundle task, and then the app has no bundle.
+            reactBundleTask.outputs.upToDateWhen { false }
+
             jsBundleDir.mkdirs()
             resourcesDir.mkdirs()
 
@@ -153,7 +155,16 @@ afterEvaluate {
 
                 enabled !debuggableVariants.contains(variant.name) ?: targetName.toLowerCase().contains("release")
 
-                // Without this Gradle does not see the new file, and the APK keeps the hash of the build before.
+                // An app without the bundle crashes at its start, so do not let such a build succeed.
+                doFirst {
+                    if (!jsBundleFile.exists()) {
+                        throw new GradleException("CodePush: the JavaScript bundle ${jsBundleFile} is missing, so the app would crash at its start. " +
+                                "Build again. If the bundle is still missing, run the Gradle task clean first.")
+                    }
+                }
+
+                // Without this Gradle does not see the new file. The APK then keeps the hash of the build before, or the
+                // merge of the assets fails with "Duplicate resources".
                 outputs.file("$jsBundleDir/CodePushHash")
                 // The bundle is not an input of this task. With a reused configuration cache Gradle would skip the task
                 // and keep the old hash, so it must always run.
