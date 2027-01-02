@@ -1,7 +1,6 @@
 package com.microsoft.codepush.react;
 
 import android.os.Build;
-import android.os.Process;
 
 import org.json.JSONObject;
 
@@ -15,6 +14,9 @@ import java.net.MalformedURLException;
 import java.net.URL;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.UUID;
 import java.util.zip.ZipException;
 
@@ -28,16 +30,18 @@ public class CodePushUpdateManager {
     // Held while the folder of an update is replaced, so that nobody reads it in between.
     private static final Object sReplaceLock = new Object();
 
-    private static final long ONE_DAY_MILLIS = 24 * 60 * 60 * 1000L;
+    // A running download writes all the time and breaks after one minute without data. So nobody uses a working
+    // folder without a write for this long.
+    private static final long UNUSED_AFTER_MILLIS = 60 * 60 * 1000L;
+
+    // The working folders of the downloads in this process. Static, because there can be more than one instance.
+    private static final Set<String> sWorkingFolders = Collections.synchronizedSet(new HashSet<String>());
 
     private String mDocumentsDirectory;
     private boolean mVerifyUpdateHash = false;
 
     // Not private, so that a test does not wait a minute.
     int mDownloadTimeoutMillis = CodePushConstants.DOWNLOAD_TIMEOUT_MILLIS;
-
-    // Has a folder for each running process that this app may see. Not private for the tests.
-    File mProcFolder = new File("/proc");
 
     public CodePushUpdateManager(String documentsDirectory) {
         mDocumentsDirectory = documentsDirectory;
@@ -216,27 +220,32 @@ public class CodePushUpdateManager {
     }
 
     // Each download has its own folder. After a reload of the app an old download still runs next to the new one,
-    // and another process of the app can download too. The name has the process for the cleanup at the start.
+    // and another process of the app can download too.
     private File createWorkingFolder() throws IOException {
-        File folder = new File(getUnzippedFolderPath(), Process.myPid() + "-" + UUID.randomUUID());
+        File folder = new File(getUnzippedFolderPath(), UUID.randomUUID().toString());
+        // Before the folder is there, so that the cleanup never removes it.
+        sWorkingFolders.add(folder.getPath());
         // Another download that ends can delete the empty folder above in between.
         for (int i = 0; i < 10; i++) {
             if (folder.mkdirs()) {
                 return folder;
             }
         }
+        sWorkingFolders.remove(folder.getPath());
         throw new IOException("Unable to create the folder " + folder);
     }
 
     private void deleteWorkingFolder(File folder) {
         FileUtils.deleteFileOrFolderSilently(folder);
+        sWorkingFolders.remove(folder.getPath());
         // Only works when no other download has a folder in it.
         new File(getUnzippedFolderPath()).delete();
     }
 
-    // For a download whose process ended.
+    // For a download whose process ended. Another process of the app can run a download now, and a release build
+    // does not show that process to this one. So only the time of the last write says if a folder is still used.
     void deleteLeftoversOfEarlierProcess() {
-        // From an older version of the library, also the files in the folder below that are not working folders.
+        // From an older version of the library.
         FileUtils.deleteDirectoryAtPath(CodePushUtils.appendPathComponent(getCodePushPath(), CodePushConstants.DOWNLOAD_FILE_NAME));
 
         File[] folders = new File(getUnzippedFolderPath()).listFiles();
@@ -244,21 +253,28 @@ public class CodePushUpdateManager {
             return;
         }
         for (File folder : folders) {
-            if (!isPossiblyInUse(folder)) {
+            if (!sWorkingFolders.contains(folder.getPath()) && !isWrittenRecently(folder)) {
                 deleteWorkingFolder(folder);
             }
         }
     }
 
-    private boolean isPossiblyInUse(File folder) {
-        String[] name = folder.getName().split("-", 2);
-        if (name.length < 2 || !name[0].matches("\\d+")) {
-            return false;
+    // A time that cannot be read (0) and a time more than an hour ahead do not count, so that no folder stays
+    // for ever. The files of the folder count too, because writing into a file does not change the folder.
+    private static boolean isWrittenRecently(File file) {
+        long time = file.lastModified();
+        if (Math.abs(System.currentTimeMillis() - time) < UNUSED_AFTER_MILLIS) {
+            return true;
         }
-        if (new File(mProcFolder, String.valueOf(Process.myPid())).exists()) {
-            return new File(mProcFolder, name[0]).exists();
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                if (isWrittenRecently(child)) {
+                    return true;
+                }
+            }
         }
-        return System.currentTimeMillis() - folder.lastModified() < ONE_DAY_MILLIS;
+        return false;
     }
 
     // The old folder can be the running update or the one to go back to. So it is moved away and not deleted first.

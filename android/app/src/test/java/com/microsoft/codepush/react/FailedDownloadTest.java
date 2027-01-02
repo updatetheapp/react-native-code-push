@@ -160,6 +160,11 @@ public class FailedDownloadTest {
     public void theNextStartRemovesWhatABrokenDownloadLeft() throws IOException {
         app.write("CodePush/download.zip", "half");
         app.write("CodePush/unzipped/CodePush/image.png", "half");
+        // The last write is more than one hour ago.
+        long before = System.currentTimeMillis() - 61 * 60 * 1000L;
+        for (String path : new String[]{"CodePush/unzipped/CodePush/image.png", "CodePush/unzipped/CodePush", "CodePush/unzipped"}) {
+            assertTrue(new File(app.files, path).setLastModified(before));
+        }
 
         app.startAgain();
 

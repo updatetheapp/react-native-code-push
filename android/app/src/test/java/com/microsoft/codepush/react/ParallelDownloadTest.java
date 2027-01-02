@@ -260,33 +260,74 @@ public class ParallelDownloadTest {
     }
 
     @Test
-    public void theStartRemovesOnlyFoldersThatNobodyUses() throws Exception {
-        File proc = files.newFolder("proc");
-        assertTrue(new File(proc, String.valueOf(android.os.Process.myPid())).mkdir());
-        assertTrue(new File(proc, "77").mkdir());
-        manager.mProcFolder = proc;
-        File running = leftover("77-a");
-        File ended = leftover("78-a");
+    public void theStartRemovesAFolderWithoutAWriteForOneHour() throws Exception {
+        File old = leftover("old");
+        setAllTimes(old, minutesAgo(61));
+        File young = leftover("young");
+        setAllTimes(young, minutesAgo(59));
+        // A file that is written into does not change the time of its folder.
+        File written = leftover("written");
+        File download = new File(written, "download.zip");
+        assertTrue(download.createNewFile());
+        setAllTimes(written, minutesAgo(61));
+        assertTrue(download.setLastModified(minutesAgo(1)));
 
         manager.deleteLeftoversOfEarlierProcess();
 
-        assertTrue(running.exists());
-        assertFalse(ended.exists());
+        assertFalse(old.exists());
+        assertTrue(young.exists());
+        assertTrue(written.exists());
     }
 
+    // The clock of the phone can be set back, and a time that cannot be read is 0.
     @Test
-    public void withoutAListOfProcessesTheStartRemovesOnlyOldFolders() throws Exception {
-        manager.mProcFolder = new File(files.getRoot(), "no proc");
-        File young = leftover("77-a");
-        File old = leftover("78-a");
-        long now = System.currentTimeMillis();
-        assertTrue(young.setLastModified(now - 23 * 60 * 60 * 1000L));
-        assertTrue(old.setLastModified(now - 25 * 60 * 60 * 1000L));
+    public void theStartRemovesAFolderWithATimeThatSaysNothing() throws Exception {
+        File future = leftover("future");
+        setAllTimes(future, minutesAgo(-61));
+        File unreadable = leftover("unreadable");
+        setAllTimes(unreadable, 0);
+        File almostNow = leftover("almost now");
+        setAllTimes(almostNow, minutesAgo(-1));
 
         manager.deleteLeftoversOfEarlierProcess();
 
-        assertTrue(young.exists());
-        assertFalse(old.exists());
+        assertFalse(future.exists());
+        assertFalse(unreadable.exists());
+        assertTrue(almostNow.exists());
+    }
+
+    // React Native can build a new instance of the library while a download waits, for example in a frozen app.
+    @Test
+    public void theStartNeverRemovesAFolderThatThisProcessUses() throws Exception {
+        Download download = new Download(hash);
+        File unzipped = new File(files.getRoot(), "CodePush/unzipped");
+        long end = System.currentTimeMillis() + 10000;
+        while (!unzipped.isDirectory() || countFiles(unzipped) == 0) {
+            assertTrue("The download did not start", System.currentTimeMillis() < end);
+        }
+        Thread.sleep(200);
+        setAllTimes(unzipped, minutesAgo(61));
+
+        new CodePushUpdateManager(files.getRoot().getPath()).deleteLeftoversOfEarlierProcess();
+        download.sendTheRest();
+        download.await();
+
+        assertComplete(hash);
+        assertNoLeftovers();
+    }
+
+    private static long minutesAgo(int minutes) {
+        return System.currentTimeMillis() - minutes * 60 * 1000L;
+    }
+
+    private static void setAllTimes(File file, long time) {
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                setAllTimes(child, time);
+            }
+        }
+        assertTrue(file.setLastModified(time));
     }
 
     private File leftover(String name) {

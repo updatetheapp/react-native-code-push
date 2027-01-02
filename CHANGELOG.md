@@ -6,7 +6,7 @@ Changes since 9.1.0-beta.2. The native code changed, so you need a new store bui
 
 ### Fixed on Android
 
-- A failed download could remove the update to go back to. If the next update was then broken, the bundle of the store build ran. Each download now has its own folder, also when two run at the same time, for example after `restartApp()` during a download. The update replaces the old folder only when it is complete and checked. What a broken download leaves is removed at once, or at the next start if the app ended. This is also true for an update that is refused. ([#52], [#57])
+- A failed download could remove the update to go back to. If the next update was then broken, the bundle of the store build ran. Each download now has its own folder, also when two run at the same time, for example after `restartApp()` during a download. The update replaces the old folder only when it is complete and checked. What a broken download leaves is removed at once. If the app ended during the download, it is removed at a start one hour or more after the last write. This is also true for an update that is refused. ([#52], [#57])
 - Android 11 and newer: a good update that the user or the system ended twice before it reported ready was rolled back and blocked. Such an end no longer counts against the update, up to three times. A crash or a frozen app (ANR) rolls back at the next start, as before. ([#60])
 - Android 14 and newer: an update with a file name that Android refuses, for example `../x`, was downloaded again at each check. Now it counts as a failed update and is downloaded once. ([#65])
 
