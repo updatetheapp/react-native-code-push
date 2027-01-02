@@ -3282,6 +3282,43 @@ TEST(errorOfTheOldBundleIsNotSavedForTheNewUpdate)
     CHECK([savedErrors()[@"second"][@"message"] isEqualToString:@"new"], @"Saved: %@", savedErrors());
 }
 
+// The new update is marked as loading before the reload, and the new module comes later. Until then the old bundle still
+// runs, for example the cleanup of its effects.
+static void checkErrorDuringTheReload(NSString *oldBundle)
+{
+    setReportErrors(@YES);
+    if (launchNumber() == 0) {
+        if (oldBundle) {
+            install(oldBundle, CodePushInstallModeOnNextRestart);
+        }
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        confirm();
+        install(@"second", CodePushInstallModeOnNextRestart);
+        __block int errors = 0;
+        RCTSetFatalHandler(^(NSError *error) { errors++; });
+        CodePush *oldModule = module;
+        invalidateIsLate = YES;
+        [NSNotificationCenter.defaultCenter addObserverForName:@"RCTTriggerReloadCommandNotification" object:nil queue:nil usingBlock:^(NSNotification *notification) {
+            CHECK(module == oldModule && [pendingUpdate()[@"hash"] isEqual:@"second"] && [pendingUpdate()[@"isLoading"] boolValue], @"Another moment: %@", pendingUpdate());
+            RCTFatal(javaScriptError(@"Error: old, before the new module", stackOf(1, @"f")));
+        }];
+        restart(NO);
+        CHECK(module != oldModule, @"There is no new module");
+        RCTFatal(javaScriptError(@"Error: old, after the new module", stackOf(1, @"f")));
+        CHECK(errors == 2, @"The handler of the app got %d errors", errors);
+        CHECK(!savedErrors(), @"Saved: %@", savedErrors());
+        call(^{ [oldModule invalidate]; });
+        launchAgain(UIApplicationStateActive);
+    }
+    NSDictionary *report = nextReport();
+    CHECK([failedHash(report) isEqual:@"second"] && [report[@"failure"] isEqual:@{ @"reason": @"no_start" }], @"Report: %@", report);
+}
+
+TEST(errorOfTheStoreBundleDuringTheReloadIsNotSavedForTheUpdate) { checkErrorDuringTheReload(nil); }
+TEST(errorOfAnUpdateDuringTheReloadIsNotSavedForTheNextOne) { checkErrorDuringTheReload(@"first"); }
+
 #pragma mark - Values of the library
 
 static BOOL setValue(NSString *key, NSString *value)
