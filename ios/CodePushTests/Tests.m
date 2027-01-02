@@ -141,6 +141,11 @@ static NSThread *serverThread;
     [self.client URLProtocol:self didLoadData:[data subdataWithRange:NSMakeRange(data.length / 2, data.length - data.length / 2)]];
     [self.client URLProtocolDidFinishLoading:self];
 }
+// A server that sends and never ends. The system keeps the first 512 bytes of an answer back, so this is more.
+- (void)drip
+{
+    [self.client URLProtocol:self didLoadData:[NSMutableData dataWithLength:600]];
+}
 - (void)breakOff
 {
     [self.client URLProtocol:self didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorTimedOut userInfo:nil]];

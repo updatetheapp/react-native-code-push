@@ -38,6 +38,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -58,6 +59,7 @@ public class BundlePatchDownloadTest {
     private volatile byte[] fullAnswer;
     // Between two bytes of the patch.
     private volatile int pauseMillis = 0;
+    private final AtomicInteger slowBytes = new AtomicInteger();
     private RunningApp app;
     private Map<String, String> content;
     private String hash;
@@ -256,6 +258,9 @@ public class BundlePatchDownloadTest {
         pauseMillis = 20;
 
         assertTheFullUpdateFollows("slow", "too_slow");
+
+        // The limit counts during the download, not only after it.
+        assertTrue(slowBytes + " of " + patchAnswer.length, slowBytes.get() < patchAnswer.length);
     }
 
     @Test
@@ -547,6 +552,7 @@ public class BundlePatchDownloadTest {
                 return;
             }
             for (byte next : answer) {
+                slowBytes.incrementAndGet();
                 out.write(next);
                 out.flush();
                 Thread.sleep(pauseMillis);

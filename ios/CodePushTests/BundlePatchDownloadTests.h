@@ -7,7 +7,6 @@ static NSString *const PatchUrl = @"https://updates.test/patch";
 
 static NSArray<NSData *> *patchAnswer;
 static NSInteger patchStatus;
-static NSTimeInterval patchDelay;
 static NSArray<NSData *> *fullAnswer;
 static NSInteger fullStatus;
 static NSMutableArray<NSString *> *requestedPaths;
@@ -55,13 +54,11 @@ static void beginWithPatch(BOOL hasKey)
     patchAnswer = @[patchZip(newFiles, goodPatch())];
     fullAnswer = @[zip(newFiles)];
     patchStatus = fullStatus = 200;
-    patchDelay = 0;
     requestedPaths = [NSMutableArray new];
     onRequest = ^(NSURLRequest *request) {
         BOOL isPatch = ![request.URL.path isEqualToString:@"/full"];
         serverStatus = isPatch ? patchStatus : fullStatus;
         serverChunks = isPatch ? patchAnswer : fullAnswer;
-        serverDelay = isPatch ? patchDelay : 0;
         @synchronized (FakeServer.class) {
             [requestedPaths addObject:request.URL.path];
         }
@@ -79,6 +76,12 @@ static NSDictionary *updateWithPatches(NSArray *patches)
     return result;
 }
 
+static void checkIsOnTheModuleQueue(NSString *name)
+{
+    const char *label = dispatch_queue_get_label(DISPATCH_CURRENT_QUEUE_LABEL);
+    CHECK(strcmp(label, dispatch_queue_get_label(methodQueue)) == 0, @"%@ on the queue %s", name, label);
+}
+
 static NSError *downloadWithPatches(NSArray *patches, BOOL notifyProgress)
 {
     __block BOOL isDone = NO;
@@ -87,7 +90,7 @@ static NSError *downloadWithPatches(NSArray *patches, BOOL notifyProgress)
     requestedPaths = [NSMutableArray new];
     call(^{
         [module downloadUpdate:updateWithPatches(patches) notifyProgress:notifyProgress
-                      resolver:^(id package) { downloadedPackage = package; isDone = YES; }
+                      resolver:^(id package) { checkIsOnTheModuleQueue(@"The answer"); downloadedPackage = package; isDone = YES; }
                       rejecter:^(NSString *code, NSString *message, NSError *error) { result = error; isDone = YES; }];
     });
     waitUntil(^{ return isDone; }, 20);
@@ -253,6 +256,12 @@ TEST(damagedStatusFileDoesNotStopTheFullUpdate)
 
 TEST(everyFailureOfAPatchEndsInTheFullUpdate)
 {
+    replaceMethod(CodePushBundlePatch.class, @selector(failed:), ^id(IMP original) {
+        return ^(id self, NSError *error) {
+            checkIsOnTheModuleQueue(@"The full update starts");
+            ((void (*)(id, SEL, NSError *))original)(self, @selector(failed:), error);
+        };
+    });
     for (NSNumber *hasKey in @[@NO, @YES]) {
         BOOL isSigned = hasKey.boolValue;
         beginWithPatch(isSigned);
@@ -295,6 +304,27 @@ TEST(patchWithoutAValidSignatureEndsInTheFullUpdate)
     }
 }
 
+// Starts a download whose patch stops after the first half, ends it, and waits for the update.
+static void checkHeldPatch(NSString *name, SEL end, NSTimeInterval waitBefore, NSString *result)
+{
+    NSArray *patches = @[patchEntry(@1, @"installed", @"https://updates.test/held")];
+    __block BOOL isDone = NO;
+    call(^{
+        [module downloadUpdate:updateWithPatches(patches) notifyProgress:NO
+                      resolver:^(id package) { downloadedPackage = package; isDone = YES; } rejecter:ignoreError];
+    });
+    waitUntil(^BOOL { @synchronized (FakeServer.class) { return heldRequests[@"/held"] != nil; } }, 2);
+    CHECK([patchRecord() isEqual:newHash], @"%@: the record during the request is %@", name, patchRecord());
+    waitUntil(^{ return NO; }, waitBefore);
+    [heldRequests[@"/held"] performSelector:end onThread:serverThread ?: NSThread.mainThread withObject:nil waitUntilDone:NO];
+    waitUntil(^{ return isDone; }, 5);
+    // The connection is closed, so nothing that still comes may end the try again.
+    [heldRequests[@"/held"] performSelector:end onThread:serverThread ?: NSThread.mainThread withObject:nil waitUntilDone:NO];
+    waitUntil(^{ return NO; }, 0.2);
+    checkRequests(name, @[@"/held", @"/full"]);
+    checkIsWhole(name, result);
+}
+
 TEST(serverThatNeverEndsThePatchCostsOnlyTheLimit)
 {
     beginWithPatch(NO);
@@ -305,31 +335,14 @@ TEST(serverThatNeverEndsThePatchCostsOnlyTheLimit)
             return ((BOOL (*)(id, SEL, NSTimeInterval, NSError **))original)(self, selector, 0.3, error);
         };
     });
-    // The fake server sends them all before it takes the next request. A download that goes on would fail again for each.
-    NSMutableArray *drops = [NSMutableArray new];
-    for (NSUInteger i = 0, size = [patchAnswer[0] length] / 12; i < [patchAnswer[0] length]; i += size) {
-        [drops addObject:[patchAnswer[0] subdataWithRange:NSMakeRange(i, MIN(size, [patchAnswer[0] length] - i))]];
-    }
-    patchAnswer = drops;
-    patchDelay = 0.1;
-    checkFullUpdateFollows(@"slow", @"too_slow");
+    checkHeldPatch(@"slow", @selector(drip), 0.4, @"too_slow");
 }
 
 // The system ends a request without an answer after one minute.
 TEST(addressOfAPatchThatDoesNotAnswerCostsOneTry)
 {
     beginWithPatch(NO);
-    __block BOOL isDone = NO;
-    call(^{
-        [module downloadUpdate:updateWithPatches(@[patchEntry(@1, @"installed", @"https://updates.test/held")]) notifyProgress:NO
-                      resolver:^(id package) { downloadedPackage = package; isDone = YES; } rejecter:ignoreError];
-    });
-    waitUntil(^BOOL { @synchronized (FakeServer.class) { return heldRequests[@"/held"] != nil; } }, 2);
-    CHECK([patchRecord() isEqual:newHash], @"The record during the request is %@", patchRecord());
-    [heldRequests[@"/held"] performSelector:@selector(breakOff) onThread:serverThread ?: NSThread.mainThread withObject:nil waitUntilDone:NO];
-    waitUntil(^{ return isDone; }, 5);
-    checkRequests(@"no answer", @[@"/held", @"/full"]);
-    checkIsWhole(@"no answer", @"download_failed");
+    checkHeldPatch(@"no answer", @selector(breakOff), 0, @"download_failed");
 }
 
 TEST(afterAProcessThatEndedInTheTryTheFullUpdateIsLoaded)
