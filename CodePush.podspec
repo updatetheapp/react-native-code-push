@@ -14,16 +14,14 @@ Pod::Spec.new do |s|
   s.tvos.deployment_target = '15.5'
   s.preserve_paths = '*.js'
   s.library        = 'z'
+  s.framework      = 'Security'
   s.source_files = 'ios/CodePush/*.{h,m}'
   s.public_header_files = ['ios/CodePush/CodePush.h']
   # Without this the privacy manifest stays in node_modules and never gets into an app.
   s.resource_bundles = { 'CodePush_privacy' => ['ios/PrivacyInfo.xcprivacy'] }
 
-  # Note: Even though there are copy/pasted versions of some of these dependencies in the repo, 
-  # we explicitly let CocoaPods pull in the versions below so all dependencies are resolved and 
-  # linked properly at a parent workspace level.
+  # Note: Even though there is a copy/pasted version of SSZipArchive in the repo, we explicitly let CocoaPods
+  # pull in the version below so all dependencies are resolved and linked properly at a parent workspace level.
   s.dependency 'React-Core'
   s.dependency 'SSZipArchive', '~> 2.5.5'
-  s.dependency 'JWT', '~> 3.0.0-beta.12'
-  s.dependency 'Base64', '~> 1.1'
 end

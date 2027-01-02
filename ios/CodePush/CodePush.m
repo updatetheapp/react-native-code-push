@@ -38,6 +38,7 @@
     // The first content is there, or a restart has waited long enough for it, see isFirstScreenStarting.
     BOOL _isStartOver;
     BOOL _isWaitLimited;
+    BOOL _isInvalidated;
 }
 
 RCT_EXPORT_MODULE()
@@ -129,10 +130,14 @@ static NSString *const JavaScriptErrorMark = @"Unhandled JS Exception: ";
 static NSString *const LoadErrorMark = @"[runtime not ready]: ";
 static NSString *const ComponentErrorMark = @"This error is located at:";
 
-// So long the app can still end, show something or report ready. It is longer after an error while the bundle
-// loads: if the bundle had registered the app before the error, newer versions of React Native can still show it.
-static const NSTimeInterval WaitAfterLoadError = 3;
-static const NSTimeInterval WaitAfterComponentError = 1;
+// So long the app can still end, show something or report ready. If the bundle had registered the app before an
+// error, newer versions of React Native can still show it, and another root view can show its content later.
+static const NSTimeInterval WaitAfterFatalError = 3;
+
+// The hash of the update whose error can have left an empty screen, until something is on the screen. Only used on the
+// main thread.
+static NSString *updateWithFatalError = nil;
+static NSUInteger numberOfScreenChecks = 0;
 
 // A reload by anyone makes an error before it meaningless.
 static NSUInteger numberOfReloads = 0;
@@ -142,6 +147,9 @@ static const NSTimeInterval MaxWaitForFirstScreen = 5;
 
 // After a reload, React Native can keep the old module for some time. It must not restart the new one.
 static __weak CodePush *currentModule;
+
+// The module of the bundle before the last reload, see isOldBundleRunning.
+static __weak CodePush *moduleOfOldBundle;
 
 // These values are used to save the NS bundle, name, extension and subdirectory
 // for the JS bundle in the binary.
@@ -183,6 +191,11 @@ static NSString *const LatestRollbackCountKey = @"count";
                                                          name:name
                                                        object:nil];
         }
+
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(checkScreenAfterFatalError)
+                                                     name:UIApplicationDidBecomeActiveNotification
+                                                   object:nil];
 
         // An app with scenes is always in the background when the bundle is chosen, also when the user opens it. Its
         // scene enters the foreground right after that, before the JavaScript of an update runs. "Did become active"
@@ -571,6 +584,7 @@ static NSString *const LatestRollbackCountKey = @"count";
 
 - (void)invalidate
 {
+    _isInvalidated = YES;
     // Another reload came first. The new module must not get a restart that waited in this one.
     [_restartQueue removeAllObjects];
     // The timer keeps this module alive and would restart the app while the update starts.
@@ -584,11 +598,29 @@ static NSString *const LatestRollbackCountKey = @"count";
 + (void)contentDidAppear
 {
     contentDidAppear = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        updateWithFatalError = nil;
+    });
 }
 
 + (void)reactNativeWillReload
 {
     numberOfReloads++;
+    moduleOfOldBundle = currentModule;
+    numberOfScreenChecks++; // Ends a check that waits.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        updateWithFatalError = nil;
+    });
+}
+
+/*
+ * After a reload, React Native lets the old bundle finish its queued work, and only then it invalidates the module.
+ * So until then an error can be one of the old bundle.
+ */
++ (BOOL)isOldBundleRunning
+{
+    CodePush *oldModule = moduleOfOldBundle;
+    return oldModule && !oldModule->_isInvalidated;
 }
 
 /*
@@ -801,6 +833,11 @@ static NSString *const LatestRollbackCountKey = @"count";
         if (level != RCTLogLevelFatal) {
             return;
         }
+        // The old bundle has run to its end, so an error while a bundle loads is always one of the new one.
+        if ([self isOldBundleRunning] && ![message containsString:LoadErrorMark]) {
+            CPLog(@"This error can be one of the bundle before the restart, so it does not count for the new update.");
+            return;
+        }
         BOOL isHandled = RCTGetFatalHandler() != nil;
         appHandledFatalError = appHandledFatalError || isHandled;
         [self loadingUpdateHadFatalError:isHandled];
@@ -857,18 +894,21 @@ static NSString *const LatestRollbackCountKey = @"count";
 
 + (void)loadingUpdateHadFatalError:(BOOL)isHandled
 {
-    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-    NSMutableDictionary *pendingUpdate = [[preferences objectForKey:PendingUpdateKey] mutableCopy];
-    if (![pendingUpdate[PendingUpdateIsLoadingKey] boolValue]) {
-        return;
-    }
+    // The error and the report of the update come on different threads.
+    @synchronized ([CodePush class]) {
+        NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+        NSMutableDictionary *pendingUpdate = [[preferences objectForKey:PendingUpdateKey] mutableCopy];
+        if (![pendingUpdate[PendingUpdateIsLoadingKey] boolValue]) {
+            return;
+        }
 
-    pendingUpdate[PendingUpdateHadAnyErrorKey] = @YES;
-    if (!isHandled) {
-        pendingUpdate[PendingUpdateHasFatalErrorKey] = @YES;
+        pendingUpdate[PendingUpdateHadAnyErrorKey] = @YES;
+        if (!isHandled) {
+            pendingUpdate[PendingUpdateHasFatalErrorKey] = @YES;
+        }
+        [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
+        [preferences synchronize];
     }
-    [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
-    [preferences synchronize];
 }
 
 /*
@@ -877,21 +917,39 @@ static NSString *const LatestRollbackCountKey = @"count";
  */
 + (void)leaveUpdateIfErrorEndsTheScreen:(NSString *)message
 {
-    BOOL isLoadError = [message containsString:LoadErrorMark];
-    if (!isLoadError && ![message containsString:ComponentErrorMark]) {
+    NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
+    if (![pendingUpdate[PendingUpdateIsLoadingKey] boolValue] ||
+        (![message containsString:LoadErrorMark] && ![message containsString:ComponentErrorMark])) {
         return;
     }
 
+    NSUInteger reloadsBefore = numberOfReloads;
     dispatch_async(dispatch_get_main_queue(), ^{
-        NSUInteger reloadsBefore = numberOfReloads;
-        // Not at once: an app that ends in the middle of a rollback could lose the version before, and a crash
-        // reporter needs time.
-        NSTimeInterval wait = isLoadError ? WaitAfterLoadError : WaitAfterComponentError;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (numberOfReloads == reloadsBefore) {
-                [self leaveUpdateWithEmptyScreen];
-            }
-        });
+        // Only the first error starts the wait, otherwise one that comes again and again would never let it end.
+        if (!contentDidAppear && !updateWithFatalError && numberOfReloads == reloadsBefore) {
+            updateWithFatalError = pendingUpdate[PendingUpdateHashKey];
+            [self checkScreenAfterFatalError];
+        }
+    });
+}
+
+/*
+ * This also runs when the app becomes active, because there is no screen in the background. Then the whole wait starts
+ * again, so that the content has the time to appear.
+ */
++ (void)checkScreenAfterFatalError
+{
+    if (!updateWithFatalError) {
+        return;
+    }
+
+    // Not at once: an app that ends in the middle of a rollback could lose the version before, and a crash
+    // reporter needs time.
+    NSUInteger number = ++numberOfScreenChecks;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(WaitAfterFatalError * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (number == numberOfScreenChecks) {
+            [self leaveUpdateWithEmptyScreen];
+        }
     });
 }
 
@@ -904,7 +962,8 @@ static NSString *const LatestRollbackCountKey = @"count";
     NSDictionary *pendingUpdate = [[NSUserDefaults standardUserDefaults] objectForKey:PendingUpdateKey];
     // In the background an app with scenes never has a screen.
     BOOL isScreenEmpty = !contentDidAppear && RCTSharedApplication().applicationState != UIApplicationStateBackground;
-    if (didLeaveUpdate || !isScreenEmpty || isRunningBinaryVersion || ![pendingUpdate[PendingUpdateIsLoadingKey] boolValue]) {
+    BOOL isSameUpdate = updateWithFatalError && [updateWithFatalError isEqual:pendingUpdate[PendingUpdateHashKey]];
+    if (didLeaveUpdate || !isScreenEmpty || !isSameUpdate || isRunningBinaryVersion || ![pendingUpdate[PendingUpdateIsLoadingKey] boolValue]) {
         return;
     }
     didLeaveUpdate = YES;
@@ -933,18 +992,20 @@ static NSString *const LatestRollbackCountKey = @"count";
 
 + (void)setLoadingUpdateInterrupted:(BOOL)isInterrupted
 {
-    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-    NSMutableDictionary *pendingUpdate = [[preferences objectForKey:PendingUpdateKey] mutableCopy];
-    // The bundle of the store can run instead of it, when the files cannot be opened.
-    if (isRunningBinaryVersion || ![pendingUpdate[PendingUpdateIsLoadingKey] boolValue] ||
-        [pendingUpdate[PendingUpdateIsInterruptedKey] boolValue] == isInterrupted) {
-        return;
-    }
+    @synchronized ([CodePush class]) {
+        NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+        NSMutableDictionary *pendingUpdate = [[preferences objectForKey:PendingUpdateKey] mutableCopy];
+        // The bundle of the store can run instead of it, when the files cannot be opened.
+        if (isRunningBinaryVersion || ![pendingUpdate[PendingUpdateIsLoadingKey] boolValue] ||
+            [pendingUpdate[PendingUpdateIsInterruptedKey] boolValue] == isInterrupted) {
+            return;
+        }
 
-    pendingUpdate[PendingUpdateIsInterruptedKey] = @(isInterrupted);
-    pendingUpdate[PendingUpdateHadOnlyErrorKey] = @(isInterrupted && appHandledFatalError && !contentDidAppear);
-    [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
-    [preferences synchronize];
+        pendingUpdate[PendingUpdateIsInterruptedKey] = @(isInterrupted);
+        pendingUpdate[PendingUpdateHadOnlyErrorKey] = @(isInterrupted && appHandledFatalError && !contentDidAppear);
+        [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
+        [preferences synchronize];
+    }
 }
 
 /*
@@ -1082,6 +1143,8 @@ static NSString *const LatestRollbackCountKey = @"count";
         // the current bundle URL to point at the latest update
         if ([CodePush isUsingTestConfiguration] || ![self.bundleManager.bundleURL.scheme hasPrefix:@"http"]) {
             isAppLaunch = NO;
+            // From here on the record belongs to the new bundle, and the old one still runs.
+            moduleOfOldBundle = self;
             [CodePush registerStartOfPendingUpdate];
 
             // The bundle manager passes the URL to the bridge or, without a bridge, to the React host.
@@ -1190,9 +1253,11 @@ static NSString *const LatestRollbackCountKey = @"count";
  */
 + (void)removePendingUpdate
 {
-    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-    [preferences removeObjectForKey:PendingUpdateKey];
-    [preferences synchronize];
+    @synchronized ([CodePush class]) {
+        NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+        [preferences removeObjectForKey:PendingUpdateKey];
+        [preferences synchronize];
+    }
     [CodePushTelemetryManager removeErrorsOfUpdatesExcept:nil];
 }
 
@@ -1210,9 +1275,11 @@ static NSString *const LatestRollbackCountKey = @"count";
         return;
     }
 
-    NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-    [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
-    [preferences synchronize];
+    @synchronized ([CodePush class]) {
+        NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
+        [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
+        [preferences synchronize];
+    }
 }
 
 /*
@@ -1232,8 +1299,10 @@ static NSString *const LatestRollbackCountKey = @"count";
                                    [NSNumber numberWithBool:isLoading],PendingUpdateIsLoadingKey,
                                    replacedUpdate,PendingUpdateReplacesKey, nil];
 
-    [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
-    [preferences synchronize];
+    @synchronized ([CodePush class]) {
+        [preferences setObject:pendingUpdate forKey:PendingUpdateKey];
+        [preferences synchronize];
+    }
 }
 
 - (NSArray<NSString *> *)supportedEvents {
@@ -1527,6 +1596,7 @@ RCT_EXPORT_METHOD(installUpdate:(NSDictionary*)updatePackage
         NSError *error = [NSError errorWithDomain:NSCocoaErrorDomain
                                              code:NSFileNoSuchFileError
                                          userInfo:@{ NSLocalizedDescriptionKey: @"The files of this update were missing after a restart, so it is not installed again before the next launch." }];
+        [CodePushPackage removeUnusedPackages:@[updatePackage[PackageHashKey]]];
         reject([NSString stringWithFormat:@"%ld", (long)error.code], error.localizedDescription, error);
         return;
     }
@@ -1649,9 +1719,13 @@ RCT_EXPORT_METHOD(clearFailedUpdate:(NSString *)packageHash
     }
 
     NSUserDefaults *preferences = [NSUserDefaults standardUserDefaults];
-    NSMutableArray *failedUpdates = [[preferences arrayForKey:FailedUpdatesKey] mutableCopy];
-    [failedUpdates removeObject:failedUpdate];
-    [preferences setObject:failedUpdates forKey:FailedUpdatesKey];
+    while (failedUpdate) {
+        // An update can be on the list more than once.
+        NSMutableArray *failedUpdates = [[preferences arrayForKey:FailedUpdatesKey] mutableCopy];
+        [failedUpdates removeObject:failedUpdate];
+        [preferences setObject:failedUpdates forKey:FailedUpdatesKey];
+        failedUpdate = [[self class] failedUpdateWithHash:packageHash];
+    }
     [preferences synchronize];
     resolve(@YES);
 }

@@ -305,6 +305,45 @@ TEST(emptyResponseDoesNotBlockTheUpdate)
     CHECK(![CodePush isFailedHash:@"hash"], @"An empty response put the update on the failed list");
 }
 
+static BOOL exists(NSString *path)
+{
+    return [NSFileManager.defaultManager fileExistsAtPath:file(path)];
+}
+
+// The address of a download can have a key in it, and apps send errors to their crash reporter.
+static void checkErrorWithoutKeys(NSError *error)
+{
+    NSString *text = [NSString stringWithFormat:@"%@ %@", error.localizedDescription, error.userInfo];
+    CHECK(error && ![text containsString:@"SECRET"], @"The key is in the error: %@", text);
+    CHECK([text containsString:@"https://updates.test/a/package"], @"The address is not in the error: %@", text);
+    CHECK([error.domain isEqualToString:NSURLErrorDomain], @"Domain %@", error.domain);
+}
+
+TEST(errorsOfADownloadHaveNoQuery)
+{
+    NSMutableDictionary *update = [package(@"hash") mutableCopy];
+    update[@"downloadUrl"] = @"https://user:SECRET@updates.test/a/package?token=SECRET#SECRET";
+    for (NSArray *answer in @[@[@403, @"text"], @[@200, @""], @[@200, @"<html>"]]) {
+        serverStatus = [answer[0] integerValue];
+        serverChunks = [answer[1] length] ? @[[answer[1] dataUsingEncoding:NSUTF8StringEncoding]] : @[];
+        checkErrorWithoutKeys(downloadUpdate(update, NO));
+    }
+}
+
+static CodePushDownloadHandler *handler(NSInteger bytesPerWrite, void (^done)(void), void (^fail)(NSError *error));
+
+TEST(errorsOfTheSystemHaveNoQuery)
+{
+    NSString *address = @"https://updates.test/a/package?token=SECRET";
+    NSDictionary *userInfo = @{ NSLocalizedDescriptionKey: @"The request timed out.", NSURLErrorFailingURLStringErrorKey: address, NSURLErrorFailingURLErrorKey: [NSURL URLWithString:address],
+        NSUnderlyingErrorKey: [NSError errorWithDomain:@"kCFErrorDomainCFNetwork" code:-1001 userInfo:@{ NSURLErrorFailingURLStringErrorKey: address }] };
+    __block NSError *result;
+    CodePushDownloadHandler *download = handler(100, ^{}, ^(NSError *error) { result = error; });
+    [download connection:nil didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorTimedOut userInfo:userInfo]];
+    checkErrorWithoutKeys(result);
+    CHECK(result.code == NSURLErrorTimedOut && [result.localizedDescription isEqualToString:@"The request timed out."], @"%@", result);
+}
+
 static CodePushDownloadHandler *handler(NSInteger bytesPerWrite, void (^done)(void), void (^fail)(NSError *error))
 {
     CodePushDownloadHandler *handler = [[CodePushDownloadHandler alloc] init:file(@"download.zip") operationQueue:methodQueue
@@ -1078,8 +1117,7 @@ TEST(fatalErrorIsLoggedOnceAfterManyRestarts)
 static NSString *const LoadError = @"[runtime not ready]: Error: thrown at the top";
 static NSString *const RenderError = @"Error: thrown in a component\n\nThis error is located at:\n    at App";
 
-static const NSTimeInterval MoreThanTheWaitAfterALoadError = 3.3;
-static const NSTimeInterval MoreThanTheWaitAfterARenderError = 1.3;
+static const NSTimeInterval MoreThanTheWaitAfterAnError = 3.3;
 
 static NSDictionary *nextReport(void);
 
@@ -1123,17 +1161,17 @@ static void checkThatTheVersionBeforeComes(NSString *message, NSTimeInterval wai
     CHECK(!nextReport(), @"There is a second report");
 }
 
-TEST(errorWhileTheBundleLoadsShowsTheVersionBefore) { checkThatTheVersionBeforeComes(LoadError, MoreThanTheWaitAfterALoadError, NO); }
-TEST(errorInAComponentShowsTheVersionBefore) { checkThatTheVersionBeforeComes(RenderError, MoreThanTheWaitAfterARenderError, NO); }
-TEST(handledErrorWhileTheBundleLoadsShowsTheVersionBefore) { checkThatTheVersionBeforeComes(LoadError, MoreThanTheWaitAfterALoadError, YES); }
-TEST(handledErrorInAComponentShowsTheVersionBefore) { checkThatTheVersionBeforeComes(RenderError, MoreThanTheWaitAfterARenderError, YES); }
+TEST(errorWhileTheBundleLoadsShowsTheVersionBefore) { checkThatTheVersionBeforeComes(LoadError, MoreThanTheWaitAfterAnError, NO); }
+TEST(errorInAComponentShowsTheVersionBefore) { checkThatTheVersionBeforeComes(RenderError, MoreThanTheWaitAfterAnError, NO); }
+TEST(handledErrorWhileTheBundleLoadsShowsTheVersionBefore) { checkThatTheVersionBeforeComes(LoadError, MoreThanTheWaitAfterAnError, YES); }
+TEST(handledErrorInAComponentShowsTheVersionBefore) { checkThatTheVersionBeforeComes(RenderError, MoreThanTheWaitAfterAnError, YES); }
 
 // For example in a timer. The app can go on, and its first screen can come later.
 TEST(errorThatDoesNotEmptyTheScreenDoesNotReload)
 {
     startSecondUpdateInLaunch2(UIApplicationStateActive);
     failInJavaScript(RCTLogLevelFatal);
-    pass(MoreThanTheWaitAfterALoadError);
+    pass(MoreThanTheWaitAfterAnError);
     checkThatItStaysInThisStart();
     confirm();
     CHECK(!pendingUpdate(), @"The update is not confirmed");
@@ -1155,7 +1193,7 @@ TEST(reportAfterAFatalErrorKeepsTheUpdate)
     startSecondUpdateInLaunch2(UIApplicationStateActive);
     failWithMessage(RCTLogLevelFatal, RenderError);
     confirm();
-    pass(MoreThanTheWaitAfterARenderError);
+    pass(MoreThanTheWaitAfterAnError);
     checkThatItStaysInThisStart();
 }
 
@@ -1164,7 +1202,7 @@ TEST(errorInAComponentAfterTheFirstScreenDoesNotReload)
     startSecondUpdateInLaunch2(UIApplicationStateActive);
     showContent();
     failWithMessage(RCTLogLevelFatal, RenderError);
-    pass(MoreThanTheWaitAfterARenderError);
+    pass(MoreThanTheWaitAfterAnError);
     checkThatItStaysInThisStart();
 }
 
@@ -1173,7 +1211,7 @@ TEST(errorWhileTheBundleLoadsInTheBackgroundDoesNotReload)
 {
     startSecondUpdateInLaunch2(UIApplicationStateBackground);
     failWithMessage(RCTLogLevelFatal, LoadError);
-    pass(MoreThanTheWaitAfterALoadError);
+    pass(MoreThanTheWaitAfterAnError);
     checkThatItStaysInThisStart();
 }
 
@@ -1182,7 +1220,7 @@ TEST(errorOfTheVersionOfTheStoreDoesNotReload)
     [CodePush bundleURL];
     install(@"waiting", CodePushInstallModeOnNextRestart);
     failWithMessage(RCTLogLevelFatal, RenderError);
-    pass(MoreThanTheWaitAfterARenderError);
+    pass(MoreThanTheWaitAfterAnError);
     CHECK(reloads == 0, @"%d restarts", reloads);
     CHECK([runningBundle() isEqualToString:@"waiting"], @"Runs %@", runningBundle());
 }
@@ -1199,7 +1237,7 @@ TEST(waitAfterAFatalErrorEndsWithAReload)
     settle();
     CHECK(reloads == 1, @"%d restarts", reloads);
     [CodePush bundleURL];
-    pass(MoreThanTheWaitAfterALoadError);
+    pass(MoreThanTheWaitAfterAnError);
     CHECK(reloads == 1, @"%d restarts", reloads);
     CHECK([runningBundle() isEqualToString:@"third"], @"Runs %@", runningBundle());
 }
@@ -1208,10 +1246,10 @@ TEST(appReloadsOnlyOnceAfterFatalErrors)
 {
     startSecondUpdateInLaunch2(UIApplicationStateActive);
     failWithMessage(RCTLogLevelFatal, RenderError);
-    pass(MoreThanTheWaitAfterARenderError);
+    pass(MoreThanTheWaitAfterAnError);
     CHECK(reloads == 1, @"%d restarts", reloads);
     failWithMessage(RCTLogLevelFatal, RenderError); // The version before is broken too.
-    pass(MoreThanTheWaitAfterARenderError);
+    pass(MoreThanTheWaitAfterAnError);
     CHECK(reloads == 1, @"%d restarts", reloads);
 
     showContent();
@@ -1220,8 +1258,149 @@ TEST(appReloadsOnlyOnceAfterFatalErrors)
     CHECK(reloads == 2, @"%d restarts", reloads);
     [CodePush bundleURL];
     failWithMessage(RCTLogLevelFatal, RenderError);
-    pass(MoreThanTheWaitAfterARenderError);
+    pass(MoreThanTheWaitAfterAnError);
     CHECK(reloads == 2, @"%d restarts", reloads);
+}
+
+// After a restart, React Native lets the old bundle finish its work, and only then it invalidates the old module.
+static void restartIntoASlowUpdate(BOOL hasHandler)
+{
+    if (launchNumber() == 0) {
+        install(@"first", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    confirm();
+    install(@"second", CodePushInstallModeImmediate);
+    if (hasHandler) {
+        RCTSetFatalHandler(^(NSError *error) {});
+    }
+    invalidateIsLate = YES;
+    restart(NO);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+static void checkErrorOfTheOldBundle(BOOL hasHandler)
+{
+    restartIntoASlowUpdate(hasHandler);
+    failWithMessage(RCTLogLevelFatal, RenderError);
+    call(^{ [moduleInvalidatedLate invalidate]; });
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    checkThatItStays(@"second");
+    CHECK(!pendingUpdate()[@"hadAnyError"], @"The record of the new update has the error: %@", pendingUpdate());
+}
+
+TEST(errorOfTheOldBundleDoesNotTakeTheNewUpdateAway) { checkErrorOfTheOldBundle(YES); }
+TEST(unhandledErrorOfTheOldBundleDoesNotTakeTheNewUpdateAway) { checkErrorOfTheOldBundle(NO); }
+
+TEST(errorOfTheNewUpdateAfterARestartShowsTheVersionBefore)
+{
+    restartIntoASlowUpdate(YES);
+    call(^{ [moduleInvalidatedLate invalidate]; });
+    failWithMessage(RCTLogLevelFatal, RenderError);
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 2, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"first"], @"Runs %@", runningBundle());
+}
+
+// The old bundle has run to its end, so this error is always one of the new bundle.
+TEST(loadErrorOfTheNewUpdateCountsWhileTheOldModuleIsThere)
+{
+    restartIntoASlowUpdate(YES);
+    failWithMessage(RCTLogLevelFatal, LoadError);
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 2, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"first"], @"Runs %@", runningBundle());
+}
+
+static void (*saveValue)(id self, SEL command, id value, NSString *key);
+
+static void saveRecordSlowly(id self, SEL command, id value, NSString *key)
+{
+    if (value && [key isEqualToString:@"CODE_PUSH_PENDING_UPDATE"]) {
+        [NSThread sleepForTimeInterval:0.3];
+    }
+    saveValue(self, command, value, key);
+}
+
+TEST(errorDuringTheReportDoesNotBringTheRecordBack)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    RCTSetFatalHandler(^(NSError *error) {});
+    saveValue = (void *)method_setImplementation(class_getInstanceMethod(NSUserDefaults.class, @selector(setObject:forKey:)), (IMP)saveRecordSlowly);
+    dispatch_group_t group = dispatch_group_create();
+    dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ failInJavaScript(RCTLogLevelFatal); });
+    [NSThread sleepForTimeInterval:0.1];
+    confirm();
+    dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+    CHECK(!pendingUpdate(), @"The record is back: %@", pendingUpdate());
+}
+
+TEST(otherRootViewWithLateContentKeepsTheUpdate)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    RCTSetFatalHandler(^(NSError *error) {});
+    failWithMessage(RCTLogLevelFatal, RenderError);
+    pass(2.5);
+    showContent();
+    pass(1);
+    checkThatItStaysInThisStart();
+}
+
+static void failAndLeave(void)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateActive);
+    failWithMessage(RCTLogLevelFatal, LoadError);
+    pass(0.5);
+    leaveScreen();
+    enterBackground();
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 0, @"Reloaded in the background");
+}
+
+TEST(userWhoComesBackToAnEmptyScreenGetsTheVersionBefore)
+{
+    failAndLeave();
+    openApp();
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"first"], @"Runs %@", runningBundle());
+}
+
+TEST(updateThatFailedInTheBackgroundGoesAwayWhenTheUserOpensTheApp)
+{
+    startSecondUpdateInLaunch2(UIApplicationStateBackground);
+    failWithMessage(RCTLogLevelFatal, LoadError);
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 0, @"Reloaded in the background");
+    openApp();
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 1, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"first"], @"Runs %@", runningBundle());
+}
+
+// The content gets the whole time again, because there can be none in the background.
+TEST(contentAfterTheUserComesBackKeepsTheUpdate)
+{
+    failAndLeave();
+    openApp();
+    pass(2);
+    showContent();
+    pass(1.3);
+    [CodePush bundleURL]; // A second host asks for its bundle.
+    openApp();
+    pass(MoreThanTheWaitAfterAnError);
+    checkThatItStaysInThisStart();
+}
+
+TEST(anotherUpdateStaysWhenTheUserComesBack)
+{
+    failAndLeave();
+    install(@"third", CodePushInstallModeOnNextRestart);
+    openApp();
+    pass(MoreThanTheWaitAfterAnError);
+    CHECK(reloads == 0, @"%d restarts", reloads);
+    CHECK([runningBundle() isEqualToString:@"third"] && ![CodePush isFailedHash:@"third"], @"Runs %@", runningBundle());
 }
 
 #pragma mark - Download of an update that is on the disk
@@ -2460,11 +2639,6 @@ static void runUpdate(NSString *hash)
     CHECK([runningBundle() isEqualToString:hash], @"%@ runs", runningBundle());
 }
 
-static BOOL exists(NSString *path)
-{
-    return [NSFileManager.defaultManager fileExistsAtPath:file(path)];
-}
-
 TEST(binaryRunsWhenTheBundleOfTheUpdateIsMissing)
 {
     runUpdate(@"a");
@@ -2574,6 +2748,7 @@ TEST(updateThatLosesItsBundleAgainRestartsOnlyOnce)
     [NSFileManager.defaultManager createDirectoryAtPath:file(@"a") withIntermediateDirectories:YES attributes:nil error:nil];
     NSError *error = installError(@"a");
     CHECK(error && ![CodePushErrorUtils isCodePushError:error], @"The second install: %@", error);
+    CHECK(!exists(@"a"), @"The files of the refused install are left");
     restart(YES);
     CHECK(reloads == 1, @"%d restarts", reloads);
     CHECK(!installError(@"other"), @"Another update cannot be installed");
@@ -2952,8 +3127,6 @@ TEST(unknownReasonIsNotInTheReport)
     CHECK(!report[@"failure"], @"Report: %@", report);
 }
 
-static void (*saveValue)(id self, SEL command, id value, NSString *key);
-
 static void refuseToSaveErrors(id self, SEL command, id value, NSString *key)
 {
     if ([key isEqualToString:@"CODE_PUSH_UPDATE_ERRORS"]) {
@@ -2971,6 +3144,19 @@ TEST(errorOfTheAppSurvivesAFullDisk)
     saveValue = (void *)method_setImplementation(class_getInstanceMethod(NSUserDefaults.class, @selector(setObject:forKey:)), (IMP)refuseToSaveErrors);
     RCTFatal(javaScriptError(@"Error: x", stackOf(1, @"f")));
     CHECK(errors == 1, @"The handler got %d errors", errors);
+}
+
+// The old bundle runs to its end after the restart. Its error must not go to the server as one of the new update.
+TEST(errorOfTheOldBundleIsNotSavedForTheNewUpdate)
+{
+    setReportErrors(@YES);
+    restartIntoASlowUpdate(YES);
+    RCTFatal(javaScriptError(@"Error: old", stackOf(1, @"f")));
+    CHECK(!savedErrors(), @"Saved: %@", savedErrors());
+
+    call(^{ [moduleInvalidatedLate invalidate]; });
+    RCTFatal(javaScriptError(@"Error: new", stackOf(1, @"f")));
+    CHECK([savedErrors()[@"second"][@"message"] isEqualToString:@"new"], @"Saved: %@", savedErrors());
 }
 
 #pragma mark - Values of the library

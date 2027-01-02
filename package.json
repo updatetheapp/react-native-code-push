@@ -34,6 +34,7 @@
     "android/app/src/main",
     "android/build.gradle",
     "android/codepush.gradle",
+    "code-push-sdk",
     "ios/CodePush",
     "ios/CodePush.xcodeproj",
     "ios/PrivacyInfo.xcprivacy",
@@ -47,26 +48,6 @@
     "!**/xcuserdata"
   ],
   "dependencies": {
-    "code-push": "4.2.3",
-    "glob": "^7.1.7",
-    "hoist-non-react-statics": "^3.3.2",
-    "inquirer": "^8.1.5",
-    "plist": "^3.0.4",
-    "semver": "^7.3.5",
-    "xcode": "3.0.1"
-  },
-  "rnpm": {
-    "android": {
-      "packageInstance": "new CodePush(getResources().getString(R.string.CodePushDeploymentKey), getApplicationContext(), BuildConfig.DEBUG)"
-    },
-    "ios": {
-      "sharedLibraries": [
-        "libz"
-      ]
-    },
-    "commands": {
-      "postlink": "node node_modules/react-native-code-push/scripts/postlink/run",
-      "postunlink": "node node_modules/react-native-code-push/scripts/postunlink/run"
-    }
+    "hoist-non-react-statics": "^3.3.2"
   }
 }

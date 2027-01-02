@@ -1,5 +1,6 @@
 #import "CodePush.h"
 #import <fcntl.h>
+#import <sys/stat.h>
 #import <sys/stdio.h>
 #if __has_include(<SSZipArchive/SSZipArchive.h>)
 #import <SSZipArchive/SSZipArchive.h>
@@ -39,6 +40,9 @@ static NSString *const DiffManifestFileName = @"hotcodepush.json";
 static NSString *const DownloadFileName = @"download.zip";
 static NSString *const DownloadsFolderName = @"new-update";
 static NSString *const NewUpdateFolderName = @"update";
+// In the folder of a running download. Without it someone removed the folder, and what is in there now came later and
+// is not the whole update.
+static NSString *const InUseFileName = @"in-use";
 static NSString *const RelativeBundlePathKey = @"bundlePath";
 static NSString *const StatusFile = @"codepush.json";
 static NSString *const UpdateBundleFileName = @"app.jsbundle";
@@ -49,7 +53,14 @@ static NSString *const UnzippedFolderName = @"unzipped";
 
 + (void)clearUpdates
 {
-    [[NSFileManager defaultManager] removeItemAtPath:[self getCodePushPath] error:nil];
+    // First away with one call, so that a download that goes on right now cannot install a part of its files.
+    NSString *unusedPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID UUID].UUIDString];
+    @synchronized (self) {
+        if (rename([self getCodePushPath].fileSystemRepresentation, unusedPath.fileSystemRepresentation) != 0) {
+            [[NSFileManager defaultManager] removeItemAtPath:[self getCodePushPath] error:nil];
+        }
+    }
+    [[NSFileManager defaultManager] removeItemAtPath:unusedPath error:nil];
 }
 
 + (void)downloadAndReplaceCurrentBundle:(NSString *)remoteBundleUrl
@@ -118,7 +129,17 @@ static NSString *const UnzippedFolderName = @"unzipped";
     // Nothing of an update that failed stays on the disk.
     void (^reportFailure)(NSError *err) = failCallback;
     failCallback = ^(NSError *err) {
+        BOOL isRemoved = ![self isDownloadFolderInUse:downloadFolderPath];
+        if (isRemoved && [CodePushErrorUtils isCodePushError:err]) {
+            // The files that are missing make the update look wrong, but it is not.
+            err = [self errorOfRemovedDownload];
+        }
         [self removeDownloadFolder:downloadFolderPath];
+        if (isRemoved) {
+            // The unzip can have made this folder again. The next download makes it without a backup in iCloud. This
+            // does nothing if the folder is not empty.
+            rmdir([self getCodePushPath].fileSystemRepresentation);
+        }
         reportFailure(err);
     };
 
@@ -161,6 +182,8 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                     if (isZip) {
                                                         NSError *nonFailingError = nil;
                                                         CodePushLinkGuard *linkGuard = publicKey != nil ? [CodePushLinkGuard new] : nil;
+                                                        mkdir(unzippedFolderPath.fileSystemRepresentation, 0755);
+                                                        ino_t folderAtStart = [self numberOfFolder:unzippedFolderPath];
                                                         BOOL isUnzipped = [SSZipArchive unzipFileAtPath:downloadFilePath
                                                                                           toDestination:unzippedFolderPath
                                                                                                delegate:linkGuard];
@@ -181,6 +204,12 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                             failCallback([NSError errorWithDomain:NSCocoaErrorDomain
                                                                                              code:NSFileWriteUnknownError
                                                                                          userInfo:@{ NSLocalizedDescriptionKey: @"Unable to unzip the update." }]);
+                                                            return;
+                                                        }
+                                                        
+                                                        if (!folderAtStart || [self numberOfFolder:unzippedFolderPath] != folderAtStart) {
+                                                            // The unzip made the folder again, without the files from before.
+                                                            failCallback([self errorOfRemovedDownload]);
                                                             return;
                                                         }
                                                         
@@ -354,6 +383,14 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                             failCallback(error);
                                                             return;
                                                         }
+
+                                                        // It would end the app at its first start.
+                                                        NSString *newBundlePath = [newUpdateFolderPath stringByAppendingPathComponent:relativeBundlePath];
+                                                        NSDictionary *bundleAttributes = [[NSFileManager defaultManager] attributesOfItemAtPath:newBundlePath error:nil];
+                                                        if (bundleAttributes && bundleAttributes.fileSize == 0) {
+                                                            failCallback([CodePushErrorUtils errorWithMessage:@"The update was refused. Its JS bundle is empty."]);
+                                                            return;
+                                                        }
                                                         
                                                         CPLog((isDiffUpdate) ? @"Applying diff update." : @"Applying full update.");
                                                         
@@ -478,7 +515,7 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                                         atomically:YES
                                                                           encoding:NSUTF8StringEncoding
                                                                              error:&error];
-                                                    if (error || ![self moveFolder:newUpdateFolderPath toPackageFolder:[self getPackageFolderPath:newUpdateHash] error:&error]) {
+                                                    if (error || ![self moveUpdateOfDownload:downloadFolderPath toPackageFolder:[self getPackageFolderPath:newUpdateHash] error:&error]) {
                                                         failCallback(error);
                                                     } else {
                                                         [self removeDownloadFolder:downloadFolderPath];
@@ -703,7 +740,8 @@ static NSString *const UnzippedFolderName = @"unzipped";
                        error:(NSError **)error
 {
     @synchronized (self) {
-        return [[NSFileManager defaultManager] createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:error];
+        return [[NSFileManager defaultManager] createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:error] &&
+               [[NSData data] writeToFile:[path stringByAppendingPathComponent:InUseFileName] options:0 error:error];
     }
 }
 
@@ -712,6 +750,40 @@ static NSString *const UnzippedFolderName = @"unzipped";
     [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
     @synchronized (self) {
         rmdir([self getDownloadsFolderPath].fileSystemRepresentation); // Does nothing if it is not empty.
+    }
+}
+
++ (BOOL)isDownloadFolderInUse:(NSString *)path
+{
+    return [[NSFileManager defaultManager] fileExistsAtPath:[path stringByAppendingPathComponent:InUseFileName]];
+}
+
+// A folder that is removed and made again has another number. 0 if there is no folder.
++ (ino_t)numberOfFolder:(NSString *)path
+{
+    struct stat info;
+    return stat(path.fileSystemRepresentation, &info) == 0 ? info.st_ino : 0;
+}
+
+// Not a CodePush error, because the update is good and can install later.
++ (NSError *)errorOfRemovedDownload
+{
+    return [NSError errorWithDomain:NSCocoaErrorDomain
+                               code:NSFileNoSuchFileError
+                           userInfo:@{ NSLocalizedDescriptionKey: @"The files of the update were removed during the download." }];
+}
+
++ (BOOL)moveUpdateOfDownload:(NSString *)downloadFolderPath
+             toPackageFolder:(NSString *)folderPath
+                       error:(NSError **)error
+{
+    // The same lock as in clearUpdates.
+    @synchronized (self) {
+        if (![self isDownloadFolderInUse:downloadFolderPath]) {
+            *error = [self errorOfRemovedDownload];
+            return NO;
+        }
+        return [self moveFolder:[downloadFolderPath stringByAppendingPathComponent:NewUpdateFolderName] toPackageFolder:folderPath error:error];
     }
 }
 

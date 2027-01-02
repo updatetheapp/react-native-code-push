@@ -26,6 +26,12 @@ static id newKey(void)
         (id)kSecAttrKeyType: (id)kSecAttrKeyTypeRSA, (id)kSecAttrKeySizeInBits: @2048 }, NULL));
 }
 
+static NSString *pem(NSData *der)
+{
+    return [NSString stringWithFormat:@"-----BEGIN PUBLIC KEY-----\n%@\n-----END PUBLIC KEY-----",
+            [der base64EncodedStringWithOptions:NSDataBase64Encoding64CharacterLineLength | NSDataBase64EncodingEndLineWithLineFeed]];
+}
+
 // The build gets the public half of this key.
 static id ourKey(void)
 {
@@ -37,8 +43,7 @@ static id ourKey(void)
         const uint8_t header[] = { 0x30, 0x82, 0x01, 0x22, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00, 0x03, 0x82, 0x01, 0x0f, 0x00 };
         NSMutableData *der = [NSMutableData dataWithBytes:header length:sizeof(header)];
         [der appendData:CFBridgingRelease(SecKeyCopyExternalRepresentation((__bridge SecKeyRef)publicHalf, NULL))];
-        publicKey = [NSString stringWithFormat:@"-----BEGIN PUBLIC KEY-----\n%@\n-----END PUBLIC KEY-----",
-                     [der base64EncodedStringWithOptions:NSDataBase64Encoding64CharacterLineLength | NSDataBase64EncodingEndLineWithLineFeed]];
+        publicKey = pem(der);
         method_setImplementation(class_getInstanceMethod(CodePushConfig.class, @selector(publicKey)), (IMP)configuredPublicKey);
     }
     return key;
@@ -94,19 +99,33 @@ static NSString *base64Url(NSData *data)
     return [text stringByReplacingOccurrencesOfString:@"=" withString:@""];
 }
 
+static NSString *claimsOf(NSString *hash)
+{
+    return [NSString stringWithFormat:@"{\"claimVersion\":\"1.0.0\",\"contentHash\":\"%@\"}", hash];
+}
+
+static NSString *jwt(NSString *header, NSString *claims, NSData *(^signature)(NSData *text))
+{
+    NSString *text = [NSString stringWithFormat:@"%@.%@", base64Url(utf8(header)), base64Url(utf8(claims))];
+    return [NSString stringWithFormat:@"%@.%@", text, base64Url(signature(utf8(text)))];
+}
+
 static Files *signWith(Files *content, NSString *algorithm, NSData *(^signature)(NSData *text))
 {
     NSString *header = [NSString stringWithFormat:@"{\"alg\":\"%@\",\"typ\":\"JWT\"}", algorithm];
-    NSString *claims = [NSString stringWithFormat:@"{\"claimVersion\":\"1.0.0\",\"contentHash\":\"%@\"}", hashOf(content)];
-    NSString *text = [NSString stringWithFormat:@"%@.%@", base64Url(utf8(header)), base64Url(utf8(claims))];
-    return with(content, @{ Signature: [NSString stringWithFormat:@"%@.%@", text, base64Url(signature(utf8(text)))] });
+    return with(content, @{ Signature: jwt(header, claimsOf(hashOf(content)), signature) });
+}
+
+static NSData *(^rs256(id key))(NSData *)
+{
+    return ^(NSData *text) {
+        return (NSData *)CFBridgingRelease(SecKeyCreateSignature((__bridge SecKeyRef)key, kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA256, (__bridge CFDataRef)text, NULL));
+    };
 }
 
 static Files *sign(Files *content, id key)
 {
-    return signWith(content, @"RS256", ^(NSData *text) {
-        return (NSData *)CFBridgingRelease(SecKeyCreateSignature((__bridge SecKeyRef)key, kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA256, (__bridge CFDataRef)text, NULL));
-    });
+    return signWith(content, @"RS256", rs256(key));
 }
 
 static Files *diff(Files *signedContent, NSString *manifest)
@@ -279,6 +298,34 @@ TEST(signedUpdateIsAccepted)
     checkAccepted(@"full", zip(sign(update(@"new"), ourKey())), hashOf(update(@"new")));
 }
 
+static NSData *signedBefore(NSString *name)
+{
+    return [NSData dataWithContentsOfFile:[NSProcessInfo.processInfo.environment[@"CODEPUSH_SIGNED_BEFORE"] stringByAppendingPathComponent:name]];
+}
+
+static NSString *signedBeforeText(NSString *name)
+{
+    return [[NSString alloc] initWithData:signedBefore(name) encoding:NSUTF8StringEncoding];
+}
+
+// Keys, signatures and zip files from before a library was updated. The private keys do not exist any more.
+static void checkSignedBefore(NSString *bits)
+{
+    begin(YES);
+    publicKey = signedBeforeText([NSString stringWithFormat:@"key-%@.pem", bits]);
+    checkAccepted(bits, signedBefore([NSString stringWithFormat:@"ios-%@.zip", bits]), signedBeforeText([NSString stringWithFormat:@"ios-%@.hash", bits]));
+}
+
+TEST(updateThatWasSignedBeforeIsAccepted) { checkSignedBefore(@"2048"); }
+TEST(updateThatWasSignedBeforeWithALongKeyIsAccepted) { checkSignedBefore(@"4096"); }
+
+TEST(updateThatWasSignedBeforeIsRefusedWithAnotherKey)
+{
+    begin(YES);
+    publicKey = signedBeforeText(@"key-4096.pem");
+    checkRefused(@"another key", signedBefore(@"ios-2048.zip"), signedBeforeText(@"ios-2048.hash"));
+}
+
 TEST(signedDiffIsAccepted)
 {
     begin(YES);
@@ -314,6 +361,117 @@ TEST(updateWithoutAValidSignatureIsRefused)
         CCHmac(kCCHmacAlgSHA256, utf8(publicKey).bytes, utf8(publicKey).length, text.bytes, text.length, result.mutableBytes);
         return (NSData *)result;
     })), hashOf(content));
+}
+
+// The signature comes with the update, so whoever sends the update chooses its text.
+TEST(forgedSignatureIsRefused)
+{
+    begin(YES);
+    Files *content = update(@"new");
+    NSString *hash = hashOf(content), *header = @"{\"alg\":\"RS256\",\"typ\":\"JWT\"}";
+    NSArray<NSString *> *good = [jwt(header, claimsOf(hash), rs256(ourKey())) componentsSeparatedByString:@"."];
+    NSArray<NSString *> *ofAnotherUpdate = [jwt(header, claimsOf(OtherHash), rs256(ourKey())) componentsSeparatedByString:@"."];
+    NSString *text = [NSString stringWithFormat:@"%@.%@", good[0], good[1]];
+    NSString *none = [NSString stringWithFormat:@"%@.%@", base64Url(utf8(@"{\"alg\":\"none\"}")), good[1]];
+
+    NSString *plain = [[good[2] stringByReplacingOccurrencesOfString:@"-" withString:@"+"] stringByReplacingOccurrencesOfString:@"_" withString:@"/"];
+    NSMutableData *changed = [[NSMutableData alloc] initWithBase64EncodedString:[plain stringByAppendingString:@"=="] options:0];
+    CHECK(changed.length == 256, @"The signature has %lu bytes", (unsigned long)changed.length);
+    ((uint8_t *)changed.mutableBytes)[255] ^= 1;
+
+    id foreignKey = newKey();
+    NSData *foreignPublicKey = CFBridgingRelease(SecKeyCopyExternalRepresentation((__bridge SecKeyRef)CFBridgingRelease(SecKeyCopyPublicKey((__bridge SecKeyRef)foreignKey)), NULL));
+    // The modulus starts after the headers of the sequence and of the number, and the exponent of five bytes is the end.
+    NSString *modulus = base64Url([foreignPublicKey subdataWithRange:NSMakeRange(8, foreignPublicKey.length - 13)]);
+    NSString *ownKey = [NSString stringWithFormat:@"{\"alg\":\"RS256\",\"jwk\":{\"kty\":\"RSA\",\"e\":\"AQAB\",\"n\":\"%@\"}}", modulus];
+
+    NSData *der = [[NSData alloc] initWithBase64EncodedString:[[publicKey stringByReplacingOccurrencesOfString:@"-----BEGIN PUBLIC KEY-----" withString:@""]
+        stringByReplacingOccurrencesOfString:@"-----END PUBLIC KEY-----" withString:@""] options:NSDataBase64DecodingIgnoreUnknownCharacters];
+    NSString *withKeyBytes = jwt(@"{\"alg\":\"HS256\"}", claimsOf(hash), ^(NSData *signedText) {
+        NSMutableData *result = [NSMutableData dataWithLength:CC_SHA256_DIGEST_LENGTH];
+        CCHmac(kCCHmacAlgSHA256, der.bytes, der.length, signedText.bytes, signedText.length, result.mutableBytes);
+        return (NSData *)result;
+    });
+
+    NSDictionary<NSString *, NSString *> *forged = @{
+        @"empty": @"",
+        @"no JWT": @"signature",
+        @"no signature": text,
+        @"algorithm none with a signature": [NSString stringWithFormat:@"%@.%@", none, good[2]],
+        @"public key as the secret, bytes": withKeyBytes,
+        @"own key in the header": jwt(ownKey, claimsOf(hash), rs256(foreignKey)),
+        @"signature of another update": [NSString stringWithFormat:@"%@.%@", text, ofAnotherUpdate[2]],
+        @"everything of another update": [ofAnotherUpdate componentsJoinedByString:@"."],
+        @"changed signature": [NSString stringWithFormat:@"%@.%@", text, base64Url(changed)],
+        @"short signature": [NSString stringWithFormat:@"%@.%@", text, base64Url([changed subdataWithRange:NSMakeRange(0, 10)])],
+        @"zeros as the signature": [NSString stringWithFormat:@"%@.%@", text, base64Url([NSMutableData dataWithLength:256])],
+        @"a part in front": [NSString stringWithFormat:@"%@.%@.%@", good[0], text, good[2]],
+    };
+    for (NSString *name in forged) {
+        checkRefused(name, zip(with(content, @{ Signature: forged[name] })), hash);
+    }
+    // The parts are right, so each refusal above has its own reason.
+    checkAccepted(@"good", zip(with(content, @{ Signature: [good componentsJoinedByString:@"."] })), hash);
+}
+
+// Signed with the key of the app, but not in the form of the CLI.
+TEST(signatureWithoutTheHashIsRefused)
+{
+    begin(YES);
+    Files *content = update(@"new");
+    for (NSString *claims in @[@"{\"claimVersion\":\"1.0.0\"}", @"{\"contentHash\":\"\"}", @"[]", @"text", @""]) {
+        checkRefused(claims, zip(with(content, @{ Signature: jwt(@"{\"alg\":\"RS256\"}", claims, rs256(ourKey())) })), hashOf(content));
+    }
+}
+
+// A mistake in the key of the build must not open the app for every update.
+TEST(publicKeyThatCannotBeReadRefusesEveryUpdate)
+{
+    begin(YES);
+    Files *content = update(@"new");
+    NSString *hash = hashOf(content);
+    NSData *good = [[NSData alloc] initWithBase64EncodedString:[[publicKey stringByReplacingOccurrencesOfString:@"-----BEGIN PUBLIC KEY-----" withString:@""]
+        stringByReplacingOccurrencesOfString:@"-----END PUBLIC KEY-----" withString:@""] options:NSDataBase64DecodingIgnoreUnknownCharacters];
+    // The tag of the key itself.
+    NSMutableData *changed = [good mutableCopy];
+    ((uint8_t *)changed.mutableBytes)[24] = 0;
+
+    // The header of an EC key for the curve P-256, which "openssl ec -pubout" writes too.
+    const uint8_t header[] = { 0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00 };
+    NSMutableData *ec = [NSMutableData dataWithBytes:header length:sizeof(header)];
+    id ecKey = CFBridgingRelease(SecKeyCreateRandomKey((__bridge CFDictionaryRef)@{
+        (id)kSecAttrKeyType: (id)kSecAttrKeyTypeECSECPrimeRandom, (id)kSecAttrKeySizeInBits: @256 }, NULL));
+    [ec appendData:CFBridgingRelease(SecKeyCopyExternalRepresentation((__bridge SecKeyRef)CFBridgingRelease(SecKeyCopyPublicKey((__bridge SecKeyRef)ecKey)), NULL))];
+
+    NSDictionary<NSString *, NSString *> *keys = @{
+        @"cut key": pem([good subdataWithRange:NSMakeRange(0, good.length / 2)]),
+        @"key with a changed byte": pem(changed),
+        @"EC key": pem(ec),
+        @"private key": pem(CFBridgingRelease(SecKeyCopyExternalRepresentation((__bridge SecKeyRef)ourKey(), NULL))),
+        @"text": @"the public key",
+        @"only the first and the last line": pem([NSData data]),
+    };
+    NSArray<Files *> *sent = @[content, sign(content, ourKey()), sign(content, newKey())];
+    for (NSString *name in keys) {
+        publicKey = keys[name];
+        for (Files *files in sent) {
+            checkRefused(name, zip(files), hash);
+        }
+    }
+}
+
+// The CLI signs with RS256 only.
+TEST(anotherAlgorithmIsRefusedAlsoWithTheRightKey)
+{
+    begin(YES);
+    Files *content = update(@"new");
+    for (NSArray *names in @[@[@"RS512", @"RS512"], @[@"RS256", @"RS512"], @[@"RS512", @"RS256"], @[@"none", @"RS256"]]) {
+        SecKeyAlgorithm used = [names[1] isEqual:@"RS512"] ? kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA512 : kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA256;
+        Files *signedContent = signWith(content, names[0], ^(NSData *text) {
+            return (NSData *)CFBridgingRelease(SecKeyCreateSignature((__bridge SecKeyRef)ourKey(), used, (__bridge CFDataRef)text, NULL));
+        });
+        checkRefused([names componentsJoinedByString:@" in the header, signed with "], zip(signedContent), hashOf(content));
+    }
 }
 
 TEST(changedUpdateIsRefused)
@@ -437,6 +595,70 @@ TEST(noMetadataDuringTheCheck)
         seen = [NSMutableDictionary new];
         checkRefused(@"update", zip(body), hashOf(update(@"new")));
         CHECK([seen isEqual:(@{ Bundle: @YES, @"app.json": @NO })], @"During the check: %@", seen);
+    }
+}
+
+static NSDictionary *failedUpdate(NSString *hash);
+
+TEST(updateWithAnEmptyBundleIsRefused)
+{
+    Files *content = with(update(@"new"), @{ Bundle: @"" });
+    begin(NO);
+    checkRefused(@"without a key", zip(content), hashOf(content));
+    CHECK([failedUpdate(hashOf(content))[@"reason"] isEqual:@"not_a_package"], @"%@", failedUpdate(hashOf(content)));
+    begin(YES);
+    checkRefused(@"with a key", zip(sign(content, ourKey())), hashOf(content));
+    CHECK([failedUpdate(hashOf(content))[@"reason"] isEqual:@"not_a_package"], @"%@", failedUpdate(hashOf(content)));
+}
+
+// Calls the block when the unzip makes its n-th folder.
+static void duringTheUnzip(int n, dispatch_block_t change, dispatch_block_t download)
+{
+    SEL selector = @selector(createDirectoryAtPath:withIntermediateDirectories:attributes:error:);
+    Method method = class_getInstanceMethod(NSFileManager.class, selector);
+    BOOL (*original)(id, SEL, NSString *, BOOL, id, NSError **) = (void *)method_getImplementation(method);
+    __block int folders = 0;
+    method_setImplementation(method, imp_implementationWithBlock(^BOOL(NSFileManager *self, NSString *path, BOOL intermediates, id attributes, NSError **error) {
+        if ([path containsString:@"/unzipped"] && ++folders == n) {
+            change();
+        }
+        return original(self, selector, path, intermediates, attributes, error);
+    }));
+    download();
+    method_setImplementation(method, (IMP)original);
+    CHECK(folders >= n, @"Only %d folders", folders);
+}
+
+// Native code of the app can call clearUpdates, or remove the files itself, at any time. The unzip makes the folder again and goes on.
+TEST(updateIsNotInstalledWhenItsFilesAreRemovedDuringTheUnzip)
+{
+    NSMutableDictionary *images = [NSMutableDictionary dictionary];
+    for (int i = 0; i < 8; i++) {
+        images[[NSString stringWithFormat:@"CodePush/assets/%d/%d.png", i, i]] = @"image";
+    }
+    Files *content = with(update(@"new"), images);
+    NSString *hash = hashOf(content);
+    for (int i = 0; i < 24; i++) {
+        BOOL hasKey = i & 1, isClear = i / 2 % 3 == 1, isOneFolder = i / 2 % 3 == 2;
+        begin(hasKey);
+        serverChunks = @[zip(hasKey ? sign(content, ourKey()) : content)];
+        duringTheUnzip(2 + i / 6, ^{
+            if (isClear) {
+                [CodePush clearUpdates];
+                return;
+            }
+            for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:file(@"new-update") error:nil]) {
+                NSString *folder = [@"new-update" stringByAppendingPathComponent:name];
+                [NSFileManager.defaultManager removeItemAtPath:file(isOneFolder ? [folder stringByAppendingPathComponent:@"unzipped"] : folder) error:nil];
+            }
+        }, ^{
+            NSError *error = download(hash, NO);
+            CHECK(error, @"%d: accepted", i);
+            CHECK(![CodePush isFailedHash:hash], @"%d: on the failed list", i);
+            CHECK(!exists(hash) && !exists(isClear ? @"" : @"new-update"), @"%d: files are left", i);
+        });
+        checkAccepted([NSString stringWithFormat:@"%d, the next try", i], serverChunks[0], hash);
+        call(^{ [CodePush clearUpdates]; });
     }
 }
 
@@ -740,6 +962,16 @@ TEST(entryOfAnEarlierVersionHasNoReason)
     CHECK(!canClear(@"unknown") && !canClear(nil), @"An update that did not fail was cleared");
     [CodePush saveFailedUpdate:package(@"old") failureReason:@"crashed"];
     CHECK([failedUpdate(@"old")[@"count"] isEqual:@2], @"Answer: %@", failedUpdate(@"old"));
+}
+
+TEST(updateThatIsOnTheListTwiceCanBeCleared)
+{
+    begin(NO);
+    NSMutableDictionary *second = [package(@"old") mutableCopy];
+    second[@"label"] = @"v2";
+    [NSUserDefaults.standardUserDefaults setObject:@[@"onlyAHash", package(@"old"), package(@"other"), second] forKey:@"CODE_PUSH_FAILED_UPDATES"];
+    CHECK(canClear(@"old") && ![CodePush isFailedHash:@"old"], @"It is still blocked");
+    CHECK([CodePush isFailedHash:@"other"], @"Another update is off the list");
 }
 
 // An update can be loaded again, see rollbackRetryOptions in JavaScript. The last end counts.
