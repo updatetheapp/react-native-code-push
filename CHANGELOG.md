@@ -20,9 +20,14 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 - In an app without scenes, a broken update that started only in the background was not rolled back until the user opened the app. ([#47])
 - A restart in the moment in which the answer to an update check arrives could crash the app. This is fixed for apps that use the `fetch` of React Native. An app with its own `fetch`, also the one that Expo 58 installs, still sends the check through that one. ([#51])
 
+### Native libraries
+
+- The system checks the signatures of updates. The pods JWT and Base64 (iOS) and nimbus-jose-jwt (Android) are gone. Updates that the CLI signed before still work, with the same keys. Android now refuses signatures with another algorithm than RS256, which is the only one that the CLI uses. If your own code uses one of the three libraries, add it to your app.
+
 ### Packages
 
 - The install brings 3 packages, before it was 155, and `npm audit` shows no warning. The scripts for `react-native link` are gone, current React Native does not have this command. ([#80])
+- If your app imports `code-push` itself, add it to your own `package.json`. The library no longer installs it. ([#80])
 
 ### Works differently now
 

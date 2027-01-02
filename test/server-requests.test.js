@@ -22,16 +22,19 @@ const UPDATE = {
   }
 };
 
-// answers: one for each request, the last one stays. A number is a status, an Error is no connection.
+// answers: one for each request, the last one stays. A number is a status, { status, json } an
+// answer with a status, an Error is no connection.
 function start({ answers = [NO_UPDATE], config, installed = null, report = "", os } = {}) {
   const requests = [];
   const recorded = [];
   const saved = [];
+  const logged = [];
   const fetch = async (url, { method, headers, body }) => {
     requests.push({ url, method, headers: JSON.stringify(headers), body });
     const answer = answers[Math.min(requests.length, answers.length) - 1];
     if (answer instanceof Error) throw answer;
     if (typeof answer === "number") return { status: answer, text: async () => "the reason" };
+    if (answer.json) return { status: answer.status, text: async () => JSON.stringify(answer.json) };
     return { status: 200, text: async () => typeof answer === "string" ? answer : JSON.stringify(answer) };
   };
   const codePush = loadCodePush({
@@ -45,8 +48,8 @@ function start({ answers = [NO_UPDATE], config, installed = null, report = "", o
     recordStatusReported: (value) => recorded.push(value),
     saveStatusReportForRetry: (value) => saved.push(value),
     downloadUpdate: async (update) => update
-  }, null, { os, fetch });
-  return { codePush, requests, recorded, saved };
+  }, null, { os, fetch, console: { log: (line) => logged.push(line) } });
+  return { codePush, requests, recorded, saved, logged };
 }
 
 async function report(options) {
@@ -169,6 +172,31 @@ for (const [name, [answer, message]] of Object.entries(errors)) {
   test(`answer to a report: ${name}, the report is kept`, async () => {
     const { recorded, saved } = await report({ answers: [answer], report: { appVersion: "1.2.3" } });
     assert.deepStrictEqual([recorded, saved], [[], [{ appVersion: "1.2.3" }]]);
+  });
+}
+
+const reportErrors = (logged) => logged.filter((line) => line.includes("Report download status failed"));
+
+for (const [name, [answer]] of Object.entries(errors)) {
+  test(`answer to a download report: ${name}, it is logged and the update is there`, async () => {
+    const { codePush, logged } = start({ answers: [UPDATE, answer] });
+    assert.strictEqual((await (await codePush.checkForUpdate()).download()).label, "v8");
+    await settle();
+    assert.deepStrictEqual(reportErrors(logged), [`[CodePush] Report download status failed: ${answer instanceof Error ? answer : `Error: ${answer}: the reason`}`]);
+  });
+}
+
+for (const status of [201, 299]) {
+  test(`answer: status ${status} is no error`, async () => {
+    const { codePush, logged } = start({ answers: [{ status, json: UPDATE }, status] });
+    const update = await codePush.checkForUpdate();
+    assert.strictEqual(update.label, "v8");
+    await update.download();
+    await settle();
+    assert.deepStrictEqual(reportErrors(logged), []);
+
+    const { recorded, saved } = await report({ answers: [status], report: { appVersion: "1.2.3" } });
+    assert.deepStrictEqual([recorded, saved], [[{ appVersion: "1.2.3" }], []]);
   });
 }
 
