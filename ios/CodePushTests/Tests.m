@@ -7,7 +7,6 @@
 #define CHECK(condition, ...) do { if (!(condition)) { printf("%s:%d: %s\n", __FILE_NAME__, __LINE__, [NSString stringWithFormat:__VA_ARGS__].UTF8String); failures++; } } while (0)
 
 @interface CodePush (Tests) <RCTBridgeModule>
-+ (BOOL)hasScenes;
 - (void)getNewStatusReport:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)recordStatusReported:(NSDictionary *)statusReport;
 - (void)saveStatusReportForRetry:(NSDictionary *)statusReport;
@@ -84,6 +83,10 @@ static NSTimeInterval serverDelay = 0;
 static NSDictionary *serverHeaders;
 static int serverRequests = 0;
 
+// A request for "/held..." stops after the first half of its data, until the test lets it go on or break.
+static NSMutableDictionary<NSString *, NSURLProtocol *> *heldRequests;
+static NSThread *serverThread;
+
 @implementation FakeServer
 + (BOOL)canInitWithRequest:(NSURLRequest *)request { return YES; }
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request { return request; }
@@ -92,6 +95,16 @@ static int serverRequests = 0;
     serverRequests++;
     NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:serverStatus HTTPVersion:@"HTTP/1.1" headerFields:serverHeaders];
     [self.client URLProtocol:self didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+    if ([self.request.URL.path hasPrefix:@"/held"]) {
+        NSData *data = serverChunks[0];
+        [self.client URLProtocol:self didLoadData:[data subdataWithRange:NSMakeRange(0, data.length / 2)]];
+        serverThread = NSThread.currentThread;
+        @synchronized (FakeServer.class) {
+            heldRequests = heldRequests ?: [NSMutableDictionary new];
+            heldRequests[self.request.URL.path] = self;
+        }
+        return;
+    }
     for (NSData *chunk in serverChunks) {
         [NSThread sleepForTimeInterval:serverDelay];
         [self.client URLProtocol:self didLoadData:chunk];
@@ -99,6 +112,16 @@ static int serverRequests = 0;
     [self.client URLProtocolDidFinishLoading:self];
 }
 - (void)stopLoading {}
+- (void)finish
+{
+    NSData *data = serverChunks[0];
+    [self.client URLProtocol:self didLoadData:[data subdataWithRange:NSMakeRange(data.length / 2, data.length - data.length / 2)]];
+    [self.client URLProtocolDidFinishLoading:self];
+}
+- (void)breakOff
+{
+    [self.client URLProtocol:self didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorTimedOut userInfo:nil]];
+}
 @end
 
 // A disk that takes a few bytes at a time, or nothing at all.
@@ -143,6 +166,12 @@ static void settle(void)
     waitUntil(^{ return NO; }, 0.1);
 }
 
+static void restart(BOOL onlyIfUpdateIsPending)
+{
+    call(^{ [module restartApp:onlyIfUpdateIsPending resolve:ignoreResult rejecter:ignoreError]; });
+    settle();
+}
+
 static NSDictionary *package(NSString *hash)
 {
     return @{ @"packageHash": hash, @"label": @"v1", @"appVersion": @"1.0.0", @"deploymentKey": @"key",
@@ -183,6 +212,11 @@ static NSError *download(NSString *hash, BOOL notifyProgress)
     return downloadUpdate(package(hash), notifyProgress);
 }
 
+static void confirm(void)
+{
+    call(^{ [module notifyApplicationReady:ignoreResult rejecter:ignoreError]; });
+}
+
 static NSDictionary *pendingUpdate(void)
 {
     return [NSUserDefaults.standardUserDefaults dictionaryForKey:@"CODE_PUSH_PENDING_UPDATE"];
@@ -218,12 +252,6 @@ static NSData *bytes(NSUInteger length)
 static NSString *supportDirectory(id self, SEL command)
 {
     return NSProcessInfo.processInfo.environment[@"CODEPUSH_TEST_DIR"];
-}
-
-// The Info.plist of the tests has no scenes. A test switches them on for its next launches.
-static BOOL hasScenes(id self, SEL command)
-{
-    return NSProcessInfo.processInfo.environment[@"CODEPUSH_TEST_SCENES"] != nil;
 }
 
 static NSMutableDictionary<NSString *, dispatch_block_t> *tests;
@@ -457,6 +485,19 @@ static void leaveApp(void)
     RCTSharedApplication().applicationState = UIApplicationStateBackground;
 }
 
+// The app is inactive for a moment before it is in the background.
+static void leaveScreen(void)
+{
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationWillResignActiveNotification object:RCTSharedApplication()];
+    RCTSharedApplication().applicationState = UIApplicationStateInactive;
+}
+
+static void enterBackground(void)
+{
+    RCTSharedApplication().applicationState = UIApplicationStateBackground;
+    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidEnterBackgroundNotification object:RCTSharedApplication()];
+}
+
 static void openApp(void)
 {
     [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationWillEnterForegroundNotification object:RCTSharedApplication()];
@@ -654,16 +695,6 @@ TEST(updateThatCrashesOnlyInTheBackgroundIsRolledBack)
     crashAtEveryStartInTheBackground();
 }
 
-TEST(updateThatCrashesOnlyInTheBackgroundIsRolledBackWithScenes)
-{
-    if (launchNumber() == 0) {
-        setenv("CODEPUSH_TEST_SCENES", "1", 1);
-        launchAgain(UIApplicationStateActive);
-    }
-    CHECK([CodePush hasScenes], @"The app has no scenes");
-    crashAtEveryStartInTheBackground();
-}
-
 static void endThreeTimesInTheBackground(void)
 {
     if (launchNumber() == 1) {
@@ -687,13 +718,91 @@ TEST(updateStaysWhenTheAppEndsThreeTimesInTheBackground)
     endThreeTimesInTheBackground();
 }
 
-TEST(updateStaysWhenTheAppEndsThreeTimesInTheBackgroundWithScenes)
+// The update waits for the next start, and push messages start the app before the user does.
+TEST(waitingUpdateThatCrashesOnlyInTheBackgroundIsRolledBack)
 {
     if (launchNumber() == 0) {
-        setenv("CODEPUSH_TEST_SCENES", "1", 1);
+        install(@"broken", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateBackground);
+    }
+    if (launchNumber() < 8 && [runningBundle() isEqualToString:@"broken"]) {
+        launchAgain(UIApplicationStateBackground);
+    }
+    CHECK(launchNumber() == 6, @"The update ran in %d launches", launchNumber() - 1);
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Launch %d still runs %@", launchNumber(), runningBundle());
+    CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
+}
+
+TEST(waitingUpdateStaysWhenTheAppEndsFourTimesInTheBackground)
+{
+    if (launchNumber() == 0) {
+        install(@"good", CodePushInstallModeOnNextRestart);
+    }
+    if (launchNumber() < 5) {
+        launchAgain(launchNumber() == 4 ? UIApplicationStateInactive : UIApplicationStateBackground);
+    }
+    CHECK([runningBundle() isEqualToString:@"good"], @"Runs %@", runningBundle());
+    openApp();
+    confirm();
+    CHECK(!pendingUpdate(), @"The update is not confirmed");
+}
+
+// The app runs in the background, then the user opens it. The notifications come in this order.
+static void crashAfter(NSArray<NSString *> *notifications)
+{
+    if (launchNumber() == 0) {
+        install(@"broken", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateBackground);
+    }
+    if (launchNumber() == 1) {
+        for (NSString *name in notifications) {
+            [NSNotificationCenter.defaultCenter postNotificationName:name object:nil];
+        }
+        launchAgain(UIApplicationStateInactive);
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+}
+
+TEST(updateThatCrashesWhenItsSceneComesToTheScreenIsRolledBackAtOnce)
+{
+    crashAfter(@[UISceneWillEnterForegroundNotification]);
+}
+
+TEST(updateThatCrashesAfterItsBackgroundStartCameToTheScreenIsRolledBackAtOnce)
+{
+    crashAfter(@[UIApplicationDidBecomeActiveNotification]);
+}
+
+// Without a delay the restart comes before the app is in the background.
+TEST(updateStaysWhenTheAppEndsAfterARestartWithoutADelay)
+{
+    if (launchNumber() == 0) {
+        installAfter(@"good", CodePushInstallModeOnNextSuspend, 0);
+        leaveScreen();
+        pass(0.2);
+        CHECK(reloads == 1, @"%d restarts", reloads);
+        enterBackground();
         launchAgain(UIApplicationStateActive);
     }
-    endThreeTimesInTheBackground();
+    CHECK([runningBundle() isEqualToString:@"good"], @"Runs %@", runningBundle());
+    CHECK(![CodePush isFailedHash:@"good"], @"The good update is on the failed list");
+}
+
+// This restart comes before the app is active, but nobody left the app.
+TEST(immediateUpdateThatCrashesAtTheStartOfTheAppIsRolledBackAtOnce)
+{
+    if (launchNumber() == 0) {
+        launchAgain(UIApplicationStateInactive);
+    }
+    if (launchNumber() == 1) {
+        install(@"broken", CodePushInstallModeImmediate);
+        call(^{ [module restartApp:NO resolve:ignoreResult rejecter:ignoreError]; });
+        settle();
+        CHECK(reloads == 1, @"%d restarts", reloads);
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
 }
 
 // Only a restart in the background counts as interrupted.
@@ -708,6 +817,429 @@ TEST(updateThatCrashesAfterARestartOnTheScreenIsRolledBackAtOnce)
     }
     CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
     CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
+}
+
+#pragma mark - Starts without a report
+
+// Launch 0 installs the update. The user leaves the app and closes it in launch 1 and in those after it.
+static void closeTheAppInLaunches1To(int lastLaunch, NSString *hash)
+{
+    if (launchNumber() == 0) {
+        install(hash, CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateInactive);
+    }
+    if (launchNumber() <= lastLaunch) {
+        CHECK([runningBundle() isEqualToString:hash], @"Launch %d runs %@", launchNumber(), runningBundle());
+        openApp();
+        leaveScreen();
+        enterBackground();
+        launchAgain(UIApplicationStateInactive);
+    }
+}
+
+TEST(updateStaysWhenTheUserClosesTheAppFourTimes)
+{
+    closeTheAppInLaunches1To(4, @"good");
+    CHECK([runningBundle() isEqualToString:@"good"], @"Runs %@", runningBundle());
+    CHECK(![CodePush isFailedHash:@"good"], @"The good update is on the failed list");
+    confirm();
+    CHECK(!pendingUpdate(), @"The update is not confirmed");
+}
+
+TEST(updateThatHangsIsRolledBackAfterFiveStarts)
+{
+    closeTheAppInLaunches1To(5, @"hangs");
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"hangs"], @"The update is not on the failed list");
+}
+
+TEST(updateThatCrashesAfterTheUserClosedTheAppIsRolledBackAtOnce)
+{
+    closeTheAppInLaunches1To(1, @"broken");
+    if (launchNumber() == 2) {
+        openApp();
+        launchAgain(UIApplicationStateInactive); // It crashes on the screen.
+    }
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+}
+
+// RCTFatal writes this line before it calls the error handler. In the New Architecture the app can stay open after it.
+static void failInJavaScript(RCTLogLevel level)
+{
+    RCTGetLogFunction()(level, RCTLogSourceNative, nil, nil, @"Unhandled JS Exception");
+}
+
+static void closeTheAppAfterAnError(RCTLogLevel level)
+{
+    if (launchNumber() == 0) {
+        install(@"update", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateInactive);
+    }
+    if (launchNumber() == 1) {
+        failInJavaScript(level);
+        openApp();
+        leaveScreen();
+        enterBackground();
+        launchAgain(UIApplicationStateInactive);
+    }
+}
+
+TEST(updateWithAFatalErrorIsRolledBackAlthoughTheUserClosedTheApp)
+{
+    closeTheAppAfterAnError(RCTLogLevelFatal);
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"update"], @"The broken update is not on the failed list");
+}
+
+TEST(updateWithAnotherErrorStays)
+{
+    closeTheAppAfterAnError(RCTLogLevelError);
+    CHECK([runningBundle() isEqualToString:@"update"], @"Runs %@", runningBundle());
+}
+
+TEST(fatalErrorOfTheVersionBeforeDoesNotCount)
+{
+    if (launchNumber() == 0) {
+        install(@"running", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        confirm();
+        install(@"waiting", CodePushInstallModeOnNextRestart);
+        failInJavaScript(RCTLogLevelFatal);
+        launchAgain(UIApplicationStateActive);
+    }
+    CHECK([runningBundle() isEqualToString:@"waiting"], @"Runs %@", runningBundle());
+    CHECK(pendingUpdate() && !pendingUpdate()[@"hasFatalError"], @"Pending: %@", pendingUpdate());
+}
+
+#pragma mark - Fatal error in an app with its own fatal handler
+
+// Some crash reporters only send the error, and the app goes on.
+static void failInAnAppThatGoesOn(void)
+{
+    RCTSetFatalHandler(^(NSError *error) {});
+    failInJavaScript(RCTLogLevelFatal);
+}
+
+static void closeTheApp(void)
+{
+    leaveScreen();
+    enterBackground();
+    launchAgain(UIApplicationStateInactive);
+}
+
+static void checkThatItStays(NSString *hash)
+{
+    CHECK([runningBundle() isEqualToString:hash], @"Launch %d runs %@", launchNumber(), runningBundle());
+    CHECK(![CodePush isFailedHash:hash], @"The good update is on the failed list");
+}
+
+TEST(handledErrorBeforeALateFirstScreenDoesNotBlockTheUpdate)
+{
+    if (launchNumber() == 0) {
+        install(@"good", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateInactive);
+    }
+    openApp();
+    [CodePush bundleURL]; // The content that every test starts with is gone.
+    failInAnAppThatGoesOn();
+    pass(1.3);
+    CHECK(reloads == 0, @"%d restarts", reloads);
+    checkThatItStays(@"good");
+    showContent();
+    confirm();
+    CHECK(!pendingUpdate(), @"The update is not confirmed");
+}
+
+// The error comes before the first screen or after it.
+TEST(handledErrorsDoNotBlockAnUpdateWithAFirstScreen)
+{
+    if (launchNumber() == 0) {
+        install(@"good", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateInactive);
+    }
+    checkThatItStays(@"good");
+    if (launchNumber() < 5) {
+        openApp();
+        if (launchNumber() % 2) {
+            showContent();
+        }
+        failInAnAppThatGoesOn();
+        showContent();
+        closeTheApp();
+    }
+}
+
+TEST(handledErrorOfTheVersionBeforeDoesNotBlockTheNewUpdate)
+{
+    if (launchNumber() == 0) {
+        install(@"first", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        confirm();
+        install(@"second", CodePushInstallModeImmediate);
+        restart(NO);
+        CHECK(reloads == 1, @"%d restarts", reloads);
+        failInAnAppThatGoesOn(); // The old bundle, while it is taken down.
+        pass(1.3);
+        CHECK(reloads == 1, @"%d restarts", reloads);
+        showContent();
+        closeTheApp();
+    }
+    checkThatItStays(@"second");
+}
+
+// As often as in 9.1.0-beta.2. Starts in the background come first, for example for push messages.
+static void checkTwoStartsOnTheScreenAfter(int backgroundStarts)
+{
+    if (launchNumber() == 0) {
+        install(@"broken", CodePushInstallModeOnNextRestart);
+    }
+    if (launchNumber() <= backgroundStarts) {
+        launchAgain(launchNumber() < backgroundStarts ? UIApplicationStateBackground : UIApplicationStateInactive);
+    }
+    if (launchNumber() < 8 && [runningBundle() isEqualToString:@"broken"]) {
+        openApp();
+        failInAnAppThatGoesOn();
+        closeTheApp();
+    }
+    int starts = launchNumber() - 1 - backgroundStarts;
+    CHECK(starts == 2, @"The update ran in %d launches on the screen", starts);
+    CHECK([runningBundle() hasPrefix:@"binary"], @"Runs %@", runningBundle());
+    CHECK([CodePush isFailedHash:@"broken"], @"The broken update is not on the failed list");
+}
+
+TEST(updateWithOnlyAHandledErrorIsRolledBackAfterTwoStarts) { checkTwoStartsOnTheScreenAfter(0); }
+TEST(updateWithOnlyAHandledErrorHasTwoStartsAfterOneInTheBackground) { checkTwoStartsOnTheScreenAfter(1); }
+TEST(updateWithOnlyAHandledErrorHasTwoStartsAfterTwoInTheBackground) { checkTwoStartsOnTheScreenAfter(2); }
+
+// A start in the background never has a first screen.
+TEST(handledErrorsInTheBackgroundDoNotLowerTheLimit)
+{
+    if (launchNumber() == 0) {
+        install(@"good", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateBackground);
+    }
+    checkThatItStays(@"good");
+    if (launchNumber() < 5) {
+        failInAnAppThatGoesOn();
+        launchAgain(UIApplicationStateBackground);
+    }
+}
+
+TEST(fatalErrorIsLoggedOnceAfterManyRestarts)
+{
+    __block int lines = 0;
+    RCTAddLogFunction(^(RCTLogLevel level, RCTLogSource source, NSString *fileName, NSNumber *lineNumber, NSString *message) { lines++; });
+    install(@"new", CodePushInstallModeOnNextRestart);
+    restart(NO);
+    RCTLogFunction function = RCTGetLogFunction();
+    confirm();
+    showContent(); // The second restart waits for it.
+    settle();
+    install(@"newer", CodePushInstallModeOnNextRestart);
+    restart(NO);
+    CHECK(reloads == 2, @"%d restarts", reloads);
+    CHECK(function == RCTGetLogFunction(), @"One more log function at each restart");
+    failInJavaScript(RCTLogLevelFatal);
+    CHECK(lines == 1, @"%d lines", lines);
+}
+
+#pragma mark - Download of an update that is on the disk
+
+static NSString *bundleOnDisk(NSString *hash)
+{
+    return [NSString stringWithContentsOfFile:file([hash stringByAppendingPathComponent:@"app.jsbundle"]) encoding:NSUTF8StringEncoding error:nil];
+}
+
+// "first" runs, "second" waits for the restart, and the server offers "first" again. The block makes that download fail.
+static void checkTheWayBackAfter(dispatch_block_t failedDownload)
+{
+    if (launchNumber() == 0) {
+        install(@"first", CodePushInstallModeOnNextRestart);
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 1) {
+        confirm();
+        install(@"second", CodePushInstallModeOnNextRestart);
+        failedDownload();
+        CHECK([bundleOnDisk(@"first") isEqualToString:@"first"], @"The update to go back to has the bundle %@", bundleOnDisk(@"first"));
+        launchAgain(UIApplicationStateActive);
+    }
+    if (launchNumber() == 2) {
+        CHECK([runningBundle() isEqualToString:@"second"], @"Runs %@", runningBundle());
+        launchAgain(UIApplicationStateActive); // It crashes.
+    }
+    CHECK([runningBundle() isEqualToString:@"first"], @"After the rollback runs %@", runningBundle());
+}
+
+TEST(downloadWithAnHttpErrorKeepsTheUpdateToGoBackTo)
+{
+    checkTheWayBackAfter(^{
+        serverStatus = 503;
+        serverChunks = @[[@"error page" dataUsingEncoding:NSUTF8StringEncoding]];
+        CHECK(download(@"first", NO), @"The download did not fail");
+    });
+}
+
+TEST(refusedDownloadKeepsTheUpdateToGoBackTo)
+{
+    checkTheWayBackAfter(^{
+        setOption(@YES);
+        serverChunks = @[[@"login page" dataUsingEncoding:NSUTF8StringEncoding]];
+        CHECK(download(@"first", NO), @"The download did not fail");
+        serveZip();
+        CHECK(download(@"first", NO), @"The download did not fail");
+    });
+}
+
+TEST(endOfTheAppDuringADownloadKeepsTheUpdateToGoBackTo)
+{
+    checkTheWayBackAfter(^{
+        serverChunks = @[bytes(10), bytes(10)];
+        serverDelay = 1;
+        call(^{ [module downloadUpdate:package(@"first") notifyProgress:NO resolver:ignoreResult rejecter:ignoreError]; });
+        pass(0.3);
+    });
+}
+
+TEST(completeDownloadReplacesTheOldFiles)
+{
+    install(@"first", CodePushInstallModeOnNextRestart);
+    [@"old" writeToFile:file(@"first/old.png") atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    serverChunks = @[[@"again" dataUsingEncoding:NSUTF8StringEncoding]];
+    NSError *error = download(@"first", NO);
+    CHECK(!error, @"%@", error);
+    CHECK([bundleOnDisk(@"first") isEqualToString:@"again"], @"The bundle is %@", bundleOnDisk(@"first"));
+    CHECK(![NSFileManager.defaultManager fileExistsAtPath:file(@"first/old.png")], @"A file of the old download is still there");
+    NSArray *names = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:file(@"") error:nil] sortedArrayUsingSelector:@selector(compare:)];
+    CHECK([names isEqual:(@[@"codepush.json", @"first"])], @"On the disk: %@", names);
+}
+
+TEST(leftoversOfADownloadAreRemovedAtTheNextStart)
+{
+    NSArray *leftovers = @[@"download.zip", @"unzipped/file", @"new-update/file", @"new-update/of-an-earlier-launch/file"];
+    if (launchNumber() == 0) {
+        install(@"first", CodePushInstallModeOnNextRestart);
+        for (NSString *name in leftovers) {
+            [NSFileManager.defaultManager createDirectoryAtPath:file(name).stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+            [@"x" writeToFile:file(name) atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        }
+        launchAgain(UIApplicationStateActive);
+    }
+    for (NSString *name in leftovers) {
+        CHECK(![NSFileManager.defaultManager fileExistsAtPath:file(name)], @"%@ is still there", name);
+    }
+    CHECK([runningBundle() isEqualToString:@"first"], @"Runs %@", runningBundle());
+}
+
+#pragma mark - Two downloads at the same time
+
+// Like a download of JavaScript that a restart took away: it goes on, and its method queue is not that of the new module.
+@interface HeldDownload : NSObject
+@property NSString *path;
+@property BOOL isDone;
+@property NSError *error;
+@end
+
+@implementation HeldDownload
++ (HeldDownload *)of:(NSString *)hash path:(NSString *)path
+{
+    HeldDownload *download = [HeldDownload new];
+    download.path = path;
+    NSMutableDictionary *update = [package(hash) mutableCopy];
+    update[@"downloadUrl"] = [@"https://updates.test" stringByAppendingString:path];
+    serverHeaders = @{ @"Content-Type": @"application/zip" }; // Without it the system keeps the first data back to guess the type.
+    call(^{
+        [module downloadUpdate:update notifyProgress:NO resolver:^(id package) { download.isDone = YES; }
+                      rejecter:^(NSString *code, NSString *message, NSError *error) { download.error = error; download.isDone = YES; }];
+    });
+    waitUntil(^BOOL { @synchronized (FakeServer.class) { return heldRequests[path] != nil; } }, 5);
+    settle();
+    return download;
+}
+// Also from a queue that the download does not use.
+- (void)end:(SEL)how
+{
+    [heldRequests[self.path] performSelector:how onThread:serverThread withObject:nil waitUntilDone:NO];
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:5];
+    while (!self.isDone && end.timeIntervalSinceNow > 0) {
+        [NSThread sleepForTimeInterval:0.01];
+    }
+    CHECK(self.isDone, @"The download %@ did not end", self.path);
+}
+@end
+
+static void restartWithAWaitingUpdate(void)
+{
+    install(@"waiting", CodePushInstallModeOnNextRestart);
+    methodQueue = dispatch_queue_create("CodePush 2", DISPATCH_QUEUE_SERIAL);
+    dispatch_queue_set_specific(methodQueue, "new", "new", NULL);
+    [module restartApp:NO resolve:ignoreResult rejecter:ignoreError];
+    settle();
+    CHECK(reloads == 1, @"%d restarts", reloads);
+}
+
+static void checkIsComplete(NSString *hash, NSError *error)
+{
+    CHECK(!error, @"The download failed: %@", error);
+    CHECK(![CodePush isFailedHash:hash], @"The good update is on the failed list");
+    NSString *bundle = [NSString stringWithContentsOfFile:file([hash stringByAppendingPathComponent:@"CodePush/main.jsbundle"]) encoding:NSUTF8StringEncoding error:nil];
+    CHECK([bundle isEqualToString:@"zipped"], @"The bundle is %@", bundle);
+    CHECK(![NSFileManager.defaultManager fileExistsAtPath:file(@"new-update")], @"Files of a download are left");
+}
+
+// The first download breaks at the moment in which the second one calls the method.
+static void breakTheFirstDownloadWhenTheSecondCalls(SEL selector)
+{
+    NSString *hash = serveZip();
+    HeldDownload *first = [HeldDownload of:hash path:@"/held"];
+    restartWithAWaitingUpdate();
+
+    Method method = class_getClassMethod(CodePushUpdateUtils.class, selector);
+    void *(*original)(id, SEL, id, id, NSError **) = (void *)method_getImplementation(method); // An object or a BOOL.
+    method_setImplementation(method, imp_implementationWithBlock(^void *(id self, id a, id b, NSError **error) {
+        if (dispatch_get_specific("new") && !first.isDone) {
+            [first end:@selector(breakOff)];
+        }
+        return original(self, selector, a, b, error);
+    }));
+    NSError *error = download(hash, NO);
+    CHECK(first.error, @"The first download did not break");
+    checkIsComplete(hash, error);
+}
+
+TEST(downloadThatBreaksWhileAnotherOneIsUnzippedDoesNotMatter)
+{
+    breakTheFirstDownloadWhenTheSecondCalls(@selector(copyEntriesInFolder:destFolder:error:));
+}
+
+TEST(downloadThatBreaksWhileAnotherOneIsCheckedDoesNotMatter)
+{
+    breakTheFirstDownloadWhenTheSecondCalls(@selector(findMainBundleInFolder:expectedFileName:error:));
+}
+
+TEST(downloadThatEndsWhileAnotherOneIsLoadedDoesNotMatter)
+{
+    NSString *hash = serveZip();
+    HeldDownload *first = [HeldDownload of:hash path:@"/held1"];
+    restartWithAWaitingUpdate();
+    HeldDownload *second = [HeldDownload of:hash path:@"/held2"];
+    [first end:@selector(finish)];
+    [second end:@selector(finish)];
+    CHECK(!first.error, @"The first download failed: %@", first.error);
+    checkIsComplete(hash, second.error);
+}
+
+TEST(cleanupKeepsADownloadOfThisLaunch)
+{
+    NSString *hash = serveZip();
+    HeldDownload *download = [HeldDownload of:hash path:@"/held"];
+    [CodePushPackage performSelector:NSSelectorFromString(@"removeUnfinishedDownloads")];
+    [download end:@selector(finish)];
+    checkIsComplete(hash, download.error);
 }
 
 #pragma mark - Restart
@@ -769,12 +1301,6 @@ static void startWithoutContent(RCTBridge *bridge)
     [CodePush bundleURL];
     startModule();
     module.bridge = bridge;
-}
-
-static void restart(BOOL onlyIfUpdateIsPending)
-{
-    call(^{ [module restartApp:onlyIfUpdateIsPending resolve:ignoreResult rejecter:ignoreError]; });
-    settle();
 }
 
 TEST(restartWaitsForTheFirstScreen)
@@ -997,15 +1523,10 @@ TEST(appThatEndsDuringTheWaitStartsTheUpdate)
         launchAgain(UIApplicationStateActive);
     }
     CHECK([runningBundle() isEqualToString:@"new"], @"Runs %@", runningBundle());
-    CHECK(![pendingUpdate()[@"isRetried"] boolValue], @"The first start of the update counts as the second");
+    CHECK([pendingUpdate()[@"starts"] isEqual:@1], @"Starts of the update: %@", pendingUpdate()[@"starts"]);
 }
 
 #pragma mark - Rollback protection
-
-static void confirm(void)
-{
-    call(^{ [module notifyApplicationReady:ignoreResult rejecter:ignoreError]; });
-}
 
 TEST(waitingUpdateKeepsItsRollbackProtection)
 {
@@ -1088,7 +1609,6 @@ TEST(updateThatRunsIsConfirmed)
     CHECK(!pendingUpdate(), @"The update is not confirmed");
 }
 
-// The start of an update without a screen is not registered, but the update runs and can confirm.
 TEST(updateThatRunsWithoutAScreenIsConfirmed)
 {
     if (launchNumber() == 0) {
@@ -1382,7 +1902,7 @@ TEST(nothingIsPendingWhenTheAppDiesBeforeTheFirstSwitch)
 TEST(failedInstallKeepsTheRecordOfTheOtherUpdate)
 {
     install(@"old", CodePushInstallModeOnNextRestart);
-    NSDictionary *record = @{ @"hash": @"old", @"isLoading": @YES, @"isInterrupted": @YES, @"isRetried": @YES, @"startsWithoutScreen": @2 };
+    NSDictionary *record = @{ @"hash": @"old", @"isLoading": @YES, @"isInterrupted": @YES, @"starts": @2 };
     [NSUserDefaults.standardUserDefaults setObject:record forKey:@"CODE_PUSH_PENDING_UPDATE"];
     failInstallPackage();
     install(@"new", CodePushInstallModeOnNextRestart);
@@ -1535,6 +2055,7 @@ TEST(hashWithANulCharacterIsRefused) { checkIsRefused([NSString stringWithFormat
 TEST(hashWithTheNameOfTheStatusFileIsRefused) { checkIsRefused(@"codepush.json"); }
 TEST(hashWithTheNameOfTheDownloadIsRefused) { checkIsRefused(@"download.zip"); }
 TEST(hashWithTheNameOfTheUnzippedFolderIsRefused) { checkIsRefused(@"unzipped"); }
+TEST(hashWithTheNameOfTheFolderOfADownloadIsRefused) { checkIsRefused(@"new-update"); }
 
 // Other servers can use another format than the CLI.
 TEST(hashInAnotherFormatIsAccepted)
@@ -1566,7 +2087,6 @@ int main(int argc, char **argv)
         }
 
         method_setImplementation(class_getClassMethod(CodePush.class, @selector(getApplicationSupportDirectory)), (IMP)supportDirectory);
-        method_setImplementation(class_getClassMethod(CodePush.class, @selector(hasScenes)), (IMP)hasScenes);
         [NSURLProtocol registerClass:FakeServer.class];
         methodQueue = dispatch_queue_create("CodePush", DISPATCH_QUEUE_SERIAL);
         progressEvents = [NSMutableArray new];

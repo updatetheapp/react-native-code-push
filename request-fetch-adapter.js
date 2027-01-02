@@ -25,6 +25,10 @@ module.exports = {
 
     const abortController = createAbortController();
     const send = async () => {
+      if (Platform.OS === "ios" && getHttpMethodName(verb) === "GET" && isFetchOfReactNative()) {
+        return await getText(url, headers, abortController);
+      }
+
       const response = await fetch(url, {
         method: getHttpMethodName(verb),
         headers: headers,
@@ -53,6 +57,40 @@ module.exports = {
     }
   }
 };
+
+// React Native takes its fetch from whatwg-fetch, which marks it. An app can have its own fetch, for example with
+// its own certificates, and then the update check must go through that one.
+function isFetchOfReactNative() {
+  return fetch.polyfill === true && typeof XMLHttpRequest === "function";
+}
+
+// Does what the fetch of React Native does, but without its blob: text() of a blob calls the native module that
+// needsBody is about. Not as text, because React Native then uses the charset that the server names.
+function getText(url, headers, abortController) {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.onload = () => resolve({ statusCode: request.status, body: decodeUtf8(request.response) });
+    request.onerror = () => reject(new TypeError("Network request failed"));
+    request.ontimeout = () => reject(new TypeError("Network request timed out"));
+    request.onabort = () => reject(new Error("Aborted"));
+    request.open("GET", url, true);
+    request.responseType = "arraybuffer";
+    Object.keys(headers).forEach((name) => request.setRequestHeader(name, headers[name]));
+    abortController && abortController.signal.addEventListener("abort", () => request.abort());
+    request.send();
+  });
+}
+
+// Not every JavaScript engine of React Native has a TextDecoder.
+function decodeUtf8(buffer) {
+  const bytes = Array.from(new Uint8Array(buffer), (byte) => "%" + byte.toString(16).padStart(2, "0"));
+  try {
+    // The native text() of fetch drops a byte order mark too. JSON.parse fails with it.
+    return decodeURIComponent(bytes.join("")).replace(/^\uFEFF/, "");
+  } catch (e) {
+    return ""; // Not UTF-8. fetch has no text then either.
+  }
+}
 
 // Only the update check (GET) uses the answer, a report (POST) needs the status.
 // On iOS text() calls a native module of React Native, and this call crashes the app when it runs
