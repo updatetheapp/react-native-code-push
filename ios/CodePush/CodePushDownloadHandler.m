@@ -6,6 +6,9 @@
 
     BOOL _isContentFound;
     BOOL _isWebPage;
+
+    dispatch_source_t _timer;
+    NSTimeInterval _lastDataTime;
 }
 
 - (id)init:(NSString *)downloadFilePath
@@ -41,6 +44,47 @@ failCallback:(void (^)(NSError *err))failCallback {
     }
 
     [connection start];
+    if (self.canContinue) {
+        [self startTimerForConnection:connection];
+    }
+}
+
+// On the queue of the connection, so nothing arrives at the same time.
+- (void)startTimerForConnection:(NSURLConnection *)connection {
+    _lastDataTime = NSProcessInfo.processInfo.systemUptime;
+    _timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.operationQueue);
+    uint64_t interval = NSEC_PER_SEC / 2;
+    dispatch_source_set_timer(_timer, dispatch_time(DISPATCH_TIME_NOW, interval), interval, interval / 10);
+    dispatch_source_set_event_handler(_timer, ^{ [self checkLimitsOfConnection:connection]; });
+    dispatch_resume(_timer);
+}
+
+// NO after the download was ended.
+- (BOOL)checkLimitsOfConnection:(NSURLConnection *)connection {
+    NSError *reason = nil;
+    BOOL isInTime = !self.canContinue || self.canContinue(&reason);
+    if (isInTime && self.maxSecondsWithoutData > 0
+        && NSProcessInfo.processInfo.systemUptime - _lastDataTime >= self.maxSecondsWithoutData) {
+        isInTime = NO;
+        reason = [NSError errorWithDomain:NSURLErrorDomain
+                                     code:NSURLErrorTimedOut
+                                 userInfo:@{ NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Received no data for %.0f seconds from %@", self.maxSecondsWithoutData, [self addressWithoutQuery:self.downloadUrl]] }];
+    }
+    if (!isInTime) {
+        [self end];
+        [connection cancel];
+        self.failCallback(reason);
+    }
+    return isInTime;
+}
+
+- (void)end {
+    if (_timer) {
+        // The timer holds this object and the connection.
+        dispatch_source_cancel(_timer);
+        _timer = nil;
+    }
+    [self.outputFileStream close];
 }
 
 // The query can have a key in it, and apps send the text of an error to their crash reporter.
@@ -84,23 +128,21 @@ failCallback:(void (^)(NSError *err))failCallback {
     if ([response isKindOfClass:[NSHTTPURLResponse class]]) {
         NSInteger statusCode = [(NSHTTPURLResponse *)response statusCode];
         if (statusCode != 200) {
-            [self.outputFileStream close];
+            [self end];
             [connection cancel];
             self.failCallback([self transportErrorWithMessage:[NSString stringWithFormat: @"Received %ld response from %@", (long)statusCode, [self addressWithoutQuery:self.downloadUrl]]]);
             return;
         }
     }
     
+    _lastDataTime = NSProcessInfo.processInfo.systemUptime;
     self.expectedContentLength = response.expectedContentLength;
     [self.outputFileStream open];
 }
 
 - (void)connection:(NSURLConnection *)connection didReceiveData:(NSData *)data {
-    NSError *reason = nil;
-    if (self.canContinue && !self.canContinue(&reason)) {
-        [self.outputFileStream close];
-        [connection cancel];
-        self.failCallback(reason);
+    _lastDataTime = NSProcessInfo.processInfo.systemUptime;
+    if (![self checkLimitsOfConnection:connection]) {
         return;
     }
 
@@ -130,7 +172,7 @@ failCallback:(void (^)(NSError *err))failCallback {
             NSError *error = [self.outputFileStream streamError] ?: [NSError errorWithDomain:NSCocoaErrorDomain
                                                                                         code:NSFileWriteUnknownError
                                                                                     userInfo:@{ NSLocalizedDescriptionKey: @"Unable to save the update." }];
-            [self.outputFileStream close];
+            [self end];
             [connection cancel];
             self.failCallback(error);
             return;
@@ -144,7 +186,7 @@ failCallback:(void (^)(NSError *err))failCallback {
 
 - (void)connection:(NSURLConnection*)connection didFailWithError:(NSError*)error
 {
-    [self.outputFileStream close];
+    [self end];
     // React Native gives the userInfo to JavaScript, and the system writes the whole address into it, more than once.
     NSString *address = error.userInfo[NSURLErrorFailingURLStringErrorKey] ?: self.downloadUrl;
     self.failCallback([NSError errorWithDomain:error.domain
@@ -154,7 +196,7 @@ failCallback:(void (^)(NSError *err))failCallback {
 }
 
 - (void)connectionDidFinishLoading:(NSURLConnection *)connection {
-    [self.outputFileStream close];
+    [self end];
     if (self.receivedContentLength < 1) {
         self.failCallback([self transportErrorWithMessage:[NSString stringWithFormat:@"Received empty response from %@", [self addressWithoutQuery:self.downloadUrl]]]);
         return;

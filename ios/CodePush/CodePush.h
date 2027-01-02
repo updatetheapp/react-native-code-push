@@ -118,8 +118,11 @@
 @property (copy) void (^progressCallback)(long long, long long);
 @property (copy) void (^doneCallback)(BOOL);
 @property (copy) void (^failCallback)(NSError *err);
-// Asked for each part of the data that arrives. NO ends the download with this error. Nil means no limit.
+// Asked twice a second and for each part of the data that arrives. NO ends the download with this error. Nil means no limit.
 @property (copy) BOOL (^canContinue)(NSError **error);
+// Ends the download as a timeout. The limit of the system is not enough: it starts again with each byte, also with the
+// first 512, which it keeps back for some answers. 0 means only the limit of the system.
+@property NSTimeInterval maxSecondsWithoutData;
 // For a doneCallback with much work. Nil means operationQueue.
 @property dispatch_queue_t doneQueue;
 @property NSString *downloadUrl;

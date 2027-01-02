@@ -146,6 +146,11 @@ static NSThread *serverThread;
 {
     [self.client URLProtocol:self didLoadData:[NSMutableData dataWithLength:600]];
 }
+- (void)dripSlowly
+{
+    [self.client URLProtocol:self didLoadData:[NSMutableData dataWithLength:5]];
+}
+- (void)staySilent {}
 - (void)breakOff
 {
     [self.client URLProtocol:self didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorTimedOut userInfo:nil]];

@@ -29,8 +29,9 @@
 extern const NSInteger CodePushBundlePatchVersion;
 // Next to the folders of the updates, so no update may have this name as its hash.
 extern NSString * const CodePushBundlePatchTriedFileName;
-// Longer, and the full update is the better way.
+// Longer, and the full update is the better way. A user can wait for it in front of a mandatory update.
 extern const NSTimeInterval CodePushBundlePatchMaxTrySeconds;
+extern const NSTimeInterval CodePushBundlePatchMaxSecondsWithoutData;
 
 // Nil when there is nothing to try. Then the result says why.
 @property (nonatomic, readonly) NSURL *url;

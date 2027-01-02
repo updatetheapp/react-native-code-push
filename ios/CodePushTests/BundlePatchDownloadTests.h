@@ -311,7 +311,8 @@ static void checkHeldPatch(NSString *name, SEL end, NSTimeInterval waitBefore, N
     __block BOOL isDone = NO;
     call(^{
         [module downloadUpdate:updateWithPatches(patches) notifyProgress:NO
-                      resolver:^(id package) { downloadedPackage = package; isDone = YES; } rejecter:ignoreError];
+                      resolver:^(id package) { CHECK(!isDone, @"%@: a second answer", name); downloadedPackage = package; isDone = YES; }
+                      rejecter:^(NSString *code, NSString *message, NSError *error) { CHECK(NO, @"%@: %@", name, error); }];
     });
     waitUntil(^BOOL { @synchronized (FakeServer.class) { return heldRequests[@"/held"] != nil; } }, 2);
     CHECK([patchRecord() isEqual:newHash], @"%@: the record during the request is %@", name, patchRecord());
@@ -325,17 +326,191 @@ static void checkHeldPatch(NSString *name, SEL end, NSTimeInterval waitBefore, N
     checkIsWhole(name, result);
 }
 
-TEST(serverThatNeverEndsThePatchCostsOnlyTheLimit)
+static void limitTheTry(NSTimeInterval limit)
 {
-    beginWithPatch(NO);
     SEL selector = @selector(startTryWithMaxSeconds:error:);
     replaceMethod(CodePushBundlePatch.class, selector, ^id(IMP original) {
         return ^BOOL(id self, NSTimeInterval seconds, NSError **error) {
-            CHECK(seconds == CodePushBundlePatchMaxTrySeconds, @"%f seconds", seconds);
-            return ((BOOL (*)(id, SEL, NSTimeInterval, NSError **))original)(self, selector, 0.3, error);
+            CHECK(seconds == 120, @"%f seconds", seconds);
+            return ((BOOL (*)(id, SEL, NSTimeInterval, NSError **))original)(self, selector, limit, error);
         };
     });
+}
+
+static int limitsWithoutData = 0;
+
+static void limitTheTimeWithoutData(NSTimeInterval limit)
+{
+    SEL selector = @selector(setMaxSecondsWithoutData:);
+    replaceMethod(CodePushDownloadHandler.class, selector, ^id(IMP original) {
+        return ^(id self, NSTimeInterval seconds) {
+            CHECK(seconds == 15, @"%f seconds", seconds);
+            limitsWithoutData++;
+            ((void (*)(id, SEL, NSTimeInterval))original)(self, selector, limit);
+        };
+    });
+}
+
+TEST(serverThatNeverEndsThePatchCostsOnlyTheLimit)
+{
+    beginWithPatch(NO);
+    limitTheTry(0.3);
     checkHeldPatch(@"slow", @selector(drip), 0.4, @"too_slow");
+}
+
+TEST(limitOfTheTryAlsoCountsWithoutData)
+{
+    beginWithPatch(NO);
+    limitTheTry(0.3);
+    checkHeldPatch(@"silent", @selector(staySilent), 0, @"too_slow");
+}
+
+// Only for the patch. The full update keeps the minute of the system.
+TEST(patchWithoutDataEndsEarly)
+{
+    beginWithPatch(NO);
+    limitTheTimeWithoutData(0.3);
+    checkHeldPatch(@"silent", @selector(staySilent), 0, @"download_failed");
+    CHECK(limitsWithoutData == 1, @"%d limits", limitsWithoutData);
+}
+
+// The system keeps the first 512 bytes back, and its own limit starts again with each of them.
+TEST(firstBytesThatTheSystemKeepsBackDoNotCountAsData)
+{
+    beginWithPatch(NO);
+    limitTheTimeWithoutData(0.5);
+    patchAnswer = @[bytes(10)];
+    NSTimer *drips = [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer) {
+        [heldRequests[@"/held"] performSelector:@selector(dripSlowly) onThread:serverThread withObject:nil waitUntilDone:NO];
+    }];
+    checkHeldPatch(@"drips", @selector(staySilent), 0, @"download_failed");
+    [drips invalidate];
+}
+
+static NSArray<NSData *> *split(NSData *whole, int parts)
+{
+    NSMutableArray *result = [NSMutableArray new];
+    NSUInteger size = whole.length / parts;
+    for (int i = 0; i < parts; i++) {
+        [result addObject:[whole subdataWithRange:NSMakeRange(i * size, i == parts - 1 ? whole.length - i * size : size)]];
+    }
+    return result;
+}
+
+TEST(slowPatchWithDataIsNotEnded)
+{
+    beginWithPatch(NO);
+    limitTheTimeWithoutData(1);
+    serverHeaders = @{ @"Content-Type": @"application/zip" };
+    patchAnswer = split(patchAnswer[0], 4);
+    serverDelay = 0.4;
+    CHECK(!downloadWithPatches(patchesFor(@"installed"), NO), @"Refused");
+    checkRequests(@"slow", @[@"/patch"]);
+    checkIsWhole(@"slow", @"applied");
+}
+
+#pragma mark The installed version changes during the try
+
+typedef NS_ENUM(NSInteger, Try) { NoList, PatchBreaks, PatchIsGood };
+
+// The first request stops in the middle, then the change comes. Gives the error of the download.
+static NSError *downloadDuring(dispatch_block_t change, Try try, BOOL isDiff)
+{
+    beginWithPatch(NO);
+    heldRequests = nil;
+    if (isDiff) {
+        newFiles = with(update(@"installed-2"), @{ @"CodePush/assets/old.png": @"old" });
+        newHash = hashOf(newFiles);
+        fullAnswer = @[zip(@{ Bundle: @"installed-2", @"hotcodepush.json": @"{\"deletedFiles\":[]}" })];
+        patchAnswer = @[patchZip(newFiles, goodPatch())];
+    }
+    // A real app has its assets next to its bundle.
+    [NSFileManager.defaultManager createDirectoryAtPath:[CodePush bundleAssetsPath] withIntermediateDirectories:YES attributes:nil error:nil];
+    void (^route)(NSURLRequest *) = onRequest;
+    onRequest = ^(NSURLRequest *request) {
+        route(request);
+        serverChunks = [request.URL.query isEqualToString:@"patch"] ? patchAnswer : fullAnswer;
+    };
+    NSMutableDictionary *update = [updateWithPatches(@[patchEntry(@1, @"installed", @"https://updates.test/held?patch")]) mutableCopy];
+    if (try == NoList) {
+        update[@"bundlePatches"] = nil;
+        update[@"downloadUrl"] = @"https://updates.test/held";
+    }
+    __block BOOL isDone = NO;
+    __block NSError *result = nil;
+    call(^{
+        [module downloadUpdate:update notifyProgress:NO
+                      resolver:^(id package) { downloadedPackage = package; isDone = YES; }
+                      rejecter:^(NSString *code, NSString *message, NSError *error) { result = error; isDone = YES; }];
+    });
+    waitUntil(^BOOL { @synchronized (FakeServer.class) { return heldRequests[@"/held"] != nil; } }, 5);
+    change();
+    [heldRequests[@"/held"] performSelector:try == PatchBreaks ? @selector(breakOff) : @selector(finish) onThread:serverThread withObject:nil waitUntilDone:NO];
+    waitUntil(^{ return isDone; }, 5);
+    CHECK(isDone, @"The download did not end");
+    settle();
+    return result;
+}
+
+static void checkIsAnOrdinaryError(NSString *name, NSError *error)
+{
+    CHECK(error && ![error.domain isEqualToString:@"CodePushBundlePatch"], @"%@: %@", name, error);
+    CHECK(![CodePush isFailedHash:newHash], @"%@: the good update is on the failed list", name);
+    CHECK(!exists(newHash), @"%@: the update is there", name);
+}
+
+static void checkBaseThatChanges(NSString *name, dispatch_block_t change)
+{
+    for (NSNumber *try in @[@(NoList), @(PatchBreaks)]) {
+        NSString *row = [NSString stringWithFormat:@"%@, try %@", name, try];
+        checkIsAnOrdinaryError(row, downloadDuring(change, try.integerValue, YES));
+        checkRequests(row, try.integerValue == NoList ? @[@"/held"] : @[@"/held", @"/full"]);
+
+        // All files of the update are there, so the installed one does not matter.
+        NSError *error = downloadDuring(change, try.integerValue, NO);
+        CHECK(!error && exists(newHash), @"%@, all files: %@", row, error);
+    }
+}
+
+TEST(anotherUpdateIsInstalledDuringTheTry)
+{
+    checkBaseThatChanges(@"install", ^{ install(@"other", CodePushInstallModeOnNextRestart); });
+}
+
+TEST(rollbackDuringTheTry)
+{
+    checkBaseThatChanges(@"rollback", ^{ call(^{ [CodePush rollbackPackage]; }); });
+}
+
+static void checkNothingIsLeft(NSString *name)
+{
+    NSArray *left = [NSFileManager.defaultManager contentsOfDirectoryAtPath:patchRecordFolder() error:nil];
+    CHECK(left.count == 0, @"%@: left %@", name, left);
+}
+
+TEST(clearUpdatesEndsTheWholeDownload)
+{
+    for (NSNumber *isDiff in @[@YES, @NO]) {
+        for (NSNumber *try in @[@(NoList), @(PatchBreaks), @(PatchIsGood)]) {
+            NSString *row = [NSString stringWithFormat:@"clear, diff %@, try %@", isDiff, try];
+            NSError *error = downloadDuring(^{ call(^{ [CodePush clearUpdates]; }); }, try.integerValue, isDiff.boolValue);
+            checkIsAnOrdinaryError(row, error);
+            checkRequests(row, @[@"/held"]);
+            checkNothingIsLeft(row);
+        }
+    }
+}
+
+TEST(clearUpdatesWhileAPatchIsLookedForEndsTheDownload)
+{
+    beginWithPatch(NO);
+    whenAPatchIsLookedFor(^{ [CodePush clearUpdates]; });
+    for (NSString *base in @[@"installed", @"other"]) {
+        checkIsAnOrdinaryError(base, downloadWithPatches(patchesFor(base), NO));
+        checkRequests(base, @[]);
+        checkNothingIsLeft(base);
+        beginWithPatch(NO);
+    }
 }
 
 // The system ends a request without an answer after one minute.
@@ -403,6 +578,61 @@ TEST(completedEventComesOnlyWhenThePatchWasUsed)
         NSArray *expected = @[@([(isGood.boolValue ? patchAnswer : fullAnswer)[0] length])];
         CHECK([completed isEqual:expected], @"good %@: completed %@ and not %@", isGood, completed, expected);
     }
+}
+
+// Android does the same.
+TEST(progressStartsAgainOnceAfterAFailedPatch)
+{
+    for (NSNumber *isLarger in @[@YES, @NO]) {
+        beginWithPatch(NO);
+        Files *other = with(newFiles, @{ @"CodePush/more.txt": isLarger.boolValue ? NSUUID.UUID.UUIDString : @"" });
+        patchAnswer = @[patchZip(other, goodPatch())];
+        long long patchSize = patchAnswer[0].length, fullSize = fullAnswer[0].length;
+        patchAnswer = split(patchAnswer[0], 4);
+        fullAnswer = split(fullAnswer[0], 4);
+        serverDelay = 0.03;
+        void (^route)(NSURLRequest *) = onRequest;
+        onRequest = ^(NSURLRequest *request) {
+            route(request);
+            long long size = [request.URL.path isEqualToString:@"/full"] ? fullSize : patchSize;
+            serverHeaders = @{ @"Content-Type": @"application/zip", @"Content-Length": @(size).stringValue };
+        };
+        progressEvents = [NSMutableArray new];
+        CHECK(!downloadWithPatches(patchesFor(@"installed"), YES), @"Refused");
+        CHECK([downloadedPackage[@"bundlePatchResult"] isEqual:@"update_failed"], @"%@", downloadedPackage);
+
+        int starts = 1, completed = 0;
+        NSDictionary *last = nil;
+        for (NSDictionary *event in progressEvents) {
+            BOOL isBack = [event[@"receivedBytes"] longLongValue] < [last[@"receivedBytes"] longLongValue];
+            BOOL isNewTotal = last && ![event[@"totalBytes"] isEqual:last[@"totalBytes"]];
+            CHECK(!isBack || isNewTotal, @"%@", progressEvents);
+            starts += isNewTotal;
+            completed += [event[@"receivedBytes"] isEqual:event[@"totalBytes"]];
+            last = event;
+        }
+        CHECK(starts == 2 && completed == 1, @"%d starts, %d completed: %@", starts, completed, progressEvents);
+        CHECK([last[@"receivedBytes"] longLongValue] == fullSize && [last[@"totalBytes"] longLongValue] == fullSize, @"%@", last);
+    }
+}
+
+// The module is used only from its queue.
+TEST(downloadStartsOnTheQueueOfTheModuleAfterTheLook)
+{
+    beginWithPatch(NO);
+    __block int starts = 0;
+    SEL selector = @selector(download:);
+    replaceMethod(CodePushDownloadHandler.class, selector, ^id(IMP original) {
+        return ^(id self, NSString *url) {
+            starts++;
+            checkIsOnTheModuleQueue(url);
+            ((void (*)(id, SEL, NSString *))original)(self, selector, url);
+        };
+    });
+    for (NSString *base in @[@"installed", @"other"]) {
+        CHECK(!downloadWithPatches(patchesFor(base), NO), @"Refused");
+    }
+    CHECK(starts == 2, @"%d downloads", starts);
 }
 
 // Whole bundles are read and written, and other calls of JavaScript must not wait for it.

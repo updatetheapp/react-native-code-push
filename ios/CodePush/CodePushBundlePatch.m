@@ -6,7 +6,8 @@
 
 const NSInteger CodePushBundlePatchVersion = 1;
 NSString * const CodePushBundlePatchTriedFileName = @"bundle-patch-tried";
-const NSTimeInterval CodePushBundlePatchMaxTrySeconds = 5 * 60;
+const NSTimeInterval CodePushBundlePatchMaxTrySeconds = 2 * 60;
+const NSTimeInterval CodePushBundlePatchMaxSecondsWithoutData = 15;
 
 // The format and the limits are described in BundlePatcher.java, which does the same on Android.
 static const int64_t MaxSize = 256LL * 1024 * 1024;

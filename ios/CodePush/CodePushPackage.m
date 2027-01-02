@@ -125,9 +125,53 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                             userInfo:@{ NSLocalizedDescriptionKey: errorMessage }]);
     }
 
+    // A restart of the library does not stop a download, and the new JavaScript can start the next one. So each
+    // download has a folder of its own. A patch and the full update after it use the same one, because clearUpdates
+    // ends the download by removing it.
+    NSString *downloadFolderPath = [self getNewDownloadFolderPath];
+
+    // Nothing of an update that failed stays on the disk.
+    void (^reportFailure)(NSError *err) = failCallback;
+    failCallback = ^(NSError *err) {
+        BOOL isRemoved = ![self isDownloadFolderInUse:downloadFolderPath];
+        if (isRemoved && [CodePushErrorUtils isCodePushError:err]) {
+            // The files that are missing make the update look wrong, but it is not.
+            err = [self errorOfRemovedDownload];
+        }
+        [self removeDownloadFolder:downloadFolderPath];
+        if (isRemoved) {
+            // The unzip can have made this folder again. The next download makes it without a backup in iCloud. This
+            // does nothing if the folder is not empty.
+            rmdir([self getCodePushPath].fileSystemRepresentation);
+        }
+        reportFailure(err);
+    };
+
+    // The server sends the files that changed since this version, also when a failed patch comes before them.
+    NSString *hashAtStart = [self getCurrentPackageHash:nil];
+
+    NSError *error;
+    if (![[NSFileManager defaultManager] fileExistsAtPath:[self getCodePushPath]]) {
+        [[NSFileManager defaultManager] createDirectoryAtPath:[self getCodePushPath]
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:&error];
+                                                        
+        // Ensure that none of the CodePush updates we store on disk are
+        // ever included in the end users iTunes and/or iCloud backups
+        NSURL *codePushURL = [NSURL fileURLWithPath:[self getCodePushPath]];
+        [codePushURL setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+    }
+    
+    if (error || ![self createDownloadFolder:downloadFolderPath error:&error]) {
+        return failCallback(error);
+    }
+
     void (^downloadFullUpdate)(NSString *) = ^(NSString *patchResult) {
         [self downloadPackage:updatePackage
                     fromPatch:nil
+                     inFolder:downloadFolderPath
+                  hashAtStart:hashAtStart
        expectedBundleFileName:expectedBundleFileName
                     publicKey:publicKey
                operationQueue:operationQueue
@@ -152,6 +196,9 @@ static NSString *const UnzippedFolderName = @"unzipped";
                                                          codePushPath:[self getCodePushPath]
                                                           bundlePaths:bundlePaths];
         dispatch_async(operationQueue, ^{
+            if (![self isDownloadFolderInUse:downloadFolderPath]) {
+                return failCallback([self errorOfRemovedDownload]);
+            }
             if (!patch.url) {
                 return downloadFullUpdate(patch.result);
             }
@@ -159,6 +206,8 @@ static NSString *const UnzippedFolderName = @"unzipped";
             __block dispatch_block_t completedEvent = nil;
             [self downloadPackage:updatePackage
                         fromPatch:patch
+                         inFolder:downloadFolderPath
+                      hashAtStart:hashAtStart
            expectedBundleFileName:expectedBundleFileName
                         publicKey:publicKey
                    operationQueue:operationQueue
@@ -170,16 +219,27 @@ static NSString *const UnzippedFolderName = @"unzipped";
                      }
                  }
                      doneCallback:^{
-                         [patch succeeded];
-                         if (completedEvent) {
-                             completedEvent();
-                         }
-                         doneCallback(patch.result);
+                         dispatch_async(operationQueue, ^{
+                             [patch succeeded];
+                             if (completedEvent) {
+                                 completedEvent();
+                             }
+                             doneCallback(patch.result);
+                         });
                      }
                      failCallback:^(NSError *err) {
-                         // Also when the update was refused. Only the full update can say that the update itself is wrong.
-                         [patch failed:err];
-                         downloadFullUpdate(patch.result);
+                         dispatch_async(operationQueue, ^{
+                             if (![self isDownloadFolderInUse:downloadFolderPath]) {
+                                 return failCallback([self errorOfRemovedDownload]);
+                             }
+                             // Also when the update was refused. Only the full update can say that the update itself is wrong.
+                             [patch failed:err];
+                             NSError *error = nil;
+                             if (![self emptyDownloadFolder:downloadFolderPath error:&error]) {
+                                 return failCallback(error);
+                             }
+                             downloadFullUpdate(patch.result);
+                         });
                      }];
         });
     });
@@ -191,11 +251,13 @@ static NSString *const UnzippedFolderName = @"unzipped";
 }
 
 /*
- * With a patch the update comes from the address of the patch. The work after the download then runs on a background
- * queue. Both callbacks come on operationQueue.
+ * With a patch the update comes from the address of the patch, and the work after the download runs on a background
+ * queue. The callbacks then come on any queue. The caller removes the folder when this fails.
  */
 + (void)downloadPackage:(NSDictionary *)updatePackage
               fromPatch:(CodePushBundlePatch *)patch
+               inFolder:(NSString *)downloadFolderPath
+            hashAtStart:(NSString *)hashAtStart
  expectedBundleFileName:(NSString *)expectedBundleFileName
               publicKey:(NSString *)publicKey
          operationQueue:(dispatch_queue_t)operationQueue
@@ -204,58 +266,13 @@ static NSString *const UnzippedFolderName = @"unzipped";
            failCallback:(void (^)(NSError *err))failCallback
 {
     NSString *newUpdateHash = updatePackage[@"packageHash"];
-    if (patch) {
-        void (^done)(void) = doneCallback;
-        void (^fail)(NSError *) = failCallback;
-        doneCallback = ^{ dispatch_async(operationQueue, done); };
-        failCallback = ^(NSError *err) { dispatch_async(operationQueue, ^{ fail(err); }); };
-    }
-
-    // A restart of the library does not stop a download, and the new JavaScript can start the next one. So each
-    // download has a folder of its own.
-    NSString *downloadFolderPath = [self getNewDownloadFolderPath];
-
-    // Nothing of an update that failed stays on the disk.
-    void (^reportFailure)(NSError *err) = failCallback;
-    failCallback = ^(NSError *err) {
-        BOOL isRemoved = ![self isDownloadFolderInUse:downloadFolderPath];
-        if (isRemoved && [CodePushErrorUtils isCodePushError:err]) {
-            // The files that are missing make the update look wrong, but it is not.
-            err = [self errorOfRemovedDownload];
-        }
-        [self removeDownloadFolder:downloadFolderPath];
-        if (isRemoved) {
-            // The unzip can have made this folder again. The next download makes it without a backup in iCloud. This
-            // does nothing if the folder is not empty.
-            rmdir([self getCodePushPath].fileSystemRepresentation);
-        }
-        reportFailure(err);
-    };
-
-    // The server sends the files that changed since this version.
-    NSString *hashAtStart = [self getCurrentPackageHash:nil];
 
     // An update with this hash can already be there, also as the one to go back to. It stays until the new one
     // is complete and checked.
     NSString *newUpdateFolderPath = [downloadFolderPath stringByAppendingPathComponent:NewUpdateFolderName];
     NSString *newUpdateMetadataPath = [newUpdateFolderPath stringByAppendingPathComponent:UpdateMetadataFileName];
     NSError *error;
-    
-    if (![[NSFileManager defaultManager] fileExistsAtPath:[self getCodePushPath]]) {
-        [[NSFileManager defaultManager] createDirectoryAtPath:[self getCodePushPath]
-                                  withIntermediateDirectories:YES
-                                                   attributes:nil
-                                                        error:&error];
-                                                        
-        // Ensure that none of the CodePush updates we store on disk are
-        // ever included in the end users iTunes and/or iCloud backups
-        NSURL *codePushURL = [NSURL fileURLWithPath:[self getCodePushPath]];
-        [codePushURL setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
-    }
-    
-    if (error || ![self createDownloadFolder:downloadFolderPath error:&error]) {
-        return failCallback(error);
-    }
+
     if (patch && ![patch startTryWithMaxSeconds:CodePushBundlePatchMaxTrySeconds error:&error]) {
         return failCallback(error);
     }
@@ -633,6 +650,7 @@ static NSString *const UnzippedFolderName = @"unzipped";
     
     if (patch) {
         downloadHandler.doneQueue = [self backgroundQueue];
+        downloadHandler.maxSecondsWithoutData = CodePushBundlePatchMaxSecondsWithoutData;
         downloadHandler.canContinue = ^BOOL(NSError **reason) { return [patch checkTime:reason]; };
     }
     [downloadHandler download:patch ? patch.url.absoluteString : updatePackage[@"downloadUrl"]];
@@ -861,6 +879,19 @@ static NSString *const UnzippedFolderName = @"unzipped";
     @synchronized (self) {
         rmdir([self getDownloadsFolderPath].fileSystemRepresentation); // Does nothing if it is not empty.
     }
+}
+
+// For the full update after a failed patch. The folder stays in use.
++ (BOOL)emptyDownloadFolder:(NSString *)path
+                      error:(NSError **)error
+{
+    for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:path error:nil]) {
+        if (![name isEqualToString:InUseFileName] &&
+            ![[NSFileManager defaultManager] removeItemAtPath:[path stringByAppendingPathComponent:name] error:error]) {
+            return NO;
+        }
+    }
+    return YES;
 }
 
 + (BOOL)isDownloadFolderInUse:(NSString *)path
