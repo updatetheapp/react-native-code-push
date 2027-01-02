@@ -210,6 +210,7 @@ public class SignatureCheckTest {
         forged.put("short signature", text + "." + base64(Arrays.copyOf(changed, 10)));
         forged.put("zeros as the signature", text + "." + base64(new byte[256]));
         forged.put("signature that is not Base64", text + ".!");
+        forged.put("other characters in the signature", text + ".+" + good[2]);
         forged.put("a fourth part", text + "." + good[2] + "." + good[2]);
         forged.put("a part in front", good[0] + "." + text + "." + good[2]);
 
@@ -222,6 +223,25 @@ public class SignatureCheckTest {
         }
         // The parts are right, so each refusal above has its own reason.
         download(zip(withSignature(content, text + "." + good[2])), hash, publicKey());
+    }
+
+    /** The CLI signs with RS256 only. */
+    @Test
+    public void anotherAlgorithmIsRefusedAlsoWithTheRightKey() throws Exception {
+        Map<String, String> content = update("new");
+        String claims = claims(hashOf(content));
+
+        for (String signature : new String[]{
+                jwt("{\"alg\":\"RS384\"}", claims, ours, "SHA384withRSA"),
+                jwt("{\"alg\":\"RS512\"}", claims, ours, "SHA512withRSA"),
+                jwt(RS256, claims, ours, "SHA512withRSA"),
+                jwt(RS256, claims, ours, "SHA1withRSA"),
+                jwt("{\"alg\":\"RS512\"}", claims, ours, "SHA256withRSA"),
+                jwt("{\"alg\":\"none\"}", claims, ours, "SHA256withRSA"),
+                jwt("{}", claims, ours, "SHA256withRSA"),
+                jwt("{\"alg\":\"RS256\",\"crit\":[\"b64\"],\"b64\":false}", claims, ours, "SHA256withRSA")}) {
+            assertRefused(zip(withSignature(content, signature)), hashOf(content));
+        }
     }
 
     /** Signed with the key of the app, but not in the form of the CLI. */

@@ -22,7 +22,7 @@ Not released yet. Changes since 9.1.0-beta.2. The native code changed, so you ne
 
 ### Native libraries
 
-- iOS: the pods JWT and Base64 are gone, the system checks the signatures of updates. Android: nimbus-jose-jwt 9.37.4. Signed updates and keys from before still work. If your own code uses one of the two pods, add it to your `Podfile`.
+- The system checks the signatures of updates. The pods JWT and Base64 (iOS) and nimbus-jose-jwt (Android) are gone. Updates that the CLI signed before still work, with the same keys. Android now refuses signatures with another algorithm than RS256, which is the only one that the CLI uses. If your own code uses one of the three libraries, add it to your app.
 
 ### Works differently now
 

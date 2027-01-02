@@ -41,7 +41,6 @@ android {
 
 dependencies {
     implementation "com.facebook.react:react-native:+"
-    implementation 'com.nimbusds:nimbus-jose-jwt:9.37.4'
 
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'

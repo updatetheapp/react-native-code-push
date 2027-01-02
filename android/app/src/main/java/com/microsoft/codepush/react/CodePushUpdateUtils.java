@@ -3,12 +3,6 @@ package com.microsoft.codepush.react;
 import android.content.Context;
 import android.util.Base64;
 
-import com.nimbusds.jose.JWSVerifier;
-import com.nimbusds.jose.crypto.RSASSAVerifier;
-import com.nimbusds.jwt.SignedJWT;
-
-import java.security.interfaces.*;
-
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -24,9 +18,12 @@ import java.security.KeyFactory;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.PublicKey;
+import java.security.Signature;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Map;
 
 public class CodePushUpdateUtils {
@@ -218,21 +215,52 @@ public class CodePushUpdateUtils {
         }
     }
 
+    /**
+     * The CLI signs with RS256 only, so the check is always RS256, whatever the header says. The header and the claims
+     * are read after the check: until then they can come from anybody.
+     */
     public static Map<String, Object> verifyAndDecodeJWT(String jwt, PublicKey publicKey) {
         try {
-            SignedJWT signedJWT = SignedJWT.parse(jwt);
-            JWSVerifier verifier = new RSASSAVerifier((RSAPublicKey) publicKey);
-            if (signedJWT.verify(verifier)) {
-                Map<String, Object> claims = signedJWT.getJWTClaimsSet().getClaims();
-                CodePushUtils.log("JWT verification succeeded, payload content: " + claims.toString());
-                return claims;
+            // Base64 of Android skips characters that it does not know, so they are refused here.
+            jwt = jwt.trim();
+            if (!jwt.matches("[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+")) {
+                CodePushUtils.log("The signature is not a JWT.");
+                return null;
             }
-            return null;
+            String[] parts = jwt.split("\\.");
+
+            Signature signature = Signature.getInstance("SHA256withRSA");
+            signature.initVerify(publicKey);
+            signature.update((parts[0] + "." + parts[1]).getBytes("UTF-8"));
+            if (!signature.verify(decodeBase64Url(parts[2]))) {
+                CodePushUtils.log("The signature was not made with the private key of this app.");
+                return null;
+            }
+
+            JSONObject header = new JSONObject(new String(decodeBase64Url(parts[0]), "UTF-8"));
+            // "crit" names parts of the header that a reader has to understand. There are none here.
+            if (!"RS256".equals(header.opt("alg")) || header.has("crit")) {
+                CodePushUtils.log("The signature is not a JWT with the algorithm RS256.");
+                return null;
+            }
+
+            JSONObject payload = new JSONObject(new String(decodeBase64Url(parts[1]), "UTF-8"));
+            Map<String, Object> claims = new HashMap<>();
+            for (Iterator<String> names = payload.keys(); names.hasNext(); ) {
+                String name = names.next();
+                claims.put(name, payload.isNull(name) ? null : payload.get(name));
+            }
+            CodePushUtils.log("JWT verification succeeded, payload content: " + claims.toString());
+            return claims;
         } catch (Exception ex) {
             CodePushUtils.log(ex.getMessage());
             CodePushUtils.log(ex.getStackTrace().toString());
             return null;
         }
+    }
+
+    private static byte[] decodeBase64Url(String text) {
+        return Base64.decode(text.getBytes(), Base64.URL_SAFE);
     }
 
     public static PublicKey parsePublicKey(String stringPublicKey) {
